@@ -1,0 +1,45 @@
+.file-access-dialog {
+  width: min(460px, calc(100% - 28px));
+  max-height: 88dvh;
+  padding: 0;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--panel-radius);
+  color: var(--ink);
+  background: var(--paper);
+  box-shadow: 0 20px 70px #15223538;
+}
+.file-access-dialog::backdrop { background: #14203161; backdrop-filter: blur(4px); }
+.access-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 19px 20px;
+  border-bottom: 1px solid var(--line);
+}
+.access-heading svg { color: var(--accent); }
+.access-heading h3 { margin: 0; font-size: 17px; }
+.access-details { display: grid; gap: 12px; padding: 18px 20px; }
+.access-details code {
+  display: block;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--wash);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: all;
+  font: 12px/1.65 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.access-details p { font-size: 13px; line-height: 1.65; color: var(--muted); overflow-wrap: anywhere; }
+.access-details p[role='alert'] { color: #a13535; }
+.file-access-dialog footer {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 13px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--wash);
+}
+.file-access-dialog footer button:first-child { margin-right: auto; }

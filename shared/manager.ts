@@ -1,0 +1,78 @@
+import type { ChatAttachment } from './chat-attachments'
+import type { AgentProgress, SubagentOwner } from './types'
+import type { ManagerChoice } from './manager-models'
+
+export interface ManagerMessage extends AgentProgress, SubagentOwner {
+  id: string
+  role: 'user' | 'assistant'
+  contextWindow?: import('./context-window').ReplyContext
+  kind?: 'question'
+  attachments?: ChatAttachment[]
+  text: string
+  createdAt: string
+  deliveredAt?: string
+  workspacePath?: string
+  workflowId?: string
+  minimalMode?: boolean
+  modelChoice?: ManagerChoice
+  forwardedChatId?: string
+  editedFrom?: string
+  workflowSave?: 'pending' | 'saved' | 'dismissed'
+  runId?: string
+}
+
+export function latestMessagePreview(messages: ManagerMessage[]): string {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]
+    if ('fileAccess' in message) continue
+    const text = message.text.trim() || message.liveText?.trim() || message.attachments?.map(item => item.name).join('、')
+    if (text) return Array.from(text.replace(/\s+/g, ' ')).slice(0, 120).join('')
+  }
+  return ''
+}
+
+export interface ManagerSummary {
+  workflowRunning: boolean
+  unreadReplyId?: string
+  preview: string
+  id: string
+  title: string
+  updatedAt: string
+  status: 'ready' | 'pending' | 'paused' | 'error'
+  workspacePath?: string
+  projectOrigin?: { chatId: string; messageId: string }
+}
+
+export interface ConversationMemory {
+  throughId: string
+  text: string
+}
+
+export interface ManagerChat extends Omit<ManagerSummary, 'preview' | 'unreadReplyId' | 'workflowRunning'> {
+  latestReplyId?: string
+  modelChoice?: ManagerChoice
+  memory?: ConversationMemory
+  activeRequestId?: string
+  activeAssistantId?: string
+  messages: ManagerMessage[]
+  error?: string
+  paused?: { manager: boolean; choice?: ManagerChoice; runIds: string[]; alreadyPaused?: string[] }
+}
+
+// Background helpers use the same task space as their manager.
+export function latestBrowserCall(chat: ManagerChat) {
+  let latest: import('./types').AgentActivity | undefined
+  for (const message of chat.messages) {
+    for (const source of [message, ...(message.subagents ?? [])]) {
+      for (const entry of source.activities ?? []) {
+        if (entry.tool?.name === 'browser_use' && (entry.tool.state === 'running' || entry.tool.state === 'succeeded')
+          && (!latest || entry.at >= latest.at)) latest = entry
+      }
+    }
+  }
+  return latest?.tool
+}
+
+export function browserCallPage(target?: string) {
+  return target && /^p[1-9]\d*$/.test(target) ? target : 'p1'
+}

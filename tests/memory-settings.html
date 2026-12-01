@@ -1,0 +1,86 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>记忆设置回归检查</title>
+<div id="root"></div><output id="result">检查中</output>
+<script type="module">
+import React from 'react'
+import { createRoot } from 'react-dom/client'
+import { MemoryPage } from '../src/MemoryPage.tsx'
+
+const original = { content: '原始内容', path: 'MEMORY.md', version: 'v1' }
+let current = original, failRead = false
+const writes = []
+window.fetch = async (url, init) => {
+  if (url !== '/api/manager/settings/memory') throw Error(`意外请求 ${url}`)
+  if (init.method === 'GET') return failRead
+    ? Response.json({ error: '读取失败' }, { status: 503 }) : Response.json(current)
+  if (init.method !== 'PUT') throw Error(`意外方法 ${init.method}`)
+  const update = JSON.parse(init.body)
+  writes.push(update)
+  if (update.version !== current.version) return Response.json({ error: '版本过期' }, { status: 409 })
+  current = { ...current, content: update.content, version: 'v' + (writes.length + 1) }
+  return Response.json(current)
+}
+
+const root = createRoot(document.querySelector('#root'))
+const show = visible => root.render(React.createElement(React.Activity, { mode: visible ? 'visible' : 'hidden' }, React.createElement(MemoryPage)))
+show(true)
+const field = () => document.querySelector('#memory-content')
+const save = () => document.querySelector('#memory-settings [type=submit]')
+const reload = () => document.querySelector('#memory-settings .form-actions [type=button]')
+async function wait(check, message) {
+  for (let i = 0; i < 100; i++) {
+    if (check()) return
+    await new Promise(resolve => setTimeout(resolve, 20))
+  }
+  throw Error(message)
+}
+function edit(content) {
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(field(), content)
+  field().dispatchEvent(new Event('input', { bubbles: true }))
+}
+async function check() {
+  await wait(() => field()?.value === original.content, '未读取原始内容')
+  edit('🌱'.repeat(2200))
+  await wait(() => !save().disabled, '补充字符应按一个字符计数')
+  edit('🌱'.repeat(2201))
+  await wait(() => save().disabled && field().getAttribute('aria-invalid') === 'true', '未提示超长记忆')
+  current = { ...current, content: '其他会话\r\n的修改', version: 'v2' }
+  edit('本地草稿')
+  await wait(() => !save().disabled, '草稿不可保存')
+  show(false)
+  await wait(() => !field().getClientRects().length, '未离开记忆页')
+  show(true)
+  await wait(() => field().getClientRects().length && !field().matches(':disabled'), '未返回记忆页')
+  if (field().value !== '本地草稿') throw Error('切回后丢失未保存的草稿')
+  save().click()
+  await wait(() => reload()?.textContent.includes('载入最新版本'), '未提供冲突恢复操作')
+  if (writes[0]?.version !== 'v1' || field().value !== '本地草稿' || !save().disabled)
+    throw Error('版本冲突后没有保留草稿或锁定保存')
+  failRead = true
+  reload().click()
+  await wait(() => document.querySelector('#memory-settings').textContent.includes('读取失败'), '未显示载入失败')
+  if (field().value !== '本地草稿' || writes.length !== 1) throw Error('载入失败后丢失草稿或重复提交')
+  failRead = false
+  reload().click()
+  await wait(() => field().value === '其他会话\n的修改', '未载入其他会话的修改')
+  edit('其他会话\n合并后的内容')
+  await wait(() => !save().disabled, '重新编辑后不可保存')
+  save().click()
+  await wait(() => writes.length === 2 && document.querySelector('#memory-settings [role=status]')?.textContent.includes('已保存'), '未成功保存')
+  if (writes[1].version !== 'v2') throw Error('未基于最新版本提交')
+  if (current.content !== '其他会话\r\n合并后的内容') throw Error('未保留原文件的 CRLF 换行')
+  const savedVersion = current.version
+  edit('')
+  await wait(() => !save().disabled, '不可清空记忆')
+  save().click()
+  await wait(() => writes.length === 3 && current.content === '', '未清空记忆')
+  if (writes[2].version !== savedVersion) throw Error('未复用保存返回的新版本')
+  show(false)
+  await wait(() => !field().getClientRects().length, '未隐藏已保存的记忆')
+  current = { ...current, content: '其他窗口的新内容', version: 'v10' }
+  show(true)
+  await wait(() => field().value === current.content, '切回后没有读取其他窗口的新内容')
+}
+const result = document.querySelector('#result')
+check().then(() => { result.textContent = 'PASS · 切页保留草稿、同步外部修改、冲突重载和保存' })
+  .catch(error => { result.textContent = `FAIL · ${error.message}` })
+</script></html>

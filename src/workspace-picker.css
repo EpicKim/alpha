@@ -1,0 +1,30 @@
+.workspace-trigger { max-width: min(220px, 45vw); min-width: 0; }
+.workspace-trigger span,
+.workspace-recent button span,
+.workspace-folder button span,
+.workspace-destination span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.modal.directory-dialog { width: min(540px, calc(100% - 28px)); }
+.workspace-browser { display: grid; gap: 12px; min-width: 0; padding: 16px 20px; font-size: 13px; }
+.workspace-recent, .workspace-recent button, .workspace-address, .workspace-folder,
+.workspace-folder button, .workspace-folders-heading, .workspace-destination { display: flex; align-items: center; gap: 8px; }
+.workspace-recent { flex-wrap: wrap; color: var(--muted); font-size: 12px; }
+.workspace-recent button { max-width: 160px; padding: 6px 9px; border-radius: 8px; background: var(--wash); }
+.workspace-recent button:hover { background: var(--tint); }
+.workspace-address { padding: 4px; border: 1px solid var(--line); border-radius: 10px; background: var(--wash); }
+.workspace-address:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--tint); }
+.workspace-address input { flex: 1; width: 0; min-height: 30px; padding: 3px; border: none; color: inherit; background: transparent; }
+.workspace-address input:focus-visible { outline: none; }
+.workspace-folders-heading { justify-content: space-between; margin: 2px 6px -6px; color: var(--muted); font-size: 12px; }
+.workspace-folders { height: min(260px, 36dvh); overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.workspace-folder { gap: 0; border-radius: 8px; }
+.workspace-folder:hover { background: var(--wash); }
+.workspace-folder[data-selected=true] { background: var(--tint); color: var(--accent); }
+.workspace-folder button { min-height: 36px; border-radius: inherit; }
+.workspace-folder button:first-child { flex: 1; min-width: 0; padding: 6px 10px; text-align: left; }
+.workspace-folder button svg, .workspace-destination svg { flex: none; }
+.workspace-folder button:last-child { width: 36px; justify-content: center; color: var(--muted); }
+.workspace-folder button:last-child:hover { background: var(--tint); color: var(--accent); }
+.workspace-folders p { padding: 28px 8px; text-align: center; color: var(--muted); }
+.workspace-error { color: #a23935; overflow-wrap: anywhere; }
+.workspace-destination { flex: 1; min-width: 0; font-size: 13px; font-weight: 550; }
+.workspace-destination svg { color: var(--muted); }

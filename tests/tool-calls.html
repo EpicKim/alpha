@@ -1,0 +1,17 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>工具记录回归检查</title><div id="root"></div>
+<script type="module">
+import React from 'react'
+import { createRoot } from 'react-dom/client'
+import { AgentTranscript } from '../src/AgentTranscript.tsx'
+import '../src/agent-transcript.css'
+import '../src/style.css'
+import '../src/media.css'
+const tools = [
+  { name: 'read_file', state: 'succeeded' },
+  { name: 'edit_file', state: 'succeeded', target: 'draft.txt', diff: { added: 2, deleted: 1, patch: '@@ -1 +1,2 @@\n-初稿\n+第二稿\n+补充说明' } },
+  { name: 'generate_image', state: 'succeeded', imagePath: 'public/alpha.png' },
+  { name: 'write_file', state: 'succeeded', target: 'unchanged.txt' },
+  { name: 'run_terminal', state: 'running', command: 'npm test' },
+]
+createRoot(document.getElementById('root')).render(React.createElement(AgentTranscript, { active: true, label: 'alpha', activities: tools.map((tool, i) => ({ message: '', at: new Date().toISOString(), tool: { ...tool, id: String(i) } })) }))
+</script></html>

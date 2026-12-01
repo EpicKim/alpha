@@ -1,0 +1,56 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import type { AgentProgress } from '../shared/types'
+import { AgentTranscript } from '../src/AgentTranscript'
+import { appendActivity } from './agent-progress'
+import { toolErrorDetail } from './error-detail'
+import { toolReporter } from './tool-activity'
+
+test('same-name parallel calls remain visible across folded activity history and out-of-order results', () => {
+  const progress: AgentProgress = {}
+  const report = (message: string) => appendActivity(progress, message)
+  const emit = toolReporter(report)
+  const html = (active = true) => renderToStaticMarkup(createElement(AgentTranscript, {
+    ...progress, label: 'alpha', active, status: active ? 'running' : 'cancelled',
+  }))
+  report('检查工作区')
+  report('工作区已就绪')
+  for (const id of ['a', 'b', 'c']) emit(id, 'read_file', 'running', '正在读取文件')
+  assert.match(html(), /aria-expanded="true"/)
+  assert.match(html(), /检查工作区[\s\S]*工作区已就绪[\s\S]*class="agent-tool"/)
+  assert.equal(html().match(/data-state="running"/g)?.length, 3)
+  const detail = toolErrorDetail([{ type: 'text', text: '退出码 1\n' + 'x'.repeat(9000) + '\nmissing fixture-key' }], ['fixture-key'])
+  emit('b', 'read_file', 'failed', '读取文件（失败）', { errorDetail: detail })
+  assert.match(html(false), /错误详情[\s\S]*退出码 1[\s\S]*已省略中间输出[\s\S]*missing \[已隐藏凭据\]/)
+  assert.doesNotMatch(html(false), /fixture-key/)
+  emit('a', 'read_file', 'succeeded', '读取文件（已完成）')
+  assert.deepEqual(progress.activities?.flatMap(entry => entry.tool ? [entry.tool.state] : []), ['succeeded', 'failed', 'running'])
+  assert.match(html(false), /data-state="cancelled"/)
+  assert.doesNotMatch(html(false), /运行中/)
+})
+
+test('a completed turn folds its interleaved process while keeping the Markdown answer outside it', () => {
+  const before = '先检查目录。'
+  const answer = '## 结果\n\n已更新 **草稿**。'
+  const html = renderToStaticMarkup(createElement(AgentTranscript, {
+    label: 'alpha', liveText: before + '\n\n' + answer, output: answer,
+    activities: [{ at: '2026-01-01T00:00:00Z', textOffset: before.length,
+      message: '读取文件 draft.txt（已完成）', tool: { id: '1', state: 'succeeded', name: 'read_file' } }],
+  }))
+  assert.match(html, /aria-expanded="false"/)
+  assert.match(html, /hidden=""[\s\S]*先检查目录。[\s\S]*draft\.txt[\s\S]*<\/details><\/div><\/div><div class="agent-markdown"><h2>结果<\/h2>/)
+  assert.equal(html.match(/<strong>草稿<\/strong>/g)?.length, 1)
+})
+
+test('Tool cancellation updates the matching item after the bounded history rolls over', () => {
+  const progress: AgentProgress = {}
+  const report = (message: string) => appendActivity(progress, message)
+  const emit = toolReporter(report)
+  emit('cmd', 'write_file', 'running', '正在写入文件')
+  for (let i = 0; i < 80; i++) report(String(i))
+  emit('cmd', 'write_file', 'cancelled', '写入文件（已取消）')
+  assert.equal(progress.activities?.length, 60)
+  assert.equal(progress.activities?.[0].tool?.state, 'cancelled')
+})

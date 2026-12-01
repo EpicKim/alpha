@@ -1,0 +1,6 @@
+{
+  "schemaVersion": 1,
+  "platform": "win32",
+  "arch": "x64",
+  "msixPackageDependencies": []
+}

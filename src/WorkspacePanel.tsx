@@ -1,0 +1,100 @@
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { getPreference, setPreference, subscribePreferences } from './client-preferences'
+import { ChevronDown, type LucideIcon } from 'lucide-react'
+import './workspace-panels.css'
+
+export const PanelWorkspace = createContext('')
+
+export function usePanelExpansion(panel: 'git' | 'directory' | 'preview' | 'context' | 'history') {
+  const workspace = useContext(PanelWorkspace)
+  const key = 'alpha.manager.panel.' + panel + '.' + workspace
+  const saved = useSyncExternalStore(subscribePreferences, () => getPreference(key))
+  const expanded = !!saved
+  return {
+    expanded,
+    onToggle: () => { void setPreference(key, expanded ? null : 'open').catch(console.error) },
+  }
+}
+
+interface WorkspacePanelProps {
+  className: string
+  label: string
+  icon: LucideIcon
+  expanded: boolean
+  onToggle: () => void
+  detail?: string
+  title?: string
+  children: ReactNode
+}
+
+export function WorkspacePanel({ className, label, icon: Icon, expanded, onToggle, detail, title, children }: WorkspacePanelProps) {
+  const panel = useRef<HTMLElement>(null)
+  const visibleHeight = useRef(0)
+  const heightAnimation = useRef<Animation | null>(null)
+  const bodyId = useId()
+  const [keepContent, setKeepContent] = useState(expanded)
+  const [animate, setAnimate] = useState(false)
+  useLayoutEffect(() => {
+    const element = panel.current!
+    const observer = new ResizeObserver(([entry]) => {
+      visibleHeight.current = entry.borderBoxSize[0].blockSize
+    })
+    observer.observe(element, { box: 'border-box' })
+    return () => {
+      observer.disconnect()
+      heightAnimation.current?.cancel()
+    }
+  }, [])
+
+  useLayoutEffect(() => {
+    const element = panel.current!
+    const previous = heightAnimation.current
+    if (expanded && previous?.playState === 'running') {
+      previous.reverse()
+      return
+    }
+    previous?.cancel()
+    heightAnimation.current = null
+    if (!animate || expanded || !visibleHeight.current || matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    // A scrollable panel may only show a fraction of its directory tree.
+    const motion = getComputedStyle(element)
+    heightAnimation.current = element.animate([
+      { height: visibleHeight.current + 'px' },
+      { height: motion.minHeight },
+    ], {
+      duration: parseFloat(motion.getPropertyValue('--panel-duration')),
+      easing: motion.getPropertyValue('--panel-easing').trim(),
+    })
+  }, [expanded, animate])
+
+  useEffect(() => {
+    if (expanded) {
+      setKeepContent(true)
+      return
+    }
+    // Keep the outgoing content until the shell finishes shrinking, including on a rapid reversal.
+    let current = true
+    const transitions = panel.current?.getAnimations() ?? []
+    void Promise.allSettled(transitions.map(animation => animation.finished)).then(() => {
+      if (current) setKeepContent(false)
+    })
+    return () => { current = false }
+  }, [expanded])
+
+  return <aside ref={panel} className={'workspace-panel ' + className} data-expanded={expanded} data-animate={animate} aria-label={label}>
+    <button className="workspace-panel-heading" type="button" aria-label={label} title={title ?? label}
+      aria-expanded={expanded} aria-controls={bodyId} onClick={() => {
+        // Enable motion only for an explicit toggle, never while restoring a workspace.
+        setAnimate(true)
+        onToggle()
+      }}>
+      <Icon size={18} aria-hidden="true" />
+      <span className="workspace-panel-label" aria-hidden="true">
+        <strong>{label}</strong>{detail && <small title={detail}>{detail}</small>}<ChevronDown size={14} />
+      </span>
+    </button>
+    <div className="workspace-panel-content" id={bodyId} inert={!expanded}>
+      {(expanded || keepContent) && children}
+    </div>
+  </aside>
+}

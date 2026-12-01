@@ -1,0 +1,63 @@
+{
+  "name": "alpha",
+  "productName": "Alpha",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Alpha 本机 Agent 工作台",
+  "author": "Alpha",
+  "main": "electron/main.cjs",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "bin": {
+    "alpha": "bin/alpha.mjs"
+  },
+  "scripts": {
+    "alpha": "node bin/alpha.mjs",
+    "dev": "tsx server/index.ts",
+    "build": "tsc --noEmit && vite build",
+    "desktop": "electron .",
+    "desktop:build": "npm run build && esbuild server/index.ts --bundle --platform=node --format=esm --target=node24 --packages=external --outfile=output/desktop-server/index.mjs",
+    "desktop:win": "npm run desktop:build && electron-builder --win nsis --publish never",
+    "desktop:mac": "npm run desktop:build && electron-builder --mac dmg --publish never",
+    "start": "tsx server/index.ts --production",
+    "test": "tsx --test server/*.test.ts"
+  },
+  "dependencies": {
+    "@mariozechner/pi-agent-core": "0.73.1",
+    "@mariozechner/pi-ai": "0.73.1",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@silvia-odwyer/photon-node": "0.3.4",
+    "@xyflow/react": "^12.10.0",
+    "image-size": "2.1.0",
+    "koffi": "3.3.8",
+    "lowlight": "^3.3.0",
+    "lucide-react": "^0.552.0",
+    "proper-lockfile": "^4.1.2",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
+    "smol-toml": "1.9.1",
+    "tsx": "^4.20.6"
+  },
+  "overrides": {
+    "get-uri@6.0.5": {
+      "basic-ftp": "6.2.6"
+    },
+    "minimatch@>=7 <11.0.1": "11.0.9"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/proper-lockfile": "^4.1.4",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "^5.1.0",
+    "electron": "45.5.0",
+    "electron-builder": "26.18.0",
+    "esbuild": "0.28.2",
+    "typescript": "^5.9.0",
+    "vite": "^7.2.0"
+  }
+}

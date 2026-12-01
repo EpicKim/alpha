@@ -1,0 +1,10 @@
+.git-patch { margin: 0; overflow: auto; scrollbar-width: thin; }
+.git-patch { padding: 4px 0; white-space: pre; overflow-wrap: normal; font: 12px/1.55 ui-monospace, Consolas, monospace; tab-size: 4; }
+.git-patch > code { display: block; width: max-content; min-width: 100%; font: inherit; }
+.git-patch[data-wrap=true] { white-space: pre-wrap; overflow-wrap: anywhere; }
+.git-patch[data-wrap=true] > code { width: auto; }
+.git-patch span { display: block; padding-inline: 10px; }
+.git-patch [data-kind=add] { color: var(--diff-add-ink); background: var(--diff-add-bg); }
+.git-patch [data-kind=del] { color: var(--diff-del-ink); background: var(--diff-del-bg); }
+.git-patch b { font-weight: 800; }
+.git-patch [data-kind=hunk] { color: #546577; background: #f0f3f5; }

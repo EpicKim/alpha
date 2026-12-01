@@ -1,0 +1,8 @@
+.helper-dots { display: inline-flex; align-items: center; flex-wrap: wrap; margin-inline-start: 4px; vertical-align: middle; }
+.helper-dot { display: inline-grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; background: transparent; cursor: pointer; border-radius: 50%; }
+.helper-dot::before { content: ''; width: 9px; height: 9px; border-radius: 50%; background: #818590; }
+.helper-dot.running::before { background: var(--helper-color); box-shadow: 0 0 0 3px color-mix(in srgb, var(--helper-color) 15%, transparent); }
+.helper-dot:hover { background: #8882; }
+.helper-record { padding: 0 22px 22px; overflow: auto; max-height: 70vh; }
+.helper-record header { display: flex; align-items: center; gap: 10px; color: #696b70; font-size: 12px; }
+.helper-record h3 { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15px; }

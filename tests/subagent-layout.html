@@ -1,0 +1,25 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>并行 subagent 布局检查</title><div id="root"></div>
+<script type="module">
+import React, { useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import { AgentTranscript } from '../src/AgentTranscript.tsx'
+import { SubagentView, SubagentDots } from '../src/Subagents.tsx'
+import '../src/style.css'
+import '../src/manager.css'
+import '../src/agent-transcript.css'
+const h = React.createElement
+const tasks = ['计算 8 + 5', '计算 6 × 4，并解释为什么交换两个因数后结果一样', '计算 27 − 9']
+const results = ['8 + 5 = 13', '6 × 4 = 24。' + '每组的数量与分组的数量交换后，总数相同。'.repeat(10), '27 − 9 = 18']
+function Preview() {
+  const [done, finish] = useState(false)
+  const status = done ? 'succeeded' : 'running'
+  const subagents = tasks.map((task, i) => ({ task, agentAddress: `/alpha/math-${i + 1}`, subagentId: `helper-${i}`, parentToolCallId: `call-${i}`, startedAt: new Date().toISOString(), status, output: done ? results[i] : undefined }))
+  const activities = subagents.map(helper => ({ at: helper.startedAt, message: '委派 subagent', tool: { id: helper.parentToolCallId, name: 'spawn_agent', state: status } }))
+  const owner = { subagents, activities }
+  return h(SubagentView, { owners: [owner] }, h('main', { style: { maxWidth: '680px', margin: '32px auto', padding: '0 16px' } },
+    h('button', { onClick: () => finish(!done) }, done ? '重新运行' : '完成三个任务'),
+    h('article', { className: 'mgr-message mgr-assistant' }, h('div', { className: 'mgr-author' }, 'alpha', h(SubagentDots, { owner, label: 'alpha' })),
+      h(AgentTranscript, { ...owner, active: !done, output: done ? '三个任务已完成。' : '', label: 'alpha' }))))
+}
+createRoot(document.getElementById('root')).render(h(Preview))
+</script></html>

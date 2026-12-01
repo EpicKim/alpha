@@ -1,0 +1,31 @@
+.terminal-panel pre {
+  max-height: 45vh;
+  min-width: 0;
+  padding: 14px;
+  overflow: auto;
+  color: #e3eaf3;
+  background: #242b36;
+  border: 1px solid var(--line);
+  border-radius: var(--control-radius);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.terminal-panel code, .grant-row code { white-space: pre-wrap; overflow-wrap: anywhere; }
+.grant-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.grant-row > div { display: grid; gap: 4px; min-width: 0; }
+
+.terminal-path { color: var(--muted); overflow-wrap: anywhere; }
+.terminal-command { font-weight: 600; font-size: 13px; }
+.terminal-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.terminal-actions small { color: var(--muted); }
+.terminal-actions [data-state="running"] { color: var(--accent); }
+.terminal-actions [data-state="failed"] { color: #aa3f35; }
+.terminal-empty {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  padding-block: 28px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.terminal-empty svg { color: var(--accent); }

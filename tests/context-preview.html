@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><title>上下文悬浮球回归检查</title>
+<div id="root"></div><output id="result">正在检查</output>
+<script type="module">
+import React from 'react'
+import { flushSync } from 'react-dom'
+import { createRoot } from 'react-dom/client'
+import { ManagerPreview } from '/src/ManagerPreview.tsx'
+import '/src/style.css'
+
+const preferences = {}
+const originalFetch = window.fetch.bind(window)
+window.fetch = (url, options) => {
+  if (url === '/api/client-preferences') {
+    if (options?.body) Object.assign(preferences, JSON.parse(options.body).values)
+    return Promise.resolve(Response.json(preferences))
+  }
+  if (url === '/api/manager/dependencies/ego-lite') return Promise.resolve(Response.json({state: 'ready'}))
+  return originalFetch(url, options)
+}
+const record = used => ({ requests: 1, trend: [used], latest: { model: 'fixture', capacity: 10000, used, measured: true,
+  items: [{ kind: 'chat', name: 'conversation', tokens: used, count: 1 }] } })
+const chat = { id: 'context', messages: [{ runId: 'flow', contextWindow: record(1000), subagents: [
+  { memberId: 'child', agentAddress: '/root/review', contextWindow: record(2000) },
+  { memberId: 'child', agentAddress: '/root/review', contextWindow: record(3000) },
+  { memberId: 'other', agentAddress: '/root/review', contextWindow: record(4000) },
+  { memberId: 'waiting', agentAddress: '/root/waiting' },
+] }] }
+const $ = selector => document.querySelector(selector)
+const root = createRoot($('#root'))
+const render = (nodeStatus, helperStatus, chatStatus = 'pending') => {
+  const message = chat.messages[0]
+  const subagents = message.subagents.map((helper, index) => ({ ...helper, status: index === 1 ? helperStatus : 'succeeded' }))
+  const node = { subagentId: 'node', agentAlias: '主 Agent', status: nodeStatus, contextWindow: record(5000),
+    subagents: nodeStatus === 'paused' ? [{ memberId: 'nested', status: 'running' }] : [] }
+  flushSync(() => root.render(React.createElement(ManagerPreview, {
+    chat: { ...chat, status: chatStatus, messages: [{ ...message, subagents }] },
+    runs: [{ id: 'flow', subagents: [node] }],
+  })))
+}
+render('running', 'succeeded')
+async function until(fn) {
+  const end = Date.now() + 5000
+  while (!fn()) {
+    if (Date.now() > end) throw Error('等待超时 ' + fn)
+    await new Promise(resolve => setTimeout(resolve, 40))
+  }
+}
+function choose(selector, value) {
+  const picker = $(selector)
+  picker.value = value
+  picker.dispatchEvent(new Event('change', { bubbles: true }))
+}
+try {
+  await until(() => $('.mgr-context > button'))
+  $('.mgr-context > button').click()
+  await until(() => $('.ctx-summary-heading')?.textContent.includes('1K'))
+  if (!$('.ctx-summary-foot > .ctx-agent-picker + .ctx-expand')) throw Error('切换入口未紧邻展开按钮')
+  choose('.ctx-agent', 'child')
+  await until(() => $('.ctx-summary-heading')?.textContent.includes('3K'))
+  $('.ctx-expand').click()
+  await until(() => parseInt($('.ctx-trend span:last-child')?.textContent, 10) === 2)
+  if ($('dialog .ctx-agent').options.length !== 5) throw Error('后续任务重复列出子 Agent')
+  const labels = Array.from($('dialog .ctx-agent').options, option => option.label)
+  if (new Set(labels).size !== labels.length) throw Error('同名子 Agent 缺少区分标记')
+  choose('dialog .ctx-agent', 'other')
+  await until(() => $('.ctx-metrics strong')?.textContent === '4K')
+  if (parseInt($('.ctx-trend span:last-child').textContent, 10) !== 1) throw Error('同名子 Agent 混入了其他请求')
+  choose('dialog .ctx-agent', JSON.stringify(['flow', 'node']))
+  await until(() => $('.ctx-metrics strong')?.textContent === '5K')
+  choose('dialog .ctx-agent', 'waiting')
+  await until(() => $('dialog .ctx-empty'))
+  $('dialog button').click()
+  await until(() => !$('dialog'))
+  if ($('.ctx-agent').value !== 'waiting' || $('.ctx-summary-heading')) throw Error('摘要和详情选择不同步')
+  $('.ctx-expand').click()
+  await until(() => $('dialog .ctx-agent'))
+  render('succeeded', 'running')
+  await until(() => $('dialog .ctx-agent')?.value === 'waiting')
+  render('succeeded', 'succeeded')
+  await until(() => !$('.ctx-agent') && $('.ctx-metrics strong')?.textContent === '1K')
+  await until(() => $('.ctx-summary-heading')?.textContent.includes('1K'))
+  render('paused', 'running', 'paused')
+  if ($('.ctx-agent')) throw Error('暂停后残留的运行记录让切换按钮重新出现')
+  render('succeeded', 'running')
+  if ($('dialog .ctx-agent')?.value !== '') throw Error('再次运行时未默认显示主 Agent')
+  $('#result').textContent = 'PASS · 主 Agent、子 Agent、同名子 Agent、工作流节点、后续任务和空状态切换'
+} catch (error) { $('#result').textContent = 'FAIL · ' + error.message }
+</script></html>

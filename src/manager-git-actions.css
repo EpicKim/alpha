@@ -1,0 +1,20 @@
+.git-actions { display: grid; flex: none; gap: 6px; max-height: min(38dvh, 22rem); padding: 8px; border-top: 1px solid var(--line); overflow: auto; }
+.git-actions ul { margin: 0; padding-left: 18px; max-height: 12vh; overflow: auto; overflow-wrap: anywhere; }
+.git-actions textarea { resize: vertical; min-height: 46px; width: 100%; box-sizing: border-box; border: 1px solid var(--line); border-radius: 8px; padding: 6px; font: inherit; }
+.git-actions button { border: 0; border-radius: 8px; min-height: 30px; padding: 5px 8px; background: var(--wash); font: inherit; cursor: pointer; }
+.git-actions div { display: flex; justify-content: space-between; }
+.git-action-row { gap: 6px; }
+.git-action-row button { flex: 1; }
+.git-discard-dialog { max-width: min(400px, 95vw); }
+.git-discard-dialog .form-actions { justify-content: flex-end; }
+.git-discard-dialog .git-danger, .git-discard-dialog .git-danger:not(:disabled):hover { background: #943f35; border-color: transparent; color: white; }
+.git-discard-body { display: grid; gap: 5px; padding: 16px 20px; overflow-wrap: anywhere; }
+.git-discard-dialog ul { max-height: 25vh; overflow: auto; padding-left: 20px; margin: 0; }
+.git-discard-dialog p { color: var(--muted); }
+.git-actions .git-primary { background: var(--accent); color: white; }
+.git-actions button:disabled { opacity: .55; cursor: default; }
+.git-actions p { margin: 0; max-height: 12vh; overflow: auto; color: #943f35; overflow-wrap: anywhere; white-space: pre-wrap; }
+.git-actions p[role='status'] { color: var(--muted); }
+@container (max-width: 750px) {
+  .git-actions { max-height: min(19dvh, 160px); }
+}

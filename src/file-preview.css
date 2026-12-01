@@ -1,0 +1,13 @@
+.file-preview-link { user-select: text; padding: 0; border: 0; background: transparent; font: inherit; color: var(--pine); text-align: inherit; text-decoration: underline; text-underline-offset: .2em; overflow-wrap: anywhere; cursor: pointer; }
+.file-preview-text { min-height: 100%; max-height: none; overflow: visible; margin: 0; padding: 18px 22px; color: var(--ink); font: 13px/1.65 ui-monospace, 'SFMono-Regular', Consolas, monospace; white-space: pre; tab-size: 4; }
+.file-preview-text[data-wrap=true] { white-space: pre-wrap; overflow-wrap: anywhere; }
+.file-preview-text mark { background: #fff0ad; color: inherit; }
+.file-preview-text :is(.hljs-keyword, .hljs-selector-tag, .hljs-meta) { color: #803686; }
+.file-preview-text :is(.hljs-string, .hljs-regexp, .hljs-addition) { color: #176349; }
+.file-preview-text :is(.hljs-number, .hljs-literal, .hljs-symbol) { color: #914700; }
+.file-preview-text :is(.hljs-title, .hljs-built_in, .hljs-type, .hljs-name) { color: #235a88; }
+.file-preview-text :is(.hljs-attr, .hljs-attribute, .hljs-variable, .hljs-selector-class) { color: #854728; }
+.file-preview-text :is(.hljs-comment, .hljs-quote) { color: #647168; }
+.file-preview-note { margin: 0; padding: 20px; color: var(--muted); font-size: 14px; }
+.web-preview, .file-preview-player { display: block; width: 100%; height: 100%; border: 0; }
+.file-preview-audio { display: grid; height: 100%; place-items: center; }

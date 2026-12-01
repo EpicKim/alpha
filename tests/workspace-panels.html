@@ -1,0 +1,298 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Git 与目录面板布局回归</title>
+<div id="root"></div><output id="result">正在检查</output>
+<script type="module">
+import React from 'react'
+import { createRoot } from 'react-dom/client'
+import { flushSync } from 'react-dom'
+import { ManagerGitPanel } from '../src/ManagerGitPanel.tsx'
+import { WorkspaceDirectoryPanel } from '../src/WorkspaceDirectoryPanel.tsx'
+import { AgentMarkdown } from '../src/AgentMarkdown.tsx'
+import { PanelWork } from '../src/WorkspacePanel.tsx'
+import { ManagerPreview } from '../src/ManagerPreview.tsx'
+import { mockPreferences } from './preference-fixture.js'
+import '../src/style.css'
+import '../src/file-preview.css'
+import '../src/manager.css'
+import '../src/manager-preview.css'
+
+const split = new URLSearchParams(location.search).has('split')
+const longText = '目录原文' + 'a'.repeat(5000)
+const entries = Array.from({ length: 48 }, (_, i) => ({ group: 'unstaged', status: 'M', path: 'file-' + i + '.txt' }))
+entries[3].status = 'U'
+let fileVersion = 'first-save'
+const dirs = new Map([['src', 'folder']])
+for (const {path} of entries) {
+  dirs.set(path, 'file')
+  dirs.set('src/' + path, 'file')
+}
+window.fetch = async (url, init) => {
+  if (url === '/api/manager/dependencies/ego-lite') return Response.json({state: 'ready'})
+  const body = JSON.parse(init.body)
+  if (url === '/file-preview.json') {
+    if (body.path === 'src/file-0.txt' && body.workspace === '/fixture') return Response.json({text:longText})
+    if (body.path === './script.py') return Response.json({text:'# module\nreturn 42'})
+    throw Error('文件预览路径有误')
+  }
+  if (url === '/api/workspaces/git-changes') {
+    if (body.action) {
+      const file = body.scope[0]
+      const index = entries.findIndex(item => item.path === file.path && item.group === file.group)
+      if (body.scope.length !== 1 || index < 0) throw Error('未限定到选中的 Git 文件')
+      if (body.action === 'reviewDiscardFile') return Response.json({branch: 'main', entries, discardVersion: fileVersion})
+      if (body.action === 'discardFile') {
+        if (body.discardVersion !== fileVersion) return Response.json({error: '文件已变化，请重新确认。'}, {status: 409})
+        entries.splice(index, 1)
+      } else if (body.action === 'stage' || body.action === 'unstage') {
+        entries[index].group = body.action === 'stage' ? 'staged' : 'unstaged'
+        entries[index].status = 'M'
+      }
+      else throw Error('意外的 Git 写操作')
+    }
+    return Response.json({branch: 'main', entries, diff: body.path ? {patch: '+' + longText + '\n' + '+example\n'.repeat(80)} : undefined})
+  }
+  if (url === '/api/workspaces/entries') {
+    if (init.method === 'PUT') {
+      const target = body.target ?? body.path
+      if (dirs.has(target)) return Response.json({error: '已存在同名文件或文件夹。'}, {status: 409})
+      if (body.action === 'move') {
+        if (!dirs.has(body.path)) throw Error('移动的源文件不存在')
+        dirs.set(target, dirs.get(body.path))
+        dirs.delete(body.path)
+      } else dirs.set(target, body.action === 'createFolder' ? 'folder' : 'file')
+      return Response.json({path: target})
+    }
+    const prefix = body.folder ? body.folder + '/' : ''
+    return Response.json([...dirs].filter(([path]) => path.startsWith(prefix) && !path.slice(prefix.length).includes('/'))
+      .map(([path, kind]) => ({name: path.slice(prefix.length), kind})))
+  }
+  throw Error(String(url))
+}
+const h = React.createElement
+await mockPreferences()
+const previewChat = {id: 'preview', status: 'ready', messages: [{activities: [
+  {tool: {id: 'browser', name: 'browser_use', state: 'succeeded', target: 'p1'}},
+]}]}
+function Fixture({chat}) {
+  const git = h(ManagerGitPanel, { workspacePath: '/fixture' })
+  return h('div', {className: 'mgr-page', style: {width: '960px'}},
+    h('div', {className: 'mgr-body' + (split ? ' mgr-split' : ''), style: {height: '540px', flex: 'none'}},
+      h('div', {className: 'mgr-workspace-panels'}, git, h(WorkspaceDirectoryPanel, {workspacePath:'/fixture'})),
+      h('div', {className: 'mgr-conversation'}, h(AgentMarkdown, {text: `[脚本](script.py:2) · [网页](${location.origin}/fonts/dm-serif-text/OFL.txt)`})),
+      split && h('aside', {className: 'mgr-specialists'}),
+      h(ManagerPreview, {chat})))
+}
+const root = createRoot(document.querySelector('#root'))
+let mount = 0
+const initialWork = split ? 'work:initial' : null
+const render = (chat, work = initialWork) => flushSync(() => root.render(h(PanelWork.Provider, {value: work}, h(Fixture, {key: mount, chat}))))
+render(previewChat)
+const find = selector => document.querySelector(selector)
+async function wait(selector) {
+  for (let i = 0; i < 120; i++) {
+    const element = find(selector)
+    if (element) return element
+    await new Promise(resolve => setTimeout(resolve, 25))
+  }
+  throw Error(selector)
+}
+function bounds(selector) { return find(selector).getBoundingClientRect() }
+try {
+  const heading = await wait('.mgr-git > button')
+  const workspaceLeft = bounds('.mgr-body').left
+  for (const selector of ['.mgr-git', '.directory-panel']) {
+    if (Math.abs(bounds(selector).left - workspaceLeft) > 1)
+      throw Error('缩略球未固定在工作区左侧')
+  }
+  const panes = split ? ['.mgr-conversation', '.mgr-specialists'] : ['.mgr-conversation']
+  const initialBounds = panes.map(bounds)
+  for (const [index, expanded] of [false, true, false].entries()) {
+    const panel = await wait('.mgr-preview[data-expanded="' + expanded + '"]')
+    await Promise.all(panel.getAnimations().map(animation => animation.finished))
+    const preview = bounds('.mgr-preview')
+    if (Math.abs(preview.right - bounds('.mgr-body').right) > 1 ||
+        Math.abs(bounds('.mgr-ego-rail').top - bounds('.mgr-workspace-panels').top) > 1)
+      throw Error('右侧工具栏未与左侧面板对齐')
+    if (!expanded && (preview.width !== bounds('.mgr-git').width || preview.height !== bounds('.mgr-git').height))
+      throw Error('Ego Lite 收起时与 Git 球尺寸不同')
+    for (const [i, selector] of panes.entries()) {
+      const pane = bounds(selector)
+      if (['left', 'top', 'width', 'height'].some(key => Math.abs(pane[key] - initialBounds[i][key]) > 1))
+        throw Error('切换 Ego Lite 改变了对话列表区域 ' + selector)
+    }
+    if (split && !expanded) {
+      const leftGap = bounds('.mgr-conversation').left - bounds('.mgr-git').right
+      const rightGap = preview.left - bounds('.mgr-specialists').right
+      if (rightGap < 0 || Math.abs(rightGap - leftGap) > 1)
+        throw Error('收起的 Ego Lite 与对话栏之间应保留和左侧相同的间距')
+    }
+    if (index < 2) find('.mgr-preview > button').click()
+  }
+  const streams = []
+  window.EventSource = class extends EventTarget {
+    constructor() { super(); streams.push(this) }
+    close() { this.closed = true }
+  }
+  const showCall = (id, state) => render({...previewChat, status: 'pending', activeAssistantId: 'reply',
+    messages: [{id: 'reply', activities: [{tool: {id, state, name: 'browser_use', target: 'p1'}}]}]})
+  for (const end of ['succeeded', 'failed', 'cancelled']) {
+    showCall(end, 'running')
+    await wait('.mgr-preview[data-expanded="false"]')
+    find('.mgr-preview > button').click()
+    await wait('.mgr-preview[data-expanded="true"]')
+    showCall(end, end)
+    await wait('.mgr-preview .workspace-panel-label small[title="暂无画面"]')
+    if (!streams.at(-1)?.closed) throw Error('调用结束后预览仍在订阅')
+    if (!find('.mgr-preview[data-expanded="true"]')) throw Error('调用结束后预览意外关闭')
+    find('.mgr-preview > button').click()
+    await wait('.mgr-preview[data-expanded="false"]')
+  }
+  if (heading.getAttribute('aria-expanded') === 'false') heading.click()
+  const resolved = await wait('[aria-label="标记为已解决并暂存 · file-3.txt"]:enabled')
+  if (find('[aria-label="丢弃更改 · file-3.txt"]')) throw Error('冲突文件显示了丢弃按钮')
+  resolved.click()
+  await wait('[data-group="staged"] [aria-label="取消暂存 · file-3.txt"]')
+  ;(await wait('[aria-label="暂存更改 · file-2.txt"]')).click()
+  ;(await wait('[aria-label="取消暂存 · file-2.txt"]:enabled')).click()
+  await wait('[aria-label="暂存更改 · file-2.txt"]:enabled')
+  const gitRow = find('.git-file-open[title^="file-2.txt ·"]')
+  gitRow.focus()
+  gitRow.dispatchEvent(new KeyboardEvent('keydown', {key: 'Delete', bubbles: true, cancelable: true}))
+  const confirm = await wait('.git-discard-dialog[open] button[type=submit]')
+  if (document.activeElement !== confirm) throw Error('丢弃确认框未聚焦确认按钮')
+  fileVersion = 'second-save'
+  confirm.click()
+  await wait('.git-actions [role=alert]')
+  if (!entries.some(entry => entry.path === 'file-2.txt')) throw Error('过期确认丢弃了后来保存的文件')
+  ;(await wait('[aria-label="丢弃更改 · file-2.txt"]:enabled')).click()
+  ;(await wait('.git-discard-dialog[open] button[type=submit]')).click()
+  await wait('.git-files:not(:has([title^="file-2.txt ·"]))')
+  if (entries.length !== 47) throw Error('单文件丢弃影响了其他文件')
+  const firstFile = await wait('.git-file-open')
+  firstFile.scrollIntoView({block: 'nearest'})
+  const rowBounds = firstFile.getBoundingClientRect()
+  firstFile.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true, button: 2,
+    clientX: rowBounds.right - 2, clientY: rowBounds.bottom - 2}))
+  await wait('[role="menu"][aria-label="Git 文件操作"]')
+  const hitFile = () => document.elementFromPoint(rowBounds.left + 8, rowBounds.top + rowBounds.height / 2)
+  const outside = hitFile()
+  outside.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}))
+  outside.dispatchEvent(new PointerEvent('pointerup', {bubbles: true}))
+  outside.click()
+  await wait('body:not(:has([role="menu"]))')
+  if (find('dialog[open]')) throw Error('收起 Git 菜单时意外打开了文件详情')
+  firstFile.click()
+  await wait('dialog:modal .git-patch')
+  const modalSize = () => {
+    const dialog = find('dialog:modal')
+    return dialog.offsetWidth + 'x' + dialog.offsetHeight
+  }
+  function expectWrapped() {
+    for (const selector of ['dialog pre', '.preview-modal-body']) {
+      const element = find(selector)
+      if (element.scrollWidth > element.clientWidth) throw Error('TXT 出现横向滚动')
+    }
+  }
+  expectWrapped()
+  const size = modalSize()
+  async function close() {
+    find('dialog button[aria-label="关闭"]').click()
+    await wait('body:not(:has(dialog[open]))')
+  }
+  await close()
+  find('.directory-panel button').click()
+  ;(await wait('.directory-tree button')).click()
+  const fileRow = await wait('.directory-tree ul ul .directory-file')
+  fileRow.click()
+  if (fileRow.getAttribute('aria-selected') !== 'true') await wait('.directory-file[aria-selected="true"]')
+  const tree = find('.directory-tree')
+  tree.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}))
+  const rename = await wait('input[aria-label="重命名"]')
+  if (rename.value.slice(rename.selectionStart, rename.selectionEnd) !== 'file-0') throw Error('重命名应保留扩展名')
+  rename.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))
+  ;(await wait('.directory-file[aria-selected="true"]')).dispatchEvent(new MouseEvent('dblclick', {bubbles: true}))
+  if ((await wait('dialog:modal pre')).textContent !== longText || size !== modalSize()) throw Error('目录文件弹窗')
+  expectWrapped()
+  await close()
+  const key = (element, key, extra = {}) => element.dispatchEvent(new KeyboardEvent('keydown', {key, bubbles: true, ...extra}))
+  const chosen = path => wait('.directory-row[aria-selected="true"][data-path="' + path + '"]')
+  const submitName = (input, value) => { input.value = value; input.form.requestSubmit() }
+  find('.directory-root').click()
+  await wait('.directory-tree:not(:has([aria-selected="true"]))')
+  find('.directory-toolbar [aria-label="新建文件夹"]').click()
+  submitName(await wait('.directory-edit input'), 'docs')
+  await chosen('docs')
+  find('.directory-toolbar [aria-label="新建文件"]').click()
+  submitName(await wait('.directory-edit input'), 'draft.md')
+  await chosen('docs/draft.md')
+  key(tree, 'Enter')
+  submitName(await wait('.directory-edit input'), 'notes.md')
+  await chosen('docs/notes.md')
+  key(tree, 'x', {metaKey: true})
+  await wait('.directory-row[data-cut="true"]')
+  find('.directory-root').click()
+  await wait('.directory-tree:not(:has([aria-selected="true"]))')
+  key(tree, 'v', {metaKey: true})
+  await chosen('notes.md')
+  if (find('[data-path="docs/notes.md"]')) throw Error('剪切后旧路径仍然存在')
+  key(tree, 'Enter')
+  submitName(await wait('.directory-edit input'), 'file-0.txt')
+  await wait('.directory-error')
+  if (!dirs.has('notes.md') || !dirs.has('file-0.txt')) throw Error('重名覆盖了文件')
+  key(find('.directory-edit input'), 'Escape')
+  await chosen('notes.md')
+  const dataTransfer = new DataTransfer()
+  const drag = (element, type) => element.dispatchEvent(new DragEvent(type, {dataTransfer, bubbles: true, cancelable: true}))
+  const emptyDocs = await wait('[data-path="docs"] + ul .directory-note')
+  drag(find('[data-path="src/file-1.txt"]'), 'dragstart')
+  await chosen('src/file-1.txt')
+  drag(emptyDocs, 'dragover')
+  await wait('[data-path="docs"][data-drop="true"]')
+  drag(emptyDocs, 'drop')
+  await chosen('docs/file-1.txt')
+  if (dirs.has('src/file-1.txt')) throw Error('拖入空文件夹后源路径仍存在')
+  drag(find('[data-path="notes.md"]'), 'dragstart')
+  await new Promise(requestAnimationFrame)
+  drag(find('[data-path="docs"]'), 'dragover')
+  await wait('[data-path="docs"][data-drop="true"]')
+  drag(find('[data-path="docs"]'), 'drop')
+  await chosen('docs/notes.md')
+  find('.mgr-conversation .file-preview-link').click()
+  if ((await wait('dialog:modal mark .hljs-keyword')).textContent !== 'return' || find('dialog mark').textContent !== 'return 42' || size !== modalSize()) throw Error('对话文件行号')
+  await close()
+  find('.mgr-conversation a').click()
+  await wait('dialog:modal iframe[sandbox]')
+  if (!find('dialog a[target="_blank"]') || size !== modalSize()) throw Error('网页弹窗和外部打开入口')
+  await close()
+  for (const selector of ['.git-files', '.directory-tree']) {
+    const element = find(selector)
+    element.scrollTop = element.scrollHeight
+    if (!element.scrollTop || element.clientHeight < 15) throw Error(selector + ' 无法独立滚动')
+  }
+  if (bounds('.directory-panel').top < bounds('.mgr-git').bottom || bounds('.directory-panel').bottom > bounds('.mgr-body').bottom)
+    throw Error('两个面板重叠或超出工作区')
+  const panels = ['.mgr-git', '.directory-panel', '.mgr-preview', '.mgr-context']
+  async function expectPanels(open) {
+    for (const panel of panels) await wait(panel + '[data-expanded="' + open.includes(panel) + '"]')
+  }
+  find('.mgr-context > button').click()
+  await expectPanels([panels[0], panels[1], panels[3]])
+  mount++
+  render(previewChat)
+  await expectPanels([panels[0], panels[1], panels[3]])
+  render(previewChat, 'work:next')
+  await expectPanels([])
+  find('.mgr-preview > button').click()
+  await expectPanels([panels[2]])
+  mount++
+  render(previewChat, 'work:next')
+  await expectPanels([panels[2]])
+  render(previewChat, null)
+  await expectPanels([panels[2]])
+  find('.mgr-preview > button').click()
+  await expectPanels([])
+  mount++
+  render(previewChat, null)
+  await expectPanels([])
+  find('#result').textContent = 'PASS · 冲突解决后暂存、过期丢弃确认、空文件夹拖放、目录操作与面板布局'
+} catch (error) { find('#result').textContent = 'FAIL · ' + error.message }
+</script></html>

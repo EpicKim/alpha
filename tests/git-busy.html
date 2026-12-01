@@ -1,0 +1,75 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Git 写操作交互检查</title>
+<div id="root"></div><button id="check">运行交互检查</button><output></output>
+<script type="module">
+import React from 'react'
+import { createRoot } from 'react-dom/client'
+import { ManagerGitPanel } from '../src/ManagerGitPanel.tsx'
+import { mockPreferences } from './preference-fixture.js'
+import { setPreference } from '../src/client-preferences.ts'
+
+let pending, reads = 0
+const writes = []
+const change = { group: 'untracked', path: 'example.txt', status: '?' }
+let snapshot = { entries: [change], branch: 'main', ahead: 0 }
+window.fetch = async (_, init) => {
+  const { action } = JSON.parse(init.body)
+  if (!action) { reads++; return Response.json(snapshot) }
+  if (action === 'message') return Response.json({ ...snapshot, message: '示例提交' })
+  if (!['commit', 'push'].includes(action)) throw Error(`意外操作 ${action}`)
+  writes.push(action)
+  const ok = await new Promise(resolve => { pending = resolve })
+  pending = undefined
+  if (!ok) return Response.json({ error: 'hook rejected' }, { status: 409 })
+  snapshot = { entries: [], branch: 'main', ahead: action === 'commit' ? 1 : 0 }
+  return Response.json(snapshot)
+}
+await mockPreferences({ 'alpha.manager.autoGenerateCommitMessage': 'false' })
+createRoot(document.querySelector('#root')).render(React.createElement(ManagerGitPanel, { workspacePath: 'fixture' }))
+const primary = () => document.querySelector('.git-primary')
+const alert = () => document.querySelector('[role="alert"]')?.textContent
+async function wait(check, description) {
+  for (let i = 0; i < 200; i++) {
+    if (check()) return
+    await new Promise(resolve => setTimeout(resolve, 25))
+  }
+  throw Error(description)
+}
+async function edit() {
+  await wait(() => primary()?.textContent === '提交', '未显示提交')
+  primary().click()
+  await wait(() => document.querySelector('[aria-label="提交说明"]'), '编辑器未打开')
+  document.querySelector('.git-actions div button').click()
+  await wait(() => primary()?.textContent === '确认提交' && !primary().disabled, '缺少提交说明')
+}
+async function finish(label, ok) {
+  await wait(() => pending && primary()?.textContent === label && primary().disabled, `未锁定${label}`)
+  if (document.querySelector('.git-actions').textContent.includes('取消')) throw Error('运行期间显示取消')
+  primary().click()
+  const before = reads
+  pending(ok)
+  if (!ok) await wait(() => reads > before && alert()?.includes('hook rejected') && !primary().disabled, '失败后未刷新或解锁')
+}
+async function check() {
+  document.querySelector('.mgr-git > button[aria-expanded="false"]')?.click()
+  await edit()
+  primary().click(); await finish('提交中…', false)
+  primary().click(); await finish('提交中…', true)
+  await wait(() => primary()?.textContent === 'Push（1）' && !primary().disabled, '独立推送不可用')
+  primary().click(); await finish('推送中…', true)
+  await wait(() => !primary(), '推送后状态未更新')
+  await setPreference('alpha.manager.autoPushAfterCommit', 'true')
+  snapshot = { ...snapshot, entries: [change] }
+  await edit()
+  primary().click(); await finish('提交中…', true); await finish('推送中…', false)
+  if (!alert().includes('提交成功，但推送失败') || primary().textContent !== 'Push（1）') throw Error('自动推送失败状态错误')
+  primary().click(); await finish('推送中…', true)
+  await wait(() => !primary(), '重试推送后状态未更新')
+  if (writes.join() !== 'commit,commit,push,commit,push,push') throw Error(`操作顺序错误 ${writes}`)
+}
+document.querySelector('#check').onclick = async event => {
+  event.target.disabled = true
+  const output = document.querySelector('output')
+  try { await check(); output.textContent = 'PASS · 提交、Push、自动推送、失败重试和重复点击' }
+  catch (error) { output.textContent = `FAIL · ${error.message}` }
+}
+</script></html>

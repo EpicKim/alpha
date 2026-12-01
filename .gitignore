@@ -1,0 +1,32 @@
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+output/
+*.log
+
+# Local environment and agent credentials
+.env
+.env.*
+!.env.example
+/.codex/
+/.claude/
+/.pi/
+/.npmrc
+
+# Local Alpha state and run artifacts
+**/.alpha/*
+!/.alpha/workflows/
+.alpha/workflows/*
+!.alpha/workflows/*.json
+/runs/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
+
+# Editor and operating-system files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

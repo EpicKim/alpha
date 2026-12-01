@@ -1,0 +1,26 @@
+appId: local.alpha.workbench
+productName: Alpha
+icon: public/alpha.png
+directories:
+  output: output/desktop
+# System tools need real filesystem paths for Swift, PowerShell and C# sources.
+asar: false
+npmRebuild: false
+files:
+  - electron/main.cjs
+  - dist/**/*
+  - server/read-image-worker.mjs
+  - server/windows-terminal-job.cs
+  - scripts/desktop-control*
+  - scripts/desktop-overlay*
+  - .agents/skills/**/*
+  - from: output/desktop-server
+    to: server
+    filter: [index.mjs]
+win:
+  target: nsis
+mac:
+  icon: public/xiao-a-icon.png
+  target: dmg
+  category: public.app-category.developer-tools
+artifactName: Alpha-${version}-${os}-${arch}.${ext}

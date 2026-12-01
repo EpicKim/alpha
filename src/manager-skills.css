@@ -1,0 +1,213 @@
+.settings-nav {
+  display: inline-flex;
+  gap: 3px;
+  max-width: 100%;
+  padding: 4px;
+  margin-bottom: 20px;
+  background: #e8ebef;
+  border-radius: 12px;
+}
+
+.settings-nav button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 35px;
+  padding: 6px 15px;
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--muted);
+}
+
+.settings-nav button:hover { color: var(--ink); }
+.settings-nav button[aria-pressed='true'] {
+  background: var(--paper);
+  color: var(--accent);
+  box-shadow: 0 1px 4px #1621311a;
+}
+
+#language-settings { display: grid; gap: 12px; }
+.manager-settings .panel-heading { padding: 16px 20px; }
+.manager-settings .form-actions { flex-wrap: wrap; }
+.settings-meta, .skill-total {
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.manager-settings .memory-fields { gap: 10px; }
+.memory-fields textarea, .workspace-agents-fields textarea {
+  padding: 13px 14px;
+  margin: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  line-height: 1.7;
+  background: #fbfcfd;
+}
+
+.commit-option, .skill-card, .mcp-summary, .permission-options,
+.mcp-actions, .grant-list .grant-row {
+  display: flex;
+  align-items: center;
+}
+
+.memory-fields small, .grant-list > small, .permission-notes small {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.65;
+}
+.memory-path { overflow-wrap: anywhere; }
+.memory-path code { user-select: all; }
+
+.skill-grid, .mcp-list {
+  margin: 0;
+  padding: 0 20px;
+  list-style: none;
+}
+.skill-card, .commit-option {
+  min-width: 0;
+  gap: 12px;
+  justify-content: space-between;
+  padding: 9px 0;
+}
+.skill-card + .skill-card, .mcp-row + .mcp-row, .commit-option + .commit-option,
+.grant-row + .grant-row {
+  border-top: 1px solid var(--line);
+}
+.commit-option { margin: 0 20px; font-size: 14px; }
+.skill-copy, .mcp-summary > div { min-width: 0; }
+.skill-copy { flex: 1; }
+.skill-copy summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  list-style: none;
+  cursor: pointer;
+}
+.skill-copy summary::-webkit-details-marker { display: none; }
+.skill-copy summary svg { color: var(--muted); }
+.skill-copy details[open] summary svg { transform: rotate(90deg); }
+.skill-card h3, .mcp-row h3 { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.skill-card p, .mcp-row p, .permission-notes p, .mcp-tools {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.skill-copy details p { padding: 2px 0 8px 23px; }
+.manager-skills > p { padding: 20px; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.skill-card .skill-error, .mcp-row .skill-error, .manager-skills > [role='alert'] { color: #a13535; }
+.skill-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 0;
+  color: var(--muted);
+  border-radius: 7px;
+  font-size: 12px;
+}
+.skill-track {
+  display: inline-flex;
+  align-items: center;
+  width: 35px;
+  height: 21px;
+  padding: 2px;
+  border-radius: 20px;
+  background: #838b96;
+}
+.skill-track::before {
+  content: '';
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  background: white;
+  box-shadow: 0 1px 3px #16213133;
+  transition: transform .15s ease;
+}
+.skill-switch[aria-checked='true'] .skill-track { background: var(--accent); }
+.skill-switch[aria-checked='true'] .skill-track::before { transform: translateX(14px); }
+
+.permission-options {
+  gap: 2px;
+  padding: 3px;
+  background: var(--wash);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.permission-options button {
+  min-width: 55px;
+  min-height: 30px;
+  border-radius: 7px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.permission-options button.selected {
+  background: var(--paper);
+  color: var(--accent);
+  box-shadow: 0 1px 4px #16213120;
+}
+.permission-notes, .grant-list { padding: 16px 20px; }
+.permission-notes { display: grid; gap: 8px; border-bottom: 1px solid var(--line); }
+.computer-use-settings { margin-top: 16px; }
+.computer-use-list { padding: 4px 20px 12px; }
+.computer-use-list .commit-option { margin-inline: 0; }
+.computer-use-settings .form-error { padding: 0 20px 14px; }
+.computer-use-state { display: inline-flex; align-items: center; gap: 10px; font-size: 13px; color: var(--muted); }
+.computer-use-state.granted { color: var(--pine); }
+.grant-list .grant-row { justify-content: space-between; gap: 12px; padding: 12px 0; }
+.grant-list .grant-row > div { min-width: 0; display: grid; gap: 4px; }
+.grant-row strong { font-size: 14px; overflow-wrap: anywhere; }
+.grant-row small, .grant-row code { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.grant-row code { white-space: pre-wrap; }
+.settings-empty { display: grid; place-items: center; gap: 11px; padding: 42px 16px; color: var(--muted); font-size: 13px; }
+.settings-empty svg { color: var(--accent); }
+.mcp-row { padding: 16px 0; overflow-wrap: anywhere; }
+.mcp-summary { gap: 11px; }
+.service-symbol {
+  display: grid;
+  flex: 0 0 36px;
+  height: 36px;
+  place-items: center;
+  border-radius: 10px;
+  background: var(--tint);
+  color: var(--accent);
+}
+.mcp-actions { flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.mcp-actions .danger-text { margin-left: auto; }
+.mcp-tools { margin-top: 12px; }
+.mcp-tools summary, .mcp-roles summary { cursor: pointer; }
+.mcp-tools ul { margin: 8px 0 0; padding-left: 18px; }
+.mcp-roles { overflow-wrap: anywhere; }
+.mcp-roles details {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.mcp-roles summary { padding: 4px 0; }
+.mcp-roles details label { margin: 8px 0 0 14px; }
+
+.workspace-agents-fields { overflow-wrap: anywhere; }
+.workspace-agents-fields label { font-family: ui-monospace, Menlo, monospace; }
+.dependency-status { color: var(--muted); font-size: 12px; }
+.dependency-details { overflow-wrap: anywhere; }
+.dependency-details p { white-space: pre-wrap; }
+.dependency-details a { justify-self: start; color: var(--accent); font-size: 13px; }
+.dependency-card .form-actions, .workspace-agents-fields ~ .form-actions, .mcp-form .form-actions { justify-content: flex-end; }
+
+@media (max-width: 570px) {
+  .settings-nav { width: 100%; gap: 2px; margin-bottom: 14px; }
+  .settings-nav button { flex: 1; flex-direction: column; gap: 3px; min-width: 0; padding: 5px 2px; font-size: 12px; min-height: 44px; }
+  .manager-settings .panel-heading, .permission-notes, .grant-list { padding: 14px; }
+  .skill-grid, .mcp-list { padding-inline: 14px; }
+  .commit-option { margin-inline: 14px; }
+  .skill-switch { min-height: 44px; }
+  .skill-card .skill-switch span:first-child { display: none; }
+  .permission-options button { min-height: 38px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .skill-track::before { transition: none; }
+}

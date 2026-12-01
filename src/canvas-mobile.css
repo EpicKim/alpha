@@ -1,0 +1,10 @@
+@container (max-width: 550px) {
+  .wf-view-controls.react-flow__panel {
+    margin: 8px;
+    padding: 2px;
+  }
+  .wf-view-controls button {
+    width: 40px;
+    height: 40px;
+  }
+}

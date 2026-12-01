@@ -1,0 +1,49 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Ego 标签页清理回归</title>
+<button id="normal">正常结束</button> <button id="error">操作异常</button> <button id="abort">取消操作</button>
+<pre id="results"></pre>
+<script type="module">
+import { finishTabsCode } from '../server/ego-tab-lifecycle.ts'
+
+// Exercise the production finish script with an isolated TaskSpace adapter.
+// Only the window created by this click is ever passed to window.close().
+const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor
+for (const button of document.querySelectorAll('button')) button.onclick = async () => {
+  const popup = window.open('about:blank', '_blank')
+  const mode = button.id
+  const existing = {targetId: 'old', label: 'p2', openedBy: 'agent'}
+  const created = {targetId: 'owned', label: 'p7', openedBy: 'agent'}
+  const manual = {targetId: 'manual', label: 'p1', openedBy: 'unknown'}
+  const untracked = {targetId: 'untracked', openedBy: 'unknown'}
+  // p1 now belongs to a different target. The original seed already closed.
+  let live = [untracked, manual, created, existing]
+  const task = {
+    tabs: async () => live,
+    finish: async ({keep}) => {
+      const removed = live.filter(t => t.label && keep !== 'all' && !keep.includes(t.label))
+      if (removed.length !== 1 || removed[0] !== created) throw Error('unexpected selection')
+      popup.close()
+      live = live.filter(t => !removed.includes(t))
+    }
+  }
+  try {
+    if (!popup) throw Error('popup blocked')
+    const known = ['closed-seed']
+    try {
+      popup.document.title = '操作可继续'
+      if (popup.closed || popup.document.title !== '操作可继续') throw Error('premature close')
+      if (mode !== 'abort') known.push(created.targetId)
+      if (mode !== 'normal') throw Error(mode)
+    } catch (e) {
+      if (e.message !== mode) throw e
+    } finally {
+      await new AsyncFunction('task', 'let kept; ' + finishTabsCode([existing.targetId], known))(task)
+    }
+    if (!popup.closed || live.length !== 3 || !live.includes(manual) || !live.includes(existing) || !live.includes(untracked)) throw Error('unexpected final state')
+    document.querySelector('#results').textContent += `${button.textContent} PASS · 任务页已关闭，3 个受保护标识保留\n`
+  } catch (e) {
+    document.querySelector('#results').textContent += `${button.textContent} FAIL · ${e.message}\n`
+  } finally { if (popup && !popup.closed) popup.close() }
+}
+</script>

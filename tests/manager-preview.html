@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>alpha 预览回归检查</title>
+<div id="root"></div><output id="result" style="position:fixed;left:4px;bottom:4px;background:white;font:12px monospace;z-index:10">开始检查</output>
+<script type="module">
+// Exercise the manager route, including polling and chat selection. Only this
+// document sees the fixture. No messages or choices go to a live agent.
+location.hash = '/manager'
+const memory = new Map()
+for (const key of ['localStorage', 'sessionStorage']) Object.defineProperty(window, key, { value: {
+  getItem: id => memory.get(key + id) ?? null,
+  setItem: (id, value) => memory.set(key + id, value),
+  removeItem: id => memory.delete(key + id),
+} })
+const now = () => new Date().toISOString()
+const workspacePath = '/fixture'
+const gitEntries = []
+const reply = { id: 'reply', role: 'assistant', text: '', createdAt: now(), activities: [] }
+const chat = { id: 'fixture', workspacePath, title: '预览回归', updatedAt: now(), status: 'pending', activeRequestId: 'request', activeAssistantId: 'reply', messages: [
+  { id: 'request', role: 'user', text: '浏览器预览检查', createdAt: now() }, reply,
+] }
+const fetchOriginal = window.fetch.bind(window)
+window.fetch = (url, options) => {
+  if (url === '/api/workspaces/history') return Promise.resolve(Response.json({ revision: 1, history: { current: workspacePath, paths: [workspacePath] } }))
+  if (url === '/api/client-preferences') return Promise.resolve(Response.json({}))
+  if (url === '/api/manager/dependencies/ego-lite') return Promise.resolve(Response.json({ state: 'ready' }))
+  if (url === '/api/workspaces/git-changes') return Promise.resolve(Response.json({ branch: 'main', entries: gitEntries }))
+  if (options?.method && options.method !== 'GET') return Promise.resolve(Response.json({}))
+  if (typeof url === 'string' && url.startsWith('/api/manager/chats/fixture/context/sample?')) {
+    const query = new URL(url, location.href).searchParams
+    return Promise.resolve(Response.json([query.get('kind') + '/' + query.get('name') + ' 的原文']))
+  }
+  if (url === '/api/manager/chats') return Promise.resolve(Response.json([chat]))
+  if (url === '/api/manager/chats/fixture') return Promise.resolve(Response.json(chat))
+  return fetchOriginal(url, options)
+}
+const streams = []
+let frames = 0
+class FixtureStream extends EventTarget {
+  constructor(url) {
+    super()
+    if (new URL(url, location.href).searchParams.get('chat') !== chat.id) throw Error('订阅会话不匹配')
+    streams.push(this)
+    if (new URL(url, location.href).searchParams.get('page') === 'p2') return
+    const canvas = document.createElement('canvas'); canvas.width = 160; canvas.height = 90
+    const context = canvas.getContext('2d')
+    this.timer = setInterval(() => {
+      context.fillStyle = `hsl(${++frames % 360} 40% 60%)`; context.fillRect(0, 0, 160, 90)
+      this.onmessage?.({data: canvas.toDataURL().split(',')[1]})
+    }, 150)
+  }
+  close() { clearInterval(this.timer); this.closed = true }
+}
+window.EventSource = FixtureStream
+const $ = selector => document.querySelector(selector)
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+const steps = []
+function check(ok, label) {
+  if (!ok) throw Error(label)
+  steps.push(label); $('#result').textContent = steps.join(' · ')
+}
+async function until(condition, timeout = 5000) {
+  const end = Date.now() + timeout
+  while (!condition()) { if (Date.now() >= end) throw Error('超时 ' + condition); await sleep(80) }
+}
+function operation(state, target = 'p1') {
+  const entry = { at: now(), message: '操作浏览器', tool: { id: crypto.randomUUID(), name: 'browser_use', state, target } }
+  reply.activities.push(entry)
+  return entry
+}
+try {
+  await import('/src/main.tsx')
+  await until(() => $('[role=log]')?.textContent.includes('浏览器预览检查'))
+  const rect = selector => $(selector).getBoundingClientRect()
+  const browser = '.mgr-preview > button'
+  const context = '.mgr-context > button'
+  check($(browser) && $(context) && rect(context).top >= rect(browser).bottom, '两个悬浮球常驻，浏览器在上')
+  $(context).click()
+  await until(() => $('.ctx-summary')?.textContent.includes('暂无上下文记录'))
+  $('.ctx-summary-foot button').click()
+  await until(() => $('dialog:modal .ctx-empty'))
+  $('dialog button[aria-label="关闭"]').click()
+  await until(() => !$('dialog'))
+  $(context).click()
+  const first = operation('running')
+  reply.contextWindow = {
+    latest: { detailId: 'sample', model: '测试模型', capacity: 64000, used: 16000, measured: true, cacheRead: 12000,
+      items: [{ kind: 'results', name: 'run_terminal', count: 5, tokens: 4800 },
+        { kind: 'chat', name: '第 2 轮', count: 2, tokens: 3000 },
+        { kind: 'tools', name: 'read_file', count: 1, tokens: 2500 },
+        { kind: 'system', name: 'Agent 提示词', count: 1, tokens: 2200 },
+        { kind: 'skills', name: '技能目录', count: 1, tokens: 1500 },
+        { kind: 'files', name: 'read_file', count: 2, tokens: 1150 },
+        { kind: 'chat', name: '第 1 轮', count: 1, tokens: 650 },
+        { kind: 'memory', name: '长期记忆', count: 1, tokens: 200 }] },
+    requests: 5, trend: [5000, 7300, 9800, 11200, 16000],
+  }
+  await until(() => $(browser).title.includes('展开') && $('.mgr-preview small')?.title === '连接中')
+  check(streams.length === 0, '浏览器调用没有自动打开浮窗')
+  $(browser).click()
+  await until(() => $('.mgr-preview img')?.naturalWidth)
+  $('.preview-screen').click()
+  await until(() => $('dialog:modal .preview-large-screen img')?.naturalWidth)
+  $('dialog button[aria-label="关闭"]').click()
+  await until(() => !$('dialog'))
+  first.tool.state = 'succeeded'
+  await sleep(500)
+  check(!streams[0].closed && $(browser).getAttribute('aria-expanded') === 'true' && $('.preview-screen img')?.naturalWidth, '短调用结束后继续查看当前任务空间')
+  const second = operation('running', 'p2')
+  await until(() => streams.length === 2 && streams[0].closed)
+  check(!$('.preview-screen img') && $('.preview-screen').disabled && $(browser).getAttribute('aria-expanded') === 'true', '换页等待新画面，保留面板展开状态')
+  second.tool.state = 'succeeded'
+  $(browser).click()
+  $(context).click()
+  await until(() => $('.ctx-summary')?.textContent.includes('25%'))
+  const summaryPanel = $('.mgr-context')
+  summaryPanel.style.maxWidth = '156px'
+  await Promise.all(summaryPanel.getAnimations().map(a => a.finished))
+  check(rect('.ctx-summary-heading em').right <= rect('.mgr-context').right && rect('.ctx-summary-foot button').right <= rect('.mgr-context').right, '窄侧栏可见占比和展开按钮')
+  summaryPanel.style.removeProperty('max-width')
+  $('.ctx-summary-foot button').click()
+  await until(() => $('dialog:modal .ctx-map'))
+  for (const selector of ['.ctx-map.mini', 'dialog .ctx-map']) {
+    const map = $(selector)
+    const { width, height } = map.getBoundingClientRect()
+    const snapshot = reply.contextWindow.latest
+    const expected = { free: snapshot.capacity - snapshot.used }
+    for (const item of snapshot.items) expected[item.kind] = (expected[item.kind] ?? 0) + item.tokens
+    for (const [kind, tokens] of Object.entries(expected)) {
+      const tiles = map.querySelectorAll(`[data-kind="${kind}"]`)
+      const area = Array.from(tiles).reduce((sum, tile) => {
+        const box = tile.getBoundingClientRect()
+        return sum + box.width * box.height
+      }, 0)
+      check(tiles.length && Math.abs(area / (width * height) - tokens / snapshot.capacity) < .001, selector + ' 面积符合 ' + kind + ' 占比')
+    }
+  }
+  check($('.ctx-details').textContent.includes('75.00%') && $('.ctx-trend').textContent.includes('5 次请求'), '显示缓存和会话用量')
+  check($('dialog .ctx-map').textContent.includes('run_terminal ×5'), '分区图显示具体工具和次数')
+  const inspectText = async (selector, expected) => {
+    $(selector).click()
+    await until(() => $('.ctx-item-text')?.textContent.includes(expected))
+    check(true, '点击后显示 ' + expected)
+    $('.ctx-item-details').closest('dialog').querySelector('[aria-label="关闭"]').click()
+    await until(() => !$('.ctx-item-details'))
+  }
+  await inspectText('dialog .ctx-tile[data-kind=results]', 'results/run_terminal 的原文')
+  $('.ctx-map-footer button[aria-label="网格图"]').click()
+  await until(() => document.querySelectorAll('.ctx-grid > *').length === 400)
+  await inspectText('.ctx-grid button[data-kind=tools]', 'tools/read_file 的原文')
+  Array.from(document.querySelectorAll('.ctx-list button')).find(button => button.textContent === '工具').click()
+  await until(() => document.querySelectorAll('.ctx-list li').length === 1)
+  check($('.ctx-list li').textContent.includes('read_file'), '按分类筛选内容')
+  await inspectText('.ctx-list li button', 'tools/read_file 的原文')
+  const original = reply.contextWindow.latest
+  reply.contextWindow.latest = { ...original, cacheRead: 0, items: [{kind: 'chat', name: '第 3 轮', count: 1, tokens: original.used}] }
+  await until(() => $('.ctx-metrics').textContent.includes('0.00%') && $('.ctx-list li')?.textContent.includes('第 3 轮'))
+  check($('.ctx-list button[aria-pressed=true]').textContent === '全部', '零命中正常显示，分类消失后显示全部')
+  reply.contextWindow.latest = original
+  await until(() => $('.ctx-metrics').textContent.includes('75.00%'))
+  $('.ctx-map-footer button[aria-label="矩形图"]').click()
+  Array.from(document.querySelectorAll('.ctx-list button')).find(button => button.textContent === '全部').click()
+  // A new reply has no snapshot while the model request is being prepared.
+  const next = { id: 'next', role: 'assistant', text: '', createdAt: now() }
+  chat.messages.push(next)
+  chat.activeAssistantId = next.id
+  await sleep(1000)
+  check($('.ctx-details').textContent.includes('16K') && $('.ctx-details').textContent.includes('75.00%'), '等待新请求时保留上张快照')
+  next.contextWindow = { latest: { ...original, measured: false, used: 32000, cacheRead: undefined }, requests: 1, trend: [32000] }
+  await until(() => $('.ctx-previous-cache')?.textContent.includes('75.00%'))
+  check($('.ctx-metrics').textContent.includes('32K') && $('.ctx-previous-cache').textContent.includes('上次请求 · 12K 来自缓存'), '新用量和上次缓存分别显示')
+  next.contextWindow.latest = { ...next.contextWindow.latest, measured: true, cacheRead: 0 }
+  await until(() => !$('.ctx-previous-cache') && $('.ctx-metrics').textContent.includes('0.00%'))
+  next.contextWindow.previousCache = { used: 32000, cacheRead: 0 }
+  next.contextWindow.latest = { ...next.contextWindow.latest, used: 33000, measured: false, cacheRead: undefined }
+  chat.status = 'paused'
+  delete chat.activeAssistantId
+  delete chat.activeRequestId
+  await until(() => $('.ctx-previous-cache')?.textContent.includes('0.00%') && $('.ctx-metrics').textContent.includes('33K'))
+  $('dialog button[aria-label="关闭"]').click()
+  await until(() => !$('dialog'))
+  check($('.ctx-summary-foot').textContent.includes('上次请求命中 0.00%'), '暂停后摘要保留快照和缓存来源')
+  await inspectText('.ctx-map.mini button[data-kind=files]', 'files/read_file 的原文')
+  $('.ctx-summary-foot button').click()
+  await until(() => $('dialog:modal .ctx-previous-cache'))
+  check($('.ctx-metrics').textContent.includes('33K'), '重新打开详情仍显示暂停时的用量')
+  $('#result').textContent = 'PASS · ' + steps.join(' · ')
+} catch (error) { $('#result').textContent = 'FAIL · ' + steps.join(' · ') + ' · ' + error.message }
+</script></html>

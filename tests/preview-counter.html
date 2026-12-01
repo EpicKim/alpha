@@ -1,0 +1,9 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><title>预览计数检查</title><style>body {margin:0;font:32px sans-serif} header {padding:24px;background:#234;color:white} button,a,output {display:block;margin:16px} #bar {height:100px;print-color-adjust:exact}</style><div id="bar"></div><header>计数 <b></b></header><button>打开 alpha 页并观察右侧计数</button><a href="?next">导航到第二页</a><output>等待预览</output><script>
+const second = location.search === '?next';
+let n = 0, viewer;
+function tick() { n = (n+1)%200; document.querySelector('b').textContent=n; document.querySelector('#bar').style.backgroundColor=`rgb(${n},90,${second?200:50})`; }
+tick(); setInterval(tick,1000);
+document.querySelector('button').onclick=()=>{viewer=window.open('/#/manager','previewcheck')};
+const samples=[];
+setInterval(()=>{const img=viewer?.document.querySelector('.mgr-preview img'); if(!img?.naturalWidth)return;const c=document.createElement('canvas');c.width=c.height=1;const ctx=c.getContext('2d');ctx.drawImage(img,20,20,1,1,0,0,1,1);const [value,g,b]=ctx.getImageData(0,0,1,1).data;if(g!==90||b!==(second?200:50)||samples.at(-1)===value)return;samples.push(value);document.querySelector('output').textContent=(second?'第二页':'第一页')+' · alpha 右侧读数 '+samples.slice(-12).join(' → ');},250);
+</script></html>

@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><title>浏览器悬浮球回归检查</title>
+<div id="root"></div><output id="result">正在检查</output>
+<script type="module">
+import React from 'react'
+import { createRoot } from 'react-dom/client'
+import { ManagerPreview } from '/src/ManagerPreview.tsx'
+import '/src/style.css'
+
+const preferences = {}
+const originalFetch = window.fetch.bind(window)
+window.fetch = (url, options) => {
+  if (url === '/api/client-preferences') {
+    if (options?.body) Object.assign(preferences, JSON.parse(options.body).values)
+    return Promise.resolve(Response.json(preferences))
+  }
+  if (url === '/api/manager/dependencies/ego-lite') return Promise.resolve(Response.json({state: 'ready'}))
+  return originalFetch(url, options)
+}
+const canvas = document.createElement('canvas')
+canvas.width = 320
+canvas.height = 180
+const ctx = canvas.getContext('2d')
+ctx.fillStyle = '#e0f2fe'
+ctx.fillRect(0, 0, 320, 180)
+ctx.fillStyle = '#174c69'
+ctx.font = '22px sans-serif'
+ctx.fillText('页面操作已完成', 28, 98)
+const png = canvas.toDataURL().split(',')[1]
+let streams = 0
+window.EventSource = class extends EventTarget {
+  constructor(url) {
+    super()
+    if (new URL(url, location.href).searchParams.get('call') !== 'child:open') throw Error('选错了浏览器调用')
+    streams++
+    this.timer = setTimeout(() => {
+      this.onmessage?.({ data: png })
+      this.dispatchEvent(new Event('ended'))
+    }, 20)
+  }
+  close() { clearTimeout(this.timer) }
+}
+const chat = { id: 'preview-regression', status: 'ready', messages: [{ id: 'reply', role: 'assistant',
+  subagents: [{ activities: [{ at: new Date().toISOString(), tool: { id: 'child:open', name: 'browser_use', target: 'p1', state: 'succeeded' } }] }] }] }
+createRoot(document.querySelector('#root')).render(React.createElement(ManagerPreview, {chat}))
+async function until(fn) {
+  const end = Date.now() + 5000
+  while (!fn()) {
+    if (Date.now() > end) throw Error('等待超时 ' + fn)
+    await new Promise(resolve => setTimeout(resolve, 40))
+  }
+}
+try {
+  const heading = () => document.querySelector('.mgr-preview > button')
+  await until(heading)
+  if (streams) throw Error('收起时发起了订阅')
+  heading().click()
+  await until(() => document.querySelector('.preview-screen img')?.naturalWidth === 320)
+  document.querySelector('.preview-screen').click()
+  await until(() => document.querySelector('dialog:modal .preview-large-screen img')?.naturalWidth === 320)
+  document.querySelector('dialog button').click()
+  document.querySelector('#result').textContent = 'PASS · 子助手调用结束后展开悬浮球，显示末帧并可放大'
+} catch (error) { document.querySelector('#result').textContent = 'FAIL · ' + error.message }
+</script></html>

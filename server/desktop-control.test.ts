@@ -1,0 +1,373 @@
+import assert from 'node:assert/strict'
+import test, { type TestContext } from 'node:test'
+import { execFile } from 'node:child_process'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
+import { createWindowsDesktopTools } from './desktop-control-windows'
+import { createDesktopTools } from './desktop-control'
+
+test('macOS Swift SDK typechecks the helper without accessing the desktop', { skip: process.platform !== 'darwin' }, async () => {
+  await promisify(execFile)('/usr/bin/xcrun', ['swiftc', '-typecheck', fileURLToPath(new URL('../scripts/desktop-control.swift', import.meta.url))], { timeout: 120_000 })
+})
+
+test('Windows helper compiles without accessing the desktop', { skip: process.platform !== 'win32' }, async () => {
+  const powershell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  await promisify(execFile)(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+    '-File', fileURLToPath(new URL('../scripts/desktop-control.ps1', import.meta.url)), '-CompileOnly'], { timeout: 120_000 })
+})
+
+type Deps = NonNullable<Parameters<typeof createDesktopTools>[3]>
+type MacInvoke = NonNullable<Deps['invoke']>
+type Request = Parameters<MacInvoke>[0]
+type Reply = Awaited<ReturnType<MacInvoke>>
+type Element = NonNullable<Reply['elements']>[number]
+const app = 'com.example.Editor', other = 'com.example.Other', provider = 'Test provider'
+const open = { action: 'open', app } as const
+
+function root(name = app): Element {
+  return { id: 0, key: 'w|AXWindow|', depth: 0, text: `AXWindow "${name}" @(0,0 100x80)` }
+}
+function save(text = 'AXButton "Save" [AXPress] @(10,10 20x10)'): Element {
+  return { id: 1, key: 'w.0|AXButton|save', depth: 1, text }
+}
+function field(text = 'AXTextField "Title" value="hi" @(10,40 60x20)'): Element {
+  return { id: 2, key: 'w.1|AXTextField|title', depth: 1, text }
+}
+
+function reply(n: number, name = app, elements: Element[] = [root(name), save(), field()]): Reply {
+  return {
+    frame: { app: name, pid: 17, windowId: 42, x: 12, y: 20, width: 50, height: 40,
+      pixelWidth: 100, pixelHeight: 80, capturedAt: n, sha256: String(n).padStart(64, '0') },
+    image: `iVBORw0KGgo${n}`,
+    elements,
+    truncated: false,
+  }
+}
+
+function session(t: TestContext, overrides: Partial<Deps> = {}, supportsImages = true, platform: NodeJS.Platform = 'darwin') {
+  const turn = new AbortController()
+  t.after(() => turn.abort()) // release the module-wide owner even on assertion failure
+  const requests: Request[] = [], approvals: [string, string][] = []
+  const [tool] = createDesktopTools(provider, supportsImages, turn.signal, {
+    platform,
+    authorize: async (target, recipient, signal) => {
+      approvals.push([target, recipient])
+      await overrides.authorize?.(target, recipient, signal)
+    },
+    invoke: async (request, signal) => {
+      requests.push(request)
+      return overrides.invoke ? overrides.invoke(request, signal) : reply(requests.length, request.app ?? app)
+    },
+  })
+  const run = (input: Record<string, unknown>, signal?: AbortSignal) => tool.execute('test', input as never, signal)
+  return { run, turn, requests, approvals }
+}
+
+type Result = Awaited<ReturnType<ReturnType<typeof session>['run']>>
+function textOf(result: Result) {
+  return result.content.filter(item => item.type === 'text').map(item => item.text).join('\n')
+}
+function viewOf(result: Result) {
+  const token = textOf(result).match(/^view: (\S+)$/m)?.[1]
+  assert.ok(token, 'expected a view token in the observation')
+  return token
+}
+function imageOf(result: Result) {
+  return result.content.find(item => item.type === 'image')
+}
+
+test('open authorizes once and returns the window image with a full accessibility tree', async t => {
+  const s = session(t)
+  const first = await s.run(open)
+  assert.deepEqual(s.requests, [open])
+  assert.deepEqual(s.approvals, [[app, provider]])
+  assert.deepEqual(imageOf(first), { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo1' })
+  const text = textOf(first)
+  assert.match(text, /view: \S+/)
+  assert.match(text, /AX（3 个元素；索引来自本次观察）/)
+  assert.match(text, /^0 AXWindow/m)
+  assert.match(text, /^ {2}1 AXButton "Save"/m)
+  assert.match(text, /^ {2}2 AXTextField "Title"/m)
+})
+
+test('element indices work only for the observation that returned them', async t => {
+  const s = session(t)
+  const view = viewOf(await s.run(open))
+  const click = { action: 'click', app, view, index: 1 }
+  const clicked = await s.run(click)
+  assert.deepEqual(s.requests[1].frame, reply(1).frame)
+  assert.deepEqual(s.requests[1].target, { key: 'w.0|AXButton|save' })
+  assert.deepEqual(imageOf(clicked), { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo2' })
+  assert.notEqual(viewOf(clicked), view)
+  await assert.rejects(s.run(click), /截图凭据/)
+  const next = viewOf(clicked)
+  await assert.rejects(s.run({ action: 'click', app, view: next, index: 99 }), /索引已失效/)
+  await assert.rejects(s.run({ action: 'click', app, view: next, index: 1, x: 1, y: 1 }), /二选一/)
+  await assert.rejects(s.run({ action: 'click', app, view: next, x: 100, y: 0 }), /坐标/)
+  await assert.rejects(s.run({ action: 'click', app, view: next, x: 1.5, y: 0 }), /坐标/)
+  const byPoint = await s.run({ action: 'click', app, view: next, x: 99, y: 79 })
+  assert.equal(s.requests.at(-1)?.x, 99)
+  assert.equal(s.requests.at(-1)?.target, undefined)
+  assert.notEqual(viewOf(byPoint), next)
+})
+
+test('inspect returns a stable-id diff and full restores the complete tree', async t => {
+  const changed = save('AXButton "Save as" [AXPress] @(10,10 20x10)')
+  const added: Element = { id: 3, key: 'w.2|AXButton|close', depth: 1, text: 'AXButton "Close" [AXPress] @(70,10 20x10)' }
+  let step = 0
+  const s = session(t, { invoke: async () => {
+    step++
+    return step === 1 ? reply(1) : reply(step, app, [root(), changed, added])
+  } })
+  const view = viewOf(await s.run(open))
+  const inspected = await s.run({ action: 'inspect', app, view })
+  assert.deepEqual(s.requests[1].previous, [
+    { key: 'w|AXWindow|', id: 0 },
+    { key: 'w.0|AXButton|save', id: 1 },
+    { key: 'w.1|AXTextField|title', id: 2 },
+  ])
+  const text = textOf(inspected)
+  assert.match(text, /AX 变化：1 新增，1 变更，1 移除/)
+  assert.match(text, /~ 1 AXButton "Save as"/)
+  assert.match(text, /\+ 3 AXButton "Close"/)
+  assert.match(text, /- 2 AXTextField "Title"/)
+  assert.doesNotMatch(text, /^ {2}0 AXWindow/m)
+  assert.doesNotMatch(text, /无变化/)
+  const full = await s.run({ action: 'inspect', app, full: true })
+  assert.match(textOf(full), /AX（3 个元素；索引来自本次观察）/)
+  assert.match(textOf(full), /^0 AXWindow/m)
+  assert.match(textOf(full), /^ {2}3 AXButton "Close"/m)
+  assert.doesNotMatch(textOf(full), /^ {2}2 AXTextField/m)
+})
+
+test('a no-op observation reports no accessibility change', async t => {
+  const s = session(t)
+  const view = viewOf(await s.run(open))
+  const inspected = await s.run({ action: 'inspect', app, view })
+  assert.match(textOf(inspected), /AX 无变化。/)
+  assert.match(textOf(inspected), /view: \S+/)
+})
+
+test('actions map element or pixel targets onto the native protocol', async t => {
+  const s = session(t)
+  let view = viewOf(await s.run(open))
+  const next = async (input: Record<string, unknown>) => {
+    const result = await s.run({ ...input, app, view })
+    view = viewOf(result)
+    return s.requests.at(-1)!
+  }
+  const scroll = await next({ action: 'scroll', index: 2, direction: 'down', pages: 0.5 })
+  assert.deepEqual(scroll.target, { key: 'w.1|AXTextField|title' })
+  assert.equal(scroll.direction, 'down')
+  assert.equal(scroll.pages, 0.5)
+  const key = await next({ action: 'key', key: 'super+c' })
+  assert.equal(key.key, 'super+c')
+  const typed = await next({ action: 'type', index: 2, text: 'hello' })
+  assert.deepEqual(typed.target, { key: 'w.1|AXTextField|title' })
+  assert.equal(typed.text, 'hello')
+  const pasted = await next({ action: 'paste', text: 'long text' })
+  assert.equal(pasted.text, 'long text')
+  const set = await next({ action: 'set', index: 2, text: '' })
+  assert.equal(set.text, '')
+  const drag = await next({ action: 'drag', x: 10, y: 10, toX: 60, toY: 60 })
+  assert.deepEqual([drag.x, drag.y, drag.toX, drag.toY], [10, 10, 60, 60])
+  const clicked = await next({ action: 'click', index: 1, count: 2 })
+  assert.equal(clicked.count, 2)
+  assert.deepEqual(s.requests.map(request => request.action), ['open', 'scroll', 'key', 'type', 'paste', 'set', 'drag', 'click'])
+})
+
+test('apps lists running bundle IDs without asking for approval', async t => {
+  const s = session(t, { invoke: async request => {
+    assert.equal(request.action, 'apps')
+    return { apps: [{ bundleId: 'com.apple.TextEdit', name: 'TextEdit', active: true, windows: 1 }] }
+  } }, false)
+  const result = await s.run({ action: 'apps' })
+  assert.match(textOf(result), /com\.apple\.TextEdit · TextEdit · 1 个窗口 · 前台/)
+  assert.deepEqual(s.approvals, [])
+})
+
+test('permission grant is reported as a retryable state', async t => {
+  const s = session(t, { invoke: async () => {
+    throw Object.assign(new Error('已请求系统权限，请允许。'), { code: 'permissions_pending' })
+  } })
+  await assert.rejects(s.run(open), /再次调用 computer_use，不要结束回合/)
+  assert.deepEqual(s.approvals, [[app, provider]])
+})
+
+test('missing system permissions point to the local control settings', async t => {
+  const s = session(t, { invoke: async () => {
+    throw Object.assign(new Error('请在系统设置中允许屏幕录制。'), { code: 'screen_denied' })
+  } })
+  await assert.rejects(s.run(open), /本机控制/)
+  assert.deepEqual(s.approvals, [[app, provider]])
+})
+
+test('invalid native readbacks are rejected and leave no usable input frame', async t => {
+  let opened = 0
+  const s = session(t, { invoke: async request => {
+    if (request.action === 'open') return reply(++opened)
+    if (request.action === 'inspect') return reply(2, app, [{ ...root(), id: 0 }, { ...save(), id: 0 }])
+    return reply(3, app, [])
+  } })
+  const view = viewOf(await s.run(open))
+  await assert.rejects(s.run({ action: 'inspect', app }), /无障碍树/)
+  const key = { action: 'key', app, key: 'Return', view }
+  await assert.rejects(s.run(key), /无障碍树/)
+  await assert.rejects(s.run(key), /截图凭据/)
+  assert.deepEqual(s.requests.map(request => request.action), ['open', 'inspect', 'key'])
+})
+
+test('only open may start a session and the authorized bundle cannot change', async t => {
+  const s = session(t)
+  await assert.rejects(s.run({ action: 'inspect', app }), /先 open/)
+  await assert.rejects(s.run({ ...open, app: '../Editor' }), /Bundle ID/)
+  assert.deepEqual(s.approvals, [])
+  const view = viewOf(await s.run(open))
+  await assert.rejects(s.run({ ...open, app: other }), /已授权的应用/)
+  await assert.rejects(s.run({ action: 'key', key: 'Return', app: other, view }), /已授权的应用/)
+  assert.deepEqual(s.requests, [open])
+  assert.deepEqual(s.approvals, [[app, provider]])
+})
+
+test('parallel attempts are rejected, not queued, and ownership lasts until turn end', async t => {
+  let approve!: () => void
+  const pending = new Promise<void>(resolve => { approve = resolve })
+  const first = session(t, { authorize: () => pending }), second = session(t)
+  const opening = first.run(open)
+  await assert.rejects(first.run(open), /正在进行/)
+  await assert.rejects(second.run(open), /正在进行/)
+  assert.deepEqual(first.requests, [])
+  approve()
+  await opening
+  await assert.rejects(second.run(open), /正在进行/)
+  assert.deepEqual(first.approvals, [[app, provider]])
+  assert.deepEqual(first.requests, [open])
+  assert.deepEqual(second.approvals, [])
+  assert.deepEqual(second.requests, [])
+  first.turn.abort()
+  await second.run(open)
+  assert.deepEqual(second.requests, [open])
+})
+
+test('aborting a turn keeps ownership until its in-flight helper has stopped', async t => {
+  let stopped!: () => void
+  const closing = new Promise<void>(resolve => { stopped = resolve })
+  let started!: () => void
+  const running = new Promise<void>(resolve => { started = resolve })
+  const first = session(t, { async invoke() { started(); await closing; return reply(1) } })
+  const second = session(t)
+  const opening = first.run(open)
+  await running
+  first.turn.abort()
+  try {
+    await assert.rejects(second.run(open), /正在进行/)
+    assert.deepEqual(second.approvals, [])
+  } finally { stopped(); await assert.rejects(opening, { name: 'AbortError' }) }
+  await second.run(open)
+})
+
+test('a text-only model cannot open a window but can list apps', async t => {
+  const s = session(t, {}, false)
+  await assert.rejects(s.run(open), /支持图片/)
+  assert.deepEqual(s.approvals, [])
+  assert.deepEqual(s.requests, [])
+})
+
+test('denial blocks retries for that session but releases other sessions', async t => {
+  const s = session(t, { async authorize() { throw new Error('user declined') } })
+  await assert.rejects(s.run(open), /user declined/)
+  await assert.rejects(s.run(open), /授权已拒绝/)
+  assert.deepEqual(s.approvals, [[app, provider]])
+  assert.deepEqual(s.requests, [])
+  await session(t).run(open)
+})
+
+test('abort before dispatch prevents native work even if authorization resolves', async t => {
+  const stop = new AbortController()
+  const s = session(t, { async authorize() { stop.abort() } })
+  await assert.rejects(s.run(open, AbortSignal.abort()), { name: 'AbortError' })
+  assert.deepEqual(s.approvals, [])
+  await assert.rejects(s.run(open, stop.signal), { name: 'AbortError' })
+  assert.deepEqual(s.approvals, [[app, provider]])
+  assert.deepEqual(s.requests, [])
+})
+
+test('abort at native completion discards the observation and consumes the old frame', async t => {
+  const stop = new AbortController()
+  const s = session(t, { async invoke(request, signal) {
+    if (request.action === 'click') {
+      stop.abort()
+      assert.ok(signal.aborted)
+    }
+    return reply(1)
+  } })
+  const view = viewOf(await s.run(open))
+  const click = { action: 'click', app, view, x: 0, y: 0 }
+  await assert.rejects(s.run(click, stop.signal), { name: 'AbortError' })
+  await assert.rejects(s.run(click), /已取消/)
+  await assert.rejects(s.run({ action: 'inspect', app }), /已取消/)
+  assert.deepEqual(s.requests.map(request => request.action), ['open', 'click'])
+})
+
+test('Windows targets a process image name and refuses paths or other apps', async t => {
+  const turn = new AbortController()
+  t.after(() => turn.abort())
+  type WindowsRequest = Parameters<NonNullable<Deps['invokeWindows']>>[0]
+  const requests: WindowsRequest[] = []
+  const [tool] = createDesktopTools(provider, true, turn.signal, {
+    platform: 'win32',
+    async authorize() {},
+    invokeWindows: async request => {
+      requests.push(request)
+      return { frame: { app: request.app, pid: 17, windowId: 42, x: 12, y: 20, width: 50, height: 40,
+        pixelWidth: 100, pixelHeight: 80, capturedAt: 1, sha256: 'a'.repeat(64), fingerprint: Array(256).fill(0) },
+      image: 'iVBORw0KGgo1' }
+    },
+  })
+  const notepad = 'notepad.exe'
+  const run = (input: Record<string, unknown>) => tool.execute('test', input as never)
+  const view = viewOf(await run({ action: 'open', app: notepad }))
+  for (const bad of ['C:\\Windows\\notepad.exe', 'notepad.exe ', '.', '..', 'note pad\x01']) {
+    await assert.rejects(run({ action: 'inspect', app: bad }), /进程名/)
+  }
+  await assert.rejects(run({ action: 'inspect', app: 'mspaint.exe' }), /已授权的应用/)
+  await run({ action: 'click', app: notepad, view, x: 99, y: 79 })
+  assert.deepEqual(requests.map(request => request.action), ['open', 'click'])
+  assert.equal(requests[1].x, 99)
+  assert.equal(requests[1].frame?.windowId, 42)
+})
+
+test('Windows waits for capture readiness and only animates confirmed clicks', async t => {
+  const turn = new AbortController()
+  t.after(() => turn.abort())
+  const events: string[] = []
+  let rejectClick = true
+  const [tool] = createWindowsDesktopTools(provider, true, turn.signal, {
+    async authorize() {},
+    overlay: () => ({ write: line => { events.push(line) }, async end() {},
+      async prepareCapture() { await Promise.resolve(); events.push('ready') } }),
+    async invoke(req) {
+      events.push(req.action)
+      if (req.action === 'click' && rejectClick) throw new Error('stale')
+      return { frame: { app: req.app, pid: 1, windowId: 2, x: 0, y: 0, width: 100, height: 100,
+        pixelWidth: 50, pixelHeight: 50, capturedAt: 1, sha256: 'a'.repeat(64) }, image: 'iVBORw0KGgo1' }
+    },
+  })
+  const run = (input: Record<string, unknown>) => tool.execute('test', { app: 'notepad.exe', ...input } as never)
+  const view = viewOf(await run({ action: 'open' }))
+  await assert.rejects(run({ action: 'click', view, x: 7, y: 8 }), /stale/)
+  rejectClick = false
+  const fresh = viewOf(await run({ action: 'inspect' }))
+  await run({ action: 'click', view: fresh, x: 7, y: 8 })
+  assert.deepEqual(events, ['open', 'display 50 50', 'ready', 'click', 'resume',
+    'ready', 'inspect', 'display 50 50', 'ready', 'click', 'click 15 17'])
+})
+
+test('an unsupported desktop platform installs no desktop tool', () => {
+  const turn = new AbortController()
+  const tools = createDesktopTools(provider, true, turn.signal, {
+    platform: 'linux', authorize() { throw new Error('no') }, invoke() { throw new Error('no') },
+  })
+  assert.deepEqual(tools, [])
+})

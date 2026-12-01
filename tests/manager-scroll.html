@@ -1,0 +1,82 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>对话底部跟随回归检查</title>
+<div id="root"></div><output id="result">检查中</output>
+<style>.mgr-page { height: 500px } .mgr-transcript-frame { height: 240px; flex: none !important } #result { position: fixed; top: 0; z-index: 20; background: white }</style>
+<script type="module">
+import React from 'react'
+import { createRoot } from 'react-dom/client'
+import ManagerPage from '../src/ManagerPage.tsx'
+import '../src/style.css'
+import '../src/agent-transcript.css'
+
+for (const name of ['localStorage', 'sessionStorage']) Object.defineProperty(window, name, { value: new MapStorage() })
+function MapStorage() {
+  const store = new Map()
+  this.getItem = key => store.get(key) ?? null
+  this.setItem = (key, value) => store.set(key, value)
+  this.removeItem = key => store.delete(key)
+}
+const chat = { id: 'scroll-fixture', title: '滚动检查', workspacePath: '', status: 'ready', updatedAt: '2026-01-01',
+  messages: Array.from({length: 28}, (_, i) => ({id: String(i), role: 'assistant', text: '工具记录 ' + i})) }
+window.fetch = async url => Response.json(url === '/api/manager/chats' ? [chat] :
+  url === '/api/manager/chats/scroll-fixture' ? chat : {})
+const root = createRoot(document.querySelector('#root'))
+function Fixture() {
+  const [summaries, setSummaries] = React.useState(null)
+  return React.createElement(ManagerPage, { summaries, setSummaries,
+  history: {current: '', paths: []}, runs: [], workflows: [], onRefresh: async () => {},
+  })
+}
+const page = React.createElement(Fixture)
+const show = visible => root.render(React.createElement(React.Activity, {mode: visible ? 'visible' : 'hidden'}, page))
+show(true)
+const frame = () => new Promise(requestAnimationFrame)
+const settle = async () => { await frame(); await frame(); await frame() }
+const jump = () => document.querySelector('.mgr-jump')
+const check = (ok, label) => { if (!ok) throw Error(label) }
+try {
+  for (let i = 0; i < 200 && !document.querySelector('.mgr-message'); i++) await frame()
+  const feed = document.querySelector('.mgr-transcript')
+  const log = feed.querySelector('[role=log]')
+  const bottom = () => feed.scrollHeight - feed.clientHeight
+  const add = () => {
+    const line = document.createElement('div')
+    line.style.height = '93px'
+    line.textContent = '新增工具记录'
+    log.append(line)
+  }
+  await settle()
+  check(bottom() > 300 && feed.scrollTop >= bottom() - 2 && !jump(), '初始位置没有贴底')
+  // Grow once to queue a scroll event from the automatic alignment. Another
+  // tool result arrives before the transcript handles that queued event.
+  feed.addEventListener('scroll', add, {capture: true, once: true})
+  add()
+  await settle()
+  check(feed.scrollTop >= bottom() - 2 && !jump(), '放着不动时箭头出现或跟随中断')
+  feed.scrollTop -= 150
+  await settle()
+  check(jump(), '上翻后缺少箭头')
+  const reading = feed.scrollTop
+  add()
+  await settle()
+  check(feed.scrollTop === reading && jump(), '上翻后阅读位置被挪动')
+  show(false)
+  await settle()
+  chat.updatedAt = '2026-01-02'
+  chat.messages.push({id: 'external', role: 'assistant', text: '其他窗口的新回复'})
+  show(true)
+  for (let i = 0; i < 100 && !log.textContent.includes('其他窗口的新回复'); i++) await frame()
+  check(log.textContent.includes('其他窗口的新回复'), '切回后缺少其他窗口的新回复')
+  check(feed.scrollTop === reading && jump(), '切回后阅读位置被挪动')
+  feed.addEventListener('scroll', add, {capture: true, once: true})
+  feed.scrollTop = bottom()
+  await settle()
+  check(feed.scrollTop >= bottom() - 2 && !jump(), '手动滚到底时没有恢复跟随')
+  feed.scrollTop -= 120
+  await settle()
+  jump().click()
+  add()
+  await settle()
+  check(feed.scrollTop >= bottom() - 2 && !jump(), '点击箭头后没有恢复跟随')
+  document.querySelector('output').textContent = '通过 · 底部跟随、切页保留阅读位置、同步其他窗口的回复'
+} catch (error) { document.querySelector('output').textContent = '失败 · ' + error.message }
+</script></html>

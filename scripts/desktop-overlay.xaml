@@ -1,0 +1,23 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="Alpha Computer Use" WindowStyle="None" ResizeMode="NoResize" AllowsTransparency="True" Background="Transparent" Topmost="True" ShowActivated="False" ShowInTaskbar="False" Focusable="False" IsHitTestVisible="False">
+  <Window.Resources>
+    <LinearGradientBrush x:Key="Edge" StartPoint="0,0" EndPoint="0,1">
+      <GradientStop Color="#CCAB79FF" Offset="0"/><GradientStop Color="#54854EF0" Offset="0.32"/><GradientStop Color="#00854EF0" Offset="1"/>
+    </LinearGradientBrush>
+  </Window.Resources>
+  <Grid ClipToBounds="True">
+    <Grid x:Name="Edges">
+      <Rectangle Height="16" VerticalAlignment="Top" Fill="{StaticResource Edge}"/>
+      <Rectangle Height="16" VerticalAlignment="Bottom" Fill="{StaticResource Edge}" RenderTransformOrigin="0.5,0.5"><Rectangle.RenderTransform><ScaleTransform ScaleY="-1"/></Rectangle.RenderTransform></Rectangle>
+      <Rectangle Height="16" HorizontalAlignment="Left" Fill="{StaticResource Edge}"><Rectangle.LayoutTransform><RotateTransform Angle="-90"/></Rectangle.LayoutTransform></Rectangle>
+      <Rectangle Height="16" HorizontalAlignment="Right" Fill="{StaticResource Edge}"><Rectangle.LayoutTransform><RotateTransform Angle="90"/></Rectangle.LayoutTransform></Rectangle>
+      <Grid.Triggers><EventTrigger RoutedEvent="FrameworkElement.Loaded"><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetProperty="Opacity" From="0.52" To="1" Duration="0:0:1.5" AutoReverse="True" RepeatBehavior="Forever"/></Storyboard></BeginStoryboard></EventTrigger></Grid.Triggers>
+    </Grid>
+    <Border VerticalAlignment="Top" HorizontalAlignment="Center" Margin="0,14,0,0" Background="#EF241A34" BorderBrush="#AAAD83F1" BorderThickness="1" CornerRadius="18" Padding="15,7">
+      <TextBlock FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="13" FontWeight="SemiBold" Text="Alpha 正在操作电脑">
+        <TextBlock.Foreground><LinearGradientBrush StartPoint="0,0" EndPoint="1,0" SpreadMethod="Repeat"><GradientStop Color="#CEB6EB" Offset="0"/><GradientStop Color="#FFFFFF" Offset="0.5"/><GradientStop Color="#CEB6EB" Offset="1"/><LinearGradientBrush.RelativeTransform><TranslateTransform/></LinearGradientBrush.RelativeTransform></LinearGradientBrush></TextBlock.Foreground>
+        <TextBlock.Triggers><EventTrigger RoutedEvent="FrameworkElement.Loaded"><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetProperty="(TextBlock.Foreground).(Brush.RelativeTransform).(TranslateTransform.X)" From="-1" To="0" Duration="0:0:2.2" RepeatBehavior="Forever"/></Storyboard></BeginStoryboard></EventTrigger></TextBlock.Triggers>
+      </TextBlock>
+    </Border>
+    <Canvas><Path x:Name="Pointer" Visibility="Hidden" Data="M 1,1 L 7,26 L 12,18 L 21,16 Z" Fill="#AE73FF" Stroke="#FFF6FF" StrokeThickness="1.5" StrokeLineJoin="Round"><Path.RenderTransform><ScaleTransform/></Path.RenderTransform><Path.Effect><DropShadowEffect Color="#9650EB" BlurRadius="10" ShadowDepth="0"/></Path.Effect></Path></Canvas>
+  </Grid>
+</Window>
