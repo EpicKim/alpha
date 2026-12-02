@@ -46,13 +46,14 @@ export function WorkflowMentionInput({ id, label, autoFocus, maxLength, onEscape
   const skillOpen = !!slash
   const start = slash ? prefix.length - slash[1].length - 1 : prefix.lastIndexOf('@')
   const query = prefix.slice(start + 1)
-  const open = skillOpen || (!locked && start >= 0 && !/[\w.+-]/.test(prefix.charAt(start - 1)) && !query.includes('\n'))
+  const workflowMention = !locked && start >= 0 && !/[\w.+-]/.test(prefix.charAt(start - 1)) && !query.includes('\n')
   const scope = '?workspacePath=' + encodeURIComponent(workspacePath)
   const skills = useMentionCatalog<SkillOption>(skillOpen ? '/manager/skill-options' + scope : undefined)
   const historical = useMentionCatalog<Workflow>(workflows === undefined ? '/workflows' + scope : undefined)
   const flows = workflows ?? historical?.items
   const matches = skillOpen ? skillMatches(skills?.items ?? [], query).map(skill => ({ ...skill, name: '/' + skill.id }))
-    : open && flows ? flows.filter(flow => flow.name.toLowerCase().includes(query.toLowerCase())) : []
+    : workflowMention && flows ? flows.filter(flow => flow.name.toLowerCase().includes(query.toLowerCase())) : []
+  const open = skillOpen || (workflowMention && (!flows || matches.length > 0))
   const active = Math.min(index, matches.length - 1)
   const selected = flows?.find(flow => flow.id === workflowId)
   const listId = id + '-mentions'
@@ -63,7 +64,7 @@ export function WorkflowMentionInput({ id, label, autoFocus, maxLength, onEscape
       return skills?.items ? t('没有匹配的技能', 'No matching skills') : t('正在加载技能…', 'Loading skills…')
     }
     if (historical?.error) return t('工作流加载失败', 'Could not load workflows')
-    return flows ? t('没有匹配的工作流', 'No matching workflows') : t('正在加载工作流…', 'Loading workflows…')
+    return t('正在加载工作流…', 'Loading workflows…')
   }
 
   function updateCaret(element: HTMLTextAreaElement) {

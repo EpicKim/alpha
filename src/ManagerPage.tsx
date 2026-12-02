@@ -385,6 +385,10 @@ function Conversation({ id, summary, workspacePath, onSummary, onNewChat, onSele
         if (sameAttachments(draft.items, confirmed.attachments)) {
           updateAttachmentDraft(id, { ...draft, items: [] })
         }
+        if (confirmed.workflowId) {
+          if (read('workflow.' + id) === confirmed.workflowId) write('workflow.' + id, minimalWorkflowChoice)
+          setWorkflowChoice(current => current === confirmed.workflowId ? minimalWorkflowChoice : current)
+        }
         if (read('draft.' + id).trim() === confirmed.text) write('draft.' + id, '')
         setDraft(current => current.trim() === confirmed.text ? '' : current)
       }
@@ -505,8 +509,13 @@ function Conversation({ id, summary, workspacePath, onSummary, onNewChat, onSele
     } catch (error) { setEditError((error as Error).message) }
     finally { sendingRequests.delete(id); sendingNow.current = false; setSending(false) }
   }
-  const runIds = new Set(chat?.messages.map(message => message.runId).filter(Boolean))
-  const linkedRuns = props.runs.filter(run => runIds.has(run.id))
+  const runRequests = new Map<string, ManagerMessage | undefined>()
+  let lastUser: ManagerMessage | undefined
+  for (const message of chat?.messages ?? []) {
+    if (message.role === 'user') lastUser = message
+    if (message.runId) runRequests.set(message.runId, lastUser)
+  }
+  const linkedRuns = props.runs.filter(run => runRequests.has(run.id))
   const missingRun = !!chat?.messages.some(message => message.runId && !props.runs.some(run => run.id === message.runId))
   const executing = pending || linkedRuns.some(isActiveRun) || missingRun
   const unfinished = linkedRuns.filter(run => isActiveRun(run) || run.status === 'paused')
@@ -526,7 +535,7 @@ function Conversation({ id, summary, workspacePath, onSummary, onNewChat, onSele
   const animatePane = useRef(false)
   const chosenRun = dockChoice?.latestId === latestId ? dockRuns.find(run => run.id === dockChoice?.runId) : undefined
   const dockRun = (split ? paneRun : chosenRun) ?? dockRuns.find(isActiveRun) ?? dockRuns.find(run => run.status === 'paused') ?? dockRuns[0]
-  const individual = !!selected && !pending && !chat?.paused?.manager
+  const individual = !!dockRun && !!runRequests.get(dockRun.id)?.workflowId && !pending && !chat?.paused?.manager
   const currentRun = individual && !missingRun ? unfinished.find(run => run.id === dockRun?.id) : undefined
   const paused = currentRun ? currentRun.status === 'paused' : !missingRun && (chat?.status === 'paused' || (chat?.status === 'error' && !!chat.paused))
   async function control(run = currentRun) {
@@ -543,9 +552,8 @@ function Conversation({ id, summary, workspacePath, onSummary, onNewChat, onSele
     } catch (error) { setSendError((error as Error).message) }
     finally { sendingRequests.delete(id); sendingNow.current = false; setSending(false) }
   }
-  const controlButton = (paused || executing) && <button type="button" className="mgr-send" aria-label={paused ? t('继续', 'Resume') : t('暂停', 'Pause')} title={paused ? t('继续', 'Resume') : t('暂停', 'Pause')} disabled={sending || !!resuming || (individual && !currentRun)} onClick={() => void control()}>{paused ? <Play size={17} /> : <Pause size={17} />}</button>
+  const controlButton = (paused || executing) && <button type="button" className="mgr-send" aria-label={paused ? t('继续', 'Resume') : t('暂停', 'Pause')} title={paused ? t('继续', 'Resume') : t('暂停', 'Pause')} disabled={sending || !!resuming || (!pending && missingRun) || (individual && !currentRun)} onClick={() => void control()}>{paused ? <Play size={17} /> : <Pause size={17} />}</button>
   const empty = !chat?.messages.length && !needsFirstRead
-  const lastUser = chat?.messages.findLast(message => message.role === 'user')
   // The polling endpoint attaches permission prompts as synthetic messages.
   // Handle them at conversation level, not as assistant output in the log.
   const messages = chat?.messages.filter(message => !('fileAccess' in message))
