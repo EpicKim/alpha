@@ -108,6 +108,11 @@ export class Manager {
     return chat
   }
 
+  workspaceFor(chat: ManagerChat, workflowWorkspace?: string): string {
+    return chat.workspacePath ?? workflowWorkspace ??
+      join(this.store.directory, 'manager-workspaces', createHash('sha256').update(chat.id).digest('hex'))
+  }
+
   decideWorkflowSave(id: string, runId: string, save: unknown): ManagerChat {
     if (typeof save !== 'boolean') throw new HttpError(400, '请选择是否保存工作流。')
     return this.store.transaction(() => {
@@ -636,8 +641,7 @@ export class Manager {
         if (delay <= 0) saveProgress()
         else progressTimer ??= setTimeout(saveProgress, delay)
       }
-      const workspace = chat.workspacePath ?? selected?.workspacePath ??
-        join(this.store.directory, 'manager-workspaces', createHash('sha256').update(chat.id).digest('hex'))
+      const workspace = this.workspaceFor(chat, selected?.workspacePath)
       turn.onContext = (latest, newRequest, subagentId) => {
         if (signal.aborted) return
         const helper = subagentId ? helpers.get(subagentId) : undefined

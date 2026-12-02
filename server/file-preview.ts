@@ -29,14 +29,16 @@ async function excerptRange(handle: FileHandle, size: number, target: number) {
   return { start, end: position, firstLine }
 }
 
-export async function filePreviewRequest(req: IncomingMessage, res: ServerResponse) {
+export async function filePreviewRequest(req: IncomingMessage, res: ServerResponse, chatWorkspace?: (id: string) => string) {
   try {
     validateRequest(req)
     if (req.method !== 'POST') throw new HttpError(405, '不支持此请求方法。')
     if (req.headers['sec-fetch-site'] !== 'same-origin') throw new HttpError(403, '请在工作台内查看文件。')
-    const { path, workspace, line } = await readObject(req)
+    const { path, workspace, line, chat } = await readObject(req)
     if (typeof path !== 'string') throw new HttpError(400, '缺少文件路径。')
-    const root = typeof workspace === 'string' && isAbsolute(workspace) ? workspace : project
+    const root = typeof chat === 'string' && chatWorkspace
+      ? chatWorkspace(chat)
+      : typeof workspace === 'string' && isAbsolute(workspace) ? workspace : project
     const name = path.startsWith('~/') ? homedir() + path.slice(1) : path
     const file = await resolveLocalFile(name, [root])
     if (file.external && !isAbsolute(name) && !/^file:/i.test(name)) throw new HttpError(403, '文件超出当前工作区。')

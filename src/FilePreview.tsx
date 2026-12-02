@@ -1,6 +1,7 @@
 import { t } from './locale'
 import { createContext, useContext, useEffect, lazy, Suspense, useState, type ReactNode } from 'react'
 import { mediaKind } from '../shared/media'
+import { ChatMedia, Lightbox } from './Media'
 import { PreviewModal } from './ui'
 
 const PreviewCode = lazy(() => import('./PreviewCode'))
@@ -15,6 +16,7 @@ interface FileReference {
 }
 
 function FileText({ path, workspace, line, attachmentUrl, name }: FileReference & { name: string }) {
+  const chat = useContext(ChatMedia)
   const [content, setContent] = useState<string>()
   const [firstLine, setFirstLine] = useState(1)
   const [error, setError] = useState('')
@@ -23,7 +25,7 @@ function FileText({ path, workspace, line, attachmentUrl, name }: FileReference 
     async function load() {
       const response = attachmentUrl ? await fetch(attachmentUrl, { signal: controller.signal }) : await fetch('/file-preview.json', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path, workspace, line }), signal: controller.signal,
+        body: JSON.stringify({ path, workspace, line, chat }), signal: controller.signal,
       })
       if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || t('无法读取文件。', 'Unable to read file.'))
       const result = attachmentUrl ? { text: await response.text() } : await response.json()
@@ -31,7 +33,7 @@ function FileText({ path, workspace, line, attachmentUrl, name }: FileReference 
     }
     void load().catch(error => { if (!controller.signal.aborted) setError(error.message) })
     return () => controller.abort()
-  }, [path, workspace, line, attachmentUrl])
+  }, [path, workspace, line, attachmentUrl, chat])
   if (error || !content) return <p className="file-preview-note" role="status">{error || (content === '' ? t('空文件', 'Empty file') : t('正在读取…', 'Reading…'))}</p>
   return <Suspense fallback={<p className="file-preview-note">{t('正在读取…', 'Reading…')}</p>}>
     <PreviewCode text={content} name={name} targetIndex={(line ?? 0) - firstLine} />
@@ -42,6 +44,7 @@ export function FilePreview({ path, workspace, line, attachmentUrl, fromLink = f
   fromLink?: boolean
   onClose: () => void
 }) {
+  const chat = useContext(ChatMedia)
   const local = path.replace(/\\/g, '/')
   let name = local.split('/').at(-1) || path
   if (fromLink) {
@@ -50,10 +53,10 @@ export function FilePreview({ path, workspace, line, attachmentUrl, fromLink = f
   // Directory entries are literal names, so '#' and '?' are part of the filename.
   const kind = attachmentUrl ? undefined : mediaKind(encodeURIComponent(name))
   const absolute = /^(?:\/|[a-z]:\/|file:)/i.test(local) || !workspace ? path : workspace.replace(/[\\/]$/, '') + '/' + path
-  const url = kind ? '/api/media?' + new URLSearchParams({ path: absolute }) : ''
+  const url = kind ? '/api/media?' + new URLSearchParams({ path: absolute, ...(chat && { chat }) }) : ''
+  if (kind === 'image') return <Lightbox url={url} caption={name} close={onClose} />
   return <PreviewModal title={name + (line ? t(` · 第 ${line} 行`, ` · Line ${line}`) : '')} onClose={onClose}>
-    {kind === 'image' ? <img className="media-full-image" src={url} alt={name} />
-      : kind === 'video' ? <video className="file-preview-player" src={url} controls />
+    {kind === 'video' ? <video className="file-preview-player" src={url} controls />
       : kind === 'audio' ? <div className="file-preview-audio"><audio src={url} controls /></div>
       : <FileText key={JSON.stringify([path, workspace, attachmentUrl])} path={path} workspace={workspace} line={line}
         attachmentUrl={attachmentUrl} name={name} />}

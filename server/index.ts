@@ -103,11 +103,8 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
   if (resource === 'mcp') return mcpRequest(req, res, pathname)
   if (pathname === '/api/media') {
     // Relative media resolves against the chat workspace, then the project itself.
-    let workspace: string | undefined
     const chat = url.searchParams.get('chat')
-    if (chat) {
-      try { workspace = manager.get(chat).workspacePath } catch { workspace = undefined }
-    }
+    const workspace = chat ? manager.workspaceFor(manager.get(chat)) : undefined
     return mediaRequest(req, res, url, workspace, projectRoot)
   }
   if (pathname === '/api/manager/dependencies/ego-lite' && method === 'GET') return json(res, 200, await detectEgo())
@@ -438,7 +435,11 @@ const runtime = new SharedRuntime(dataDirectory(), openRuntime, async (req, res)
   const url = validateRequest(req)
   if (await a2a.handle(req, res, url)) return
   if (url.pathname === '/manager-preview.png') return managerPreview(req, res, id => manager.get(id))
-  if (url.pathname === '/file-preview.json' || url.pathname === '/workspace-agents.json')
+  if (url.pathname === '/file-preview.json') {
+    const { filePreviewRequest } = await import('./file-preview')
+    return filePreviewRequest(req, res, id => manager.workspaceFor(manager.get(id)))
+  }
+  if (url.pathname === '/workspace-agents.json')
     return serveDist(url.pathname, req, res, dist)
   return api(req, res, url)
 })
