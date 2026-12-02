@@ -8,7 +8,7 @@ import type { Edge, Run, SubagentInstruction, WorkflowSubagent, WorkflowSubagent
 import { contextRequestText } from './context-window'
 import { updateContext } from '../shared/context-window'
 import { Inbox } from './live-agent'
-import { normalizedWorkItems, validateDispatch, workflowSupervisor, type Assignment, type Supervisor } from './workflow-supervisor'
+import { normalizedWorkItems, validateDispatch, validateExtension, workflowSupervisor, type Assignment, type Supervisor, type WorkflowRun } from './workflow-supervisor'
 import type { AgentRequest } from './agents'
 import { workflowContext, workflowMaterialTool, type WorkflowMaterial } from './workflow-context'
 import { appendActivity, appendText, maxLiveText } from './agent-progress'
@@ -24,6 +24,11 @@ import { orderedSubagents, stringField, validateForRun } from './workflow'
 
 type Execute = (options: AgentRequest) => Promise<string>
 const maxParallelSubagents = 3
+
+function queuedNode(node: WorkflowSubagent): WorkflowSubagentRun {
+  return { subagentId: node.id, agent: node.agent, agentAlias: workflowSubagentAlias(node), source: node.source,
+    model: node.model, reasoningEffort: node.reasoningEffort, ...(node.loop && { loop: node.loop }), status: 'queued' }
+}
 
 function matches(edge: Edge, result: WorkflowSubagentRun): boolean {
   if (result.status === 'skipped' || result.status === 'cancelled') return false
@@ -203,16 +208,13 @@ export class Runner {
     const id = randomUUID()
     const workspacePath = resolveWorkspacePath(runWorkspace || workflow.workspacePath)
     const cwd = workspacePath ?? join(this.store.directory, 'runs', id)
-    const run: Run = {
+    const run: WorkflowRun = {
       id, ...(attachments?.length && { attachments }), ...(contextId && { contextId }), directory: cwd, workflowId: workflow.id, workflowName: workflow.name,
       startedAt: new Date().toISOString(), status: 'queued', input,
-      subagents: workflow.subagents.map(node => ({
-        subagentId: node.id, agent: node.agent, agentAlias: workflowSubagentAlias(node), source: node.source, model: node.model,
-        reasoningEffort: node.reasoningEffort,
-        ...(node.loop && { loop: node.loop }), status: 'queued',
-      })),
+      ...(assignments?.length && { roleAssignments: structuredClone(assignments) }),
+      subagents: workflow.subagents.map(queuedNode),
     }
-    for (const { subagentId, instruction } of assignments ?? []) {
+    for (const { subagentId, instruction } of run.roleAssignments ?? []) {
       const node = run.subagents.find(item => item.subagentId === subagentId)
       if (!node) throw new HttpError(400, '指定的 subagent 不存在。')
       ;(node.instructions ??= []).push(instruction)
@@ -312,7 +314,7 @@ export class Runner {
 
   cancelAll() { for (const id of this.active.keys()) this.cancel(id) }
 
-  private launch(workflow: Workflow, run: Run, cwd: string, ready: Promise<unknown>) {
+  private launch(workflow: Workflow, run: WorkflowRun, cwd: string, ready: Promise<unknown>) {
     const controller = new AbortController()
     const { signal } = controller
     const incoming = new Map(workflow.subagents.map((node) => [node.id, [] as Edge[]]))
@@ -332,17 +334,16 @@ export class Runner {
       result.agentAlias = normalizeAgentAlias(result.agentAlias) || workflowSubagentAlias(node)
       if (result.startOrder === undefined && (result.questions?.length || ['running', 'succeeded', 'failed'].includes(result.status))) result.startOrder = ++lastStartOrder
     }
-    const planPasses = (workItems: string[]) => {
-      if (run.orderedWorkItems || lastStartOrder) throw new Error('已开始的工作流不能重新规划交付项。')
-      const items = normalizedWorkItems(workItems, subagents.length)
+    const appendPasses = (items: string[]) => {
       run.orderedWorkItems = items
-      for (let i = 1; i < items.length; i++) {
-        for (const first of passes[0].values()) {
-          const next = structuredClone(first)
+      for (let i = passes.length; i < items.length; i++) {
+        for (const node of workflow.subagents) {
+          const next = queuedNode(node)
           next.subagentId = randomUUID()
-          next.templateId = first.subagentId
+          next.templateId = node.id
           next.workItemIndex = i
-          delete next.pendingInstructions // mail is addressed to an individual execution
+          const instructions = run.roleAssignments?.filter(item => item.subagentId === node.id).map(item => item.instruction)
+          if (instructions?.length) next.instructions = instructions
           run.subagents.push(next)
           indexNode(next)
         }
@@ -425,9 +426,15 @@ export class Runner {
           if (batch.size) {
             if (!('assignments' in decision)) throw new Error('主 Agent 不能提前结束工作流。')
             validateDispatch(ready, decision.assignments)
-            if (decision.orderedWorkItems) planPasses(decision.orderedWorkItems)
+            if (decision.orderedWorkItems) {
+              if (run.orderedWorkItems || lastStartOrder) throw new Error('已开始的工作流不能重新规划交付项。')
+              appendPasses(normalizedWorkItems(decision.orderedWorkItems, subagents.length))
+            }
             launchBatch(decision.assignments)
             schedule() // a child may have reported while the manager was deciding
+          } else if ('extendedWorkItems' in decision) {
+            appendPasses(validateExtension(run, decision.extendedWorkItems, subagents.length))
+            schedule()
           } else {
             if (!('report' in decision) || !decision.report.trim()) throw new Error('主 Agent 未提交最终汇报。')
             run.report = decision.report

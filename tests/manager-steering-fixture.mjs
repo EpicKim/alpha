@@ -44,7 +44,7 @@ const provider = createServer(async (req, res) => {
     kind = supervisorTool.name
     call = { name: kind, arguments: JSON.stringify(kind === 'dispatch_workflow_agents'
       ? { assignments: context.ready.map(id => ({ id })), ...(supervisorTool.parameters.required.includes('orderedWorkItems') && { orderedWorkItems: [] }) }
-      : { fulfilled: true, report: sections.filter(section => section.startsWith('{')).slice(1).map(section => JSON.parse(section)).map(task => `${task.role}：${task.output || task.error || task.status}`).join('；') }) }
+      : { outcome: 'complete', report: sections.filter(section => section.startsWith('{')).slice(1).map(section => JSON.parse(section)).filter(task => task.role).map(task => `${task.role}：${task.output || task.error || task.status}`).join('；') }) }
   } else if (helpers && manager && input.includes('subagent 验收工作流')) {
     kind = 'launch'; call = launch('subagent 验收', '开始并行验收', 'subagent 验收', ['alpha', 'beta'], 'subagent 验收角色')
   } else if (helperTag) {

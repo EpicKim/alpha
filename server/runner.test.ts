@@ -265,7 +265,7 @@ test('Pi asks in text and resumes a persisted question after reopening', async t
     const args = lookup ? { section: 2, find: '已按要求准备输出' }
       : managerTool === 'dispatch_workflow_agents' ? { assignments: [{ id: 'generate' }],
         ...(managerCalls.length <= 2 && { orderedWorkItems: managerCalls.length === 1 ? ['章', ' 章'] : [] }) }
-      : { fulfilled: true, report: '主 Agent 已汇总 JSONL 交付。' }
+      : { outcome: 'complete', report: '主 Agent 已汇总 JSONL 交付。' }
     const delta = managerTool ? { tool_calls: [{ index: 0, id: 'call', type: 'function', function: { name: toolName, arguments: JSON.stringify(args) } }] } : { content: requests.length === 1 ? 'ALPHA_ASK_USER\n导出格式？' : '报告正文'.repeat(5000) + '已按要求准备输出' }
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
     res.end('data: ' + JSON.stringify({ id: 'test', object: 'chat.completion.chunk', model: 'fixture', choices: [
@@ -858,6 +858,59 @@ test('ordered work items complete whole workflow passes, retain handoffs and res
     assert.equal(new Set(result.subagents.map(node => node.subagentId)).size, 8)
     assert.deepEqual(reopened.runWorkflow(id), JSON.parse(JSON.stringify(workflow)))
   } finally { reopened.close() }
+})
+
+test('end review appends the missing chapter, preserving the accepted chapter on resume', async t => {
+  const store = fixture(t)
+  const workflow = flow('writer', 'artist', 'review')
+  workflow.edges = [edge('writer', 'artist', 'success'), edge('artist', 'review', 'success')]
+  const items = ['第7章', '第8章']
+  const calls: string[] = []
+  const createRunner = (db: Store) => new ProductionRunner(db, async ({ handoff, prompt }) => {
+    const role = handoff!.metadata!.agentAlias
+    const item = handoff!.metadata!.templateId ? items[1] : items[0]
+    calls.push(`${item}/${role}`)
+    if (role === 'writer') assert.match(prompt, /每章对白都要带时间戳/)
+    else assert.doesNotMatch(prompt, /每章对白都要带时间戳/)
+    if (item === items[1] && role === 'writer') {
+      assert.ok(handoff!.parts.some(part => part.kind === 'data' && part.data.artifact.parts[0].text === '第7章/review'))
+      assert.doesNotMatch(prompt, /首章专属指令/)
+      if (!prompt.includes('从码头开始')) throw new InputRequired('从哪里开始？')
+    }
+    return `${item}/${role}`
+  }, async ({ ready, run }) => {
+    if (ready.length) return { assignments: ready.map(id => ({ id, ...(id === 'writer' && { instruction: '首章专属指令' }) })),
+      ...(run.orderedWorkItems === undefined && { orderedWorkItems: items.slice(0, 1) }) }
+    if (run.orderedWorkItems!.length === 1) return { extendedWorkItems: items }
+    return { report: '两章验收完毕', fulfilled: true }
+  })
+  const { id } = createRunner(store).start(workflow, '做第7章、第8章', undefined, undefined, undefined, undefined,
+    [{ subagentId: 'writer', instruction: '每章对白都要带时间戳' }])
+  for (let i = 0; i < 100 && store.run(id).status !== 'waiting'; i++) await wait(10)
+  const pending = store.run(id)
+  assert.equal(pending.status, 'waiting')
+  assert.deepEqual(pending.orderedWorkItems, items)
+  const reopened = new Store(store.directory, [])
+  try {
+    createRunner(reopened).answer(id, pending.subagents[3].questions![0].id, '从码头开始')
+    const result = await completed(reopened, id)
+    assert.equal(result.status, 'succeeded')
+    assert.equal(result.report, '两章验收完毕')
+    assert.deepEqual(result.subagents.slice(0, 3), pending.subagents.slice(0, 3))
+    assert.deepEqual(calls, ['第7章/writer', '第7章/artist', '第7章/review', '第8章/writer', '第8章/writer', '第8章/artist', '第8章/review'])
+  } finally { reopened.close() }
+})
+
+test('end review rejects replacing, repeating or overfilling a plan and retains delivered work', async t => {
+  const store = fixture(t)
+  for (const proposed of [['第8章', '第7章'], ['第7章'], ['第7章', ' 第7章 '], ['第7章', ...Array.from({ length: 100 }, (_, i) => `附录${i}`)]]) {
+    const runner = new ProductionRunner(store, async () => '第7章已验收', async ({ ready }) => ready.length
+      ? { assignments: ready.map(id => ({ id })), orderedWorkItems: ['第7章'] } : { extendedWorkItems: proposed })
+    const result = await completed(store, runner.start(flow('review'), '做第7章、第8章').id)
+    assert.equal(result.status, 'failed')
+    assert.deepEqual(result.orderedWorkItems, ['第7章'])
+    assert.deepEqual(result.subagents.map(node => [node.status, node.output]), [['succeeded', '第7章已验收']])
+  }
 })
 
 test('queued recipients with the same role identify their work item and receive only their own mail', async t => {
