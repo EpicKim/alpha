@@ -309,7 +309,7 @@ function Conversation({ id, summary, workspacePath, onSummary, onNewChat, onSele
     conversationSnapshots.set(id, chat)
     if (conversationSnapshots.size > 8) conversationSnapshots.delete(conversationSnapshots.keys().next().value!)
   }, [id, chat])
-  const [edit, setEdit] = useState<{ id: string; text: string; requestId: string } | null>(null)
+  const [edit, setEdit] = useState<{ id: string; text: string; requestId: string; workflowId?: string | null } | null>(null)
   const [editError, setEditError] = useState('')
   const [draft, setDraft] = useState(() => read('draft.' + id))
   const [workflowChoice, setWorkflowChoice] = useState(() => read('workflow.' + id) || minimalWorkflowChoice)
@@ -490,7 +490,7 @@ function Conversation({ id, summary, workspacePath, onSummary, onNewChat, onSele
     setSending(true)
     setEditError('')
     const ack = choiceWrites.current.then(() => api<ManagerChat>(`/manager/chats/${id}/messages/${original.id}`, 'PUT', {
-      requestId: edit.requestId, text: edit.text.trim(), modelChoice: original.modelChoice ?? modelChoice,
+      requestId: edit.requestId, text: edit.text.trim(), workflowId: edit.workflowId, modelChoice: original.modelChoice ?? modelChoice,
     }))
     sendingRequests.set(id, ack)
     try {
@@ -616,16 +616,13 @@ function Conversation({ id, summary, workspacePath, onSummary, onNewChat, onSele
             <div className="mgr-author"><ChatAvatar role={message.role} name={name} />{message.role === 'user' ? t('我', 'Me') : message.kind === 'question' ? t(`${name} 提问`, `Question from ${name}`) : name}{message.role === 'assistant' && <SubagentDots owner={message} label={name} />}</div>
             {message.role === 'assistant' ? <AgentTranscript {...message} output={message.id === activeAssistantId ? undefined : message.text} active={message.id === activeAssistantId} label={name} /> : <>
               {edit?.id === message.id ? <form className="mgr-composer mgr-edit" onSubmit={event => { event.preventDefault(); void saveEdit(message) }}>
-                <textarea aria-label={t('编辑消息', 'Edit message')} autoFocus value={edit.text} disabled={sending} maxLength={65536}
-                  onChange={event => setEdit({ ...edit, text: event.target.value, requestId: crypto.randomUUID() })}
-                  onKeyDown={event => {
-                    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
-                    if (event.key === 'Escape') setEdit(null)
-                    if (event.key === 'Enter' && !event.shiftKey) {
-                      event.preventDefault()
-                      event.currentTarget.form?.requestSubmit()
-                    }
-                  }} />
+                <WorkflowMentionInput id="mgr-edit-input" label={t('编辑消息', 'Edit message')} autoFocus maxLength={65536}
+                  workspacePath={message.workspacePath ?? ''}
+                  workflows={workspaceKey(message.workspacePath) === workspaceKey(workspacePath) ? props.workflows : undefined}
+                  workflowId={edit.workflowId === undefined ? message.workflowId : edit.workflowId ?? undefined}
+                  onWorkflow={next => setEdit(current => current && { ...current, workflowId: next ?? null, requestId: crypto.randomUUID() })}
+                  value={edit.text} onChange={text => setEdit(current => current && { ...current, text, requestId: crypto.randomUUID() })}
+                  disabled={sending} locked={sending} onEscape={() => setEdit(null)} />
                 {editError && <div className="mgr-error" role="alert">{editError}</div>}
                 <div className="mgr-edit-actions">
                   <button type="button" className="btn" disabled={sending} onClick={() => setEdit(null)}>{t('取消', 'Cancel')}</button>
@@ -671,7 +668,7 @@ function Conversation({ id, summary, workspacePath, onSummary, onNewChat, onSele
         <div className="mgr-composer" onDragOver={e => { if (e.dataTransfer.types.includes('Files')) e.preventDefault() }}
           onDrop={e => { if (e.dataTransfer.files.length) { e.preventDefault(); void addFiles([...e.dataTransfer.files]) } }}>
           <ChatAttachments chatId={id} items={attachments} remove={sending || resuming || readingFiles ? undefined : index => updateAttachmentDraft(id, { items: attachments.filter((_, i) => i !== index), reading: false }, !!attempt.current)} />
-          <WorkflowMentionInput workspacePath={chat?.workspacePath ?? workspacePath} workflows={props.workflows} workflowId={workflowId}
+          <WorkflowMentionInput id="mgr-input" workspacePath={chat?.workspacePath ?? workspacePath} workflows={props.workflows} workflowId={workflowId}
             onWorkflow={next => {
               const choice = next ?? minimalWorkflowChoice
               setWorkflowChoice(choice)

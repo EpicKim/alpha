@@ -438,7 +438,7 @@ export class Manager {
     })
   }
 
-  edit(id: string, originalId: string, requestId: string, text: string): ManagerChat {
+  edit(id: string, originalId: string, requestId: string, text: string, workflowId?: string | null): ManagerChat {
     checkId(originalId)
     checkId(requestId)
     text = stringField(text, '消息', 65536).trim()
@@ -450,13 +450,19 @@ export class Manager {
       const duplicate = chat.messages.find(item => item.id === requestId)
       if (duplicate) {
         if (duplicate.editedFrom !== originalId || duplicate.text !== text) throw new HttpError(409, '此消息 ID 已用于另一条消息。')
+        if (workflowId !== undefined && (duplicate.workflowId !== (workflowId ?? undefined) || !!duplicate.minimalMode !== (workflowId === null))) {
+          throw new HttpError(409, '此消息 ID 已用于另一种工作流选择。')
+        }
         return { chat }
       }
       const index = chat.messages.findIndex(item => item.id === originalId && item.role === 'user')
       if (index < 0) throw new HttpError(409, '原消息已更改，请刷新对话。')
       if (chat.status === 'pending' && (!active || active.requestId !== chat.activeRequestId)) throw new HttpError(409, '另一服务正在处理上一条消息。')
       const original = chat.messages[index]
-      const selected = original.workflowId ? this.store.workflow(original.workflowId, original.workspacePath ?? '') : undefined
+      // An omitted choice keeps the original mode; null explicitly returns to normal chat.
+      const selectedId = workflowId === undefined ? original.workflowId : workflowId
+      const selected = selectedId ? this.store.workflow(selectedId, original.workspacePath ?? '') : undefined
+      const minimalMode = workflowId === undefined ? original.minimalMode : workflowId === null || undefined
       const prefix = chat.messages.slice(0, index)
       const partial = prefix.find(item => item.id === chat.activeAssistantId)
       if (partial) partial.text ||= partial.liveText?.trim() ?? ''
@@ -465,7 +471,7 @@ export class Manager {
       }
       const choice = original.modelChoice ?? managerTurnChoice.getStore()
       const now = new Date().toISOString()
-      const message = { ...original, id: requestId, text, editedFrom: originalId, modelChoice: choice, createdAt: now }
+      const message = { ...original, id: requestId, text, workflowId: selected?.id, minimalMode, editedFrom: originalId, modelChoice: choice, createdAt: now }
       delete message.forwardedChatId
       const next: ManagerChat = {
         ...(chat.projectOrigin && { projectOrigin: chat.projectOrigin }),

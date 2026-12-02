@@ -303,8 +303,9 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
       return json(res, 200, { received: true })
     }
     if (action && rest.length === 2 && rest[0] === 'messages' && method === 'PUT') {
-      const { requestId, text, modelChoice } = await readObject(req)
-      const edit = () => manager.edit(action, rest[1], stringField(requestId, '消息 ID', 128), stringField(text, '消息', 65536))
+      const { requestId, text, workflowId, modelChoice } = await readObject(req)
+      const edit = () => manager.edit(action, rest[1], stringField(requestId, '消息 ID', 128), stringField(text, '消息', 65536),
+        workflowId == null ? workflowId : stringField(workflowId, '工作流 ID', 128))
       const choice = modelChoice ? await requestedManagerChoice(modelChoice) : undefined
       const chat = choice ? managerTurnChoice.run(choice, edit) : edit()
       return json(res, chat.status === 'pending' ? 202 : 200, chat)

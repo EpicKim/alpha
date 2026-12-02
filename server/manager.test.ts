@@ -912,6 +912,41 @@ test('editing a middle message replaces the durable suffix and supersedes in-fli
   } finally { await restored.shutdown(); reopened.close() }
 })
 
+test('editing a message applies the chosen workflow and can return to normal chat', async t => {
+  const planned: (string | undefined)[] = []
+  const { manager, store } = fixture(t, async request => {
+    planned.push(request.selectedWorkflowId)
+    return reply
+  })
+  const project = realpathSync.native(mkdtempSync(join(store.directory, 'project-')))
+  const saved = store.create(workflow, project)
+  const other = realpathSync.native(mkdtempSync(join(store.directory, 'other-')))
+  const foreign = store.create({ ...workflow, id: 'foreign' }, other)
+  const chat = 'edit-choice'
+  const ready = () => until(() => manager.get(chat).status === 'ready')
+  manager.send(chat, 'original', '原消息', project, undefined, true)
+  await ready()
+  manager.setWorkspace(chat, other)
+  const before = manager.get(chat)
+  assert.throws(() => manager.edit(chat, 'original', 'edit', '新消息', foreign.id), /当前工作区/)
+  assert.deepEqual(manager.get(chat), before)
+  assert.throws(() => manager.edit(chat, 'original', 'edit', '新消息', 'missing'), /工作流不存在/)
+  manager.edit(chat, 'original', 'edit', '新消息', saved.id)
+  await ready()
+  assert.equal(manager.get(chat).workspacePath, project)
+  assert.deepEqual(manager.edit(chat, 'original', 'edit', '新消息', saved.id), manager.get(chat))
+  assert.equal(manager.get(chat).messages[0].workflowId, saved.id)
+  assert.ok(!manager.get(chat).messages[0].minimalMode)
+  assert.throws(() => manager.edit(chat, 'original', 'edit', '新消息', null), /另一种工作流/)
+  manager.edit(chat, 'edit', 'keep', '/example 继续')
+  await ready()
+  assert.deepEqual(planned, [saved.id, saved.id])
+  manager.edit(chat, 'keep', 'remove', '普通消息', null)
+  await ready()
+  assert.equal(manager.get(chat).messages[0].workflowId, undefined)
+  assert.equal(manager.get(chat).messages[0].minimalMode, true)
+})
+
 test('editing a message stops the workflow it launched and keeps earlier runs', async t => {
   const { manager, runner } = fixture(t,
     async ({ messages, runs }) => {
