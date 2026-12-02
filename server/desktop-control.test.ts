@@ -11,6 +11,10 @@ test('macOS Swift SDK typechecks the helper without accessing the desktop', { sk
   await promisify(execFile)('/usr/bin/xcrun', ['swiftc', '-typecheck', fileURLToPath(new URL('../scripts/desktop-control.swift', import.meta.url))], { timeout: 120_000 })
 })
 
+test('macOS overlay typechecks without drawing the indicator', { skip: process.platform !== 'darwin' }, async () => {
+  await promisify(execFile)('/usr/bin/xcrun', ['swiftc', '-typecheck', fileURLToPath(new URL('../scripts/desktop-overlay.swift', import.meta.url))], { timeout: 120_000 })
+})
+
 test('Windows helper compiles without accessing the desktop', { skip: process.platform !== 'win32' }, async () => {
   const powershell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
   await promisify(execFile)(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
@@ -51,6 +55,7 @@ function session(t: TestContext, overrides: Partial<Deps> = {}, supportsImages =
   const requests: Request[] = [], approvals: [string, string][] = []
   const [tool] = createDesktopTools(provider, supportsImages, turn.signal, {
     platform,
+    overlay: overrides.overlay,
     authorize: async (target, recipient, signal) => {
       approvals.push([target, recipient])
       await overrides.authorize?.(target, recipient, signal)
@@ -362,6 +367,38 @@ test('Windows waits for capture readiness and only animates confirmed clicks', a
   await run({ action: 'click', view: fresh, x: 7, y: 8 })
   assert.deepEqual(events, ['open', 'display 50 50', 'ready', 'click', 'resume',
     'ready', 'inspect', 'display 50 50', 'ready', 'click', 'click 15 17'])
+})
+
+test('macOS shows one window indicator per turn and closes it with the turn', async t => {
+  const events: string[] = []
+  let started = 0, ended = 0
+  const { run, turn } = session(t, {
+    overlay: () => { started++; return { write: line => { events.push(line) }, async end() { ended++ } } },
+    invoke: async request => request.action === 'apps' ? { apps: [] } : reply(1, request.app ?? app),
+  })
+  await run({ action: 'apps' })
+  assert.deepEqual(events, [], 'listing apps alone never marks a window')
+  viewOf(await run(open))
+  const fresh = viewOf(await run({ action: 'inspect', app }))
+  await run({ action: 'click', app, view: fresh, index: 1 })
+  assert.deepEqual(events, Array(3).fill('frame 12 20 50 40'))
+  assert.equal(started, 1)
+  turn.abort()
+  assert.equal(ended, 1)
+})
+
+test('macOS never marks a window the user has not approved', async t => {
+  const turn = new AbortController()
+  t.after(() => turn.abort())
+  let started = 0
+  const [tool] = createDesktopTools(provider, true, turn.signal, {
+    platform: 'darwin',
+    overlay: () => { started++; return { write() {}, async end() {} } },
+    authorize: async () => { throw new Error('denied') },
+    invoke: async () => reply(1),
+  })
+  await assert.rejects(tool.execute('test', { action: 'open', app } as never), /denied/)
+  assert.equal(started, 0)
 })
 
 test('an unsupported desktop platform installs no desktop tool', () => {
