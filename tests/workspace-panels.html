@@ -7,7 +7,7 @@ import { flushSync } from 'react-dom'
 import { ManagerGitPanel } from '../src/ManagerGitPanel.tsx'
 import { WorkspaceDirectoryPanel } from '../src/WorkspaceDirectoryPanel.tsx'
 import { AgentMarkdown } from '../src/AgentMarkdown.tsx'
-import { PanelWork } from '../src/WorkspacePanel.tsx'
+import { PanelWorkspace } from '../src/WorkspacePanel.tsx'
 import { ManagerPreview } from '../src/ManagerPreview.tsx'
 import { mockPreferences } from './preference-fixture.js'
 import '../src/style.css'
@@ -15,7 +15,9 @@ import '../src/file-preview.css'
 import '../src/manager.css'
 import '../src/manager-preview.css'
 
-const split = new URLSearchParams(location.search).has('split')
+const params = new URLSearchParams(location.search)
+const split = params.has('split')
+const withSubmodule = params.has('submodule')
 const longText = '目录原文' + 'a'.repeat(5000)
 const entries = Array.from({ length: 48 }, (_, i) => ({ group: 'unstaged', status: 'M', path: 'file-' + i + '.txt' }))
 entries[3].status = 'U'
@@ -48,7 +50,7 @@ window.fetch = async (url, init) => {
       }
       else throw Error('意外的 Git 写操作')
     }
-    return Response.json({branch: 'main', entries, diff: body.path ? {patch: '+' + longText + '\n' + '+example\n'.repeat(80)} : undefined})
+    return Response.json({branch: 'main', entries, submodules: withSubmodule && !body.submodule ? ['module'] : [], diff: body.path ? {patch: '+' + longText + '\n' + '+example\n'.repeat(80)} : undefined})
   }
   if (url === '/api/workspaces/entries') {
     if (init.method === 'PUT') {
@@ -84,7 +86,7 @@ function Fixture({chat}) {
 const root = createRoot(document.querySelector('#root'))
 let mount = 0
 const initialWork = split ? 'work:initial' : null
-const render = (chat, work = initialWork) => flushSync(() => root.render(h(PanelWork.Provider, {value: work}, h(Fixture, {key: mount, chat}))))
+const render = (chat, work = initialWork) => flushSync(() => root.render(h(PanelWorkspace.Provider, {value: work}, h(Fixture, {key: mount, chat}))))
 render(previewChat)
 const find = selector => document.querySelector(selector)
 async function wait(selector) {
@@ -96,7 +98,39 @@ async function wait(selector) {
   throw Error(selector)
 }
 function bounds(selector) { return find(selector).getBoundingClientRect() }
-try {
+async function checkGitScroll() {
+  const heading = await wait('.mgr-git > button')
+  const scroller = withSubmodule ? '.git-repositories' : '.git-files'
+  const lastGroup = withSubmodule ? '.git-repository:last-child ' : ''
+  const lastFile = lastGroup + '.git-file-open[title^="file-47.txt ·"]'
+  const frame = () => new Promise(requestAnimationFrame)
+  async function checkBottom() {
+    await wait(lastFile)
+    await frame()
+    await Promise.allSettled(find('.mgr-git').getAnimations().map(animation => animation.finished))
+    const list = find(scroller)
+    const last = bounds(lastFile)
+    if (list.clientHeight < last.height || list.scrollHeight <= list.clientHeight ||
+        last.bottom > bounds(scroller).bottom + 1 || last.top < bounds(scroller).top - 1)
+      throw Error('展开源代码后未显示最后一个文件')
+  }
+  heading.click()
+  await checkBottom()
+  const first = find('.git-file-open')
+  first.scrollIntoView({block: 'nearest'})
+  await frame()
+  const firstBounds = first.getBoundingClientRect()
+  if (firstBounds.top < bounds(scroller).top - 1 || firstBounds.bottom > bounds(scroller).bottom + 1)
+    throw Error('无法向上查看第一个文件')
+  heading.click()
+  await wait('.mgr-git[data-expanded="false"]')
+  await frame()
+  heading.click()
+  await checkBottom()
+  heading.click()
+  await wait('.mgr-git[data-expanded="false"]:not(:has(.git-file-open))')
+}
+async function checkPanels() {
   const heading = await wait('.mgr-git > button')
   const workspaceLeft = bounds('.mgr-body').left
   for (const selector of ['.mgr-git', '.directory-panel']) {
@@ -265,7 +299,7 @@ try {
   await close()
   for (const selector of ['.git-files', '.directory-tree']) {
     const element = find(selector)
-    element.scrollTop = element.scrollHeight
+    element.scrollTop = selector === '.git-files' ? -element.scrollHeight : element.scrollHeight
     if (!element.scrollTop || element.clientHeight < 15) throw Error(selector + ' 无法独立滚动')
   }
   if (bounds('.directory-panel').top < bounds('.mgr-git').bottom || bounds('.directory-panel').bottom > bounds('.mgr-body').bottom)
@@ -294,5 +328,10 @@ try {
   render(previewChat, null)
   await expectPanels([])
   find('#result').textContent = 'PASS · 冲突解决后暂存、过期丢弃确认、空文件夹拖放、目录操作与面板布局'
+}
+try {
+  await checkGitScroll()
+  if (params.has('git-scroll')) find('#result').textContent = 'PASS · 展开源代码滚到底部、手动上滚、快速重新展开'
+  else await checkPanels()
 } catch (error) { find('#result').textContent = 'FAIL · ' + error.message }
 </script></html>

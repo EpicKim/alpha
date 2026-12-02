@@ -1,6 +1,9 @@
 @import './diff-patch.css';
 
-.git-repositories { min-height: 0; overflow: auto; scrollbar-width: thin; }
+/* Start at the bottom while keeping the contents in document order. */
+.git-files, .git-repositories { display: flex; flex-direction: column-reverse; }
+.git-scroll-content { flex: none; }
+.git-repositories { min-height: 0; overflow: auto; overflow-anchor: none; scrollbar-width: thin; }
 .git-repository + .git-repository { border-top: 1px solid var(--line); }
 .git-repository-heading {
   display: flex; align-items: center; gap: 6px; width: 100%; min-height: 32px;

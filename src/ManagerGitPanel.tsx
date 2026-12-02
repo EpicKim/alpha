@@ -48,11 +48,21 @@ function DiscardDialog({ review, onClose, confirm }: { review: DiscardReview; on
   </Modal>
 }
 
+// A fast reopen can reuse the scroller before the collapse animation unmounts it.
+function useGitScrollRef() {
+  const { expanded } = usePanelExpansion('git')
+  const ref = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (expanded && ref.current) ref.current.scrollTop = 0
+  }, [expanded])
+  return ref
+}
+
 function GitFiles({ entries, busy, select, apply }: {
   entries: GitChange[]; busy: boolean; select: (file: GitChange) => void; apply: (action: GitFileAction, file: GitChange) => void
 }) {
   const [menu, setMenu] = useState<{ x: number; y: number; file: GitChange } | null>(null)
-  const list = useRef<HTMLDivElement>(null)
+  const list = useGitScrollRef()
   function rowKey(event: KeyboardEvent<HTMLButtonElement>, file: GitChange) {
     if (event.key === 'Delete' || event.key === 'Backspace') {
       event.preventDefault()
@@ -72,7 +82,7 @@ function GitFiles({ entries, busy, select, apply }: {
   const indexAction = (file: GitChange) => file.group === 'staged' ? 'unstage' : 'stage'
   const indexLabel = (file: GitChange) => file.status === 'U' ? t('标记为已解决并暂存', 'Mark resolved and stage') : file.group === 'staged' ? t('取消暂存', 'Unstage') : t('暂存更改', 'Stage changes')
   const menuFile = menu && entries.find(file => file.group === menu.file.group && file.path === menu.file.path)
-  return <div className="git-files" ref={list}>{groups.map(group => {
+  return <div className="git-files" ref={list}><div className="git-scroll-content">{groups.map(group => {
     const files = entries.filter(item => item.group === group)
     if (!files.length) return null
     const IndexIcon = group === 'staged' ? Minus : Plus
@@ -92,7 +102,7 @@ function GitFiles({ entries, busy, select, apply }: {
         </div>
       </div>)}
     </section>
-  })}{menu && menuFile && <WorkspaceMenu x={menu.x} y={menu.y} label={t('Git 文件操作', 'Git file actions')} onClose={() => setMenu(null)} items={[
+  })}</div>{menu && menuFile && <WorkspaceMenu x={menu.x} y={menu.y} label={t('Git 文件操作', 'Git file actions')} onClose={() => setMenu(null)} items={[
     { label: t('查看差异', 'View diff'), action: () => select(menuFile) },
     { label: indexLabel(menuFile), action: () => apply(indexAction(menuFile), menuFile), disabled: busy || !canApplyFileAction(indexAction(menuFile), menuFile) },
     ...(canApplyFileAction('discardFile', menuFile) ? [{ label: t('丢弃更改', 'Discard changes'), shortcut: 'Delete', action: () => apply('discardFile', menuFile), disabled: busy }] : []),
@@ -315,12 +325,15 @@ function SubmoduleSection({ workspacePath, path }: { workspacePath: string; path
 export function ManagerGitPanel({ workspacePath }: { workspacePath: string }) {
   const repository = useGitRepository(workspacePath)
   const { submodules, branch, behind = 0 } = repository.snapshot
+  const repositories = useGitScrollRef()
   const multiple = !!submodules?.length
   const name = workspacePath.split(/[\\/]/).filter(Boolean).at(-1) ?? workspacePath
   return <GitPanelFrame branch={multiple ? undefined : branch} behind={multiple ? 0 : behind}>
-    {multiple ? <div className="git-repositories">
-      <RepositorySection path={name} repository={repository} />
-      {submodules.map(path => <SubmoduleSection key={path} workspacePath={workspacePath} path={path} />)}
+    {multiple ? <div className="git-repositories" ref={repositories}>
+      <div className="git-scroll-content">
+        <RepositorySection path={name} repository={repository} />
+        {submodules.map(path => <SubmoduleSection key={path} workspacePath={workspacePath} path={path} />)}
+      </div>
     </div> : repository.content}
   </GitPanelFrame>
 }
