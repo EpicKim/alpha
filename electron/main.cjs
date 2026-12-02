@@ -80,7 +80,10 @@ async function openWindow() {
   win.webContents.on('will-redirect', guardNavigation)
   try {
     await win.loadURL(origin)
-    if (!win.isDestroyed()) win.show()
+    if (!win.isDestroyed()) {
+      win.maximize()
+      win.show()
+    }
   } catch {
     if (!win.isDestroyed()) fail(app.isPackaged ? '工作台加载失败。' : '请先运行 npm run dev，确认本机 5566 端口的工作台已启动。')
   }
