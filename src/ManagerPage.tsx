@@ -18,7 +18,7 @@ import { AgentAvatar } from './WorkspacePicker'
 import { FileWorkspace } from './FilePreview'
 import { MediaScope } from './Media'
 import { ManagerModelPicker, useChatModelChoice } from './ManagerModelPicker'
-import { ChatAttachments, attachmentAccept, readAttachments, type ComposerAttachment } from './ChatAttachments'
+import { ChatAttachments, readAttachments, type ComposerAttachment } from './ChatAttachments'
 import { TerminalPanel } from './TerminalPanel'
 import { FileAccessDialog } from './FileAccessDialog'
 import type { FileQuestion } from '../shared/file-access'
@@ -686,9 +686,9 @@ function Conversation({ id, summary, workspacePath, onSummary, onNewChat, onSele
             disabled={needsFirstRead || !!resuming} locked={!!(sending || resuming || pending || paused || needsFirstRead)}
             placeholder={paused && selected && chat?.paused?.runIds.length ? t(`给 ${name} 留言，点击继续恢复工作流…`, `Leave ${name} a message, then resume the workflow…`) : paused ? t('输入补充指令，发送后继续…', 'Add instructions and send to resume…') : executing ? t('追问或补充要求…', 'Ask a follow-up or add details…') : lastMessage?.kind === 'question' ? t(`回答 ${name} 的问题…`, `Answer ${name}’s question…`) : selected ? t(`告诉 ${name} 要用「${selected.name}」完成什么…`, `Tell ${name} what to do with “${selected.name}”…`) : t(`给 ${name} 发消息，@ 选择工作流，/ 选择技能…`, `Message ${name}, use @ for workflows or / for skills…`)} />
           <div className="mgr-compose-tools">
-            <input ref={filePicker} type="file" hidden multiple accept={attachmentAccept} aria-label={t('选择附件', 'Choose attachments')}
+            <input ref={filePicker} type="file" hidden multiple aria-label={t('选择附件', 'Choose attachments')}
               onChange={e => { void addFiles([...(e.target.files ?? [])]); e.target.value = '' }} />
-            <button type="button" aria-label={t('添加附件', 'Add attachments')} title={t('添加图片或文本文件', 'Add images or text files')} className="mgr-attach" disabled={sending || readingFiles || !!resuming || needsFirstRead} onClick={() => filePicker.current?.click()}><Plus size={18} /></button>
+            <button type="button" aria-label={t('添加附件', 'Add attachments')} title={t('添加附件', 'Add attachments')} className="mgr-attach" disabled={sending || readingFiles || !!resuming || needsFirstRead} onClick={() => filePicker.current?.click()}><Plus size={18} /></button>
             <ManagerModelPicker name={name} catalog={models.catalog} choice={modelChoice} change={changeModel} disabled={!models.ready || sending || !!resuming || needsFirstRead} />
             {models.ready && !modelChoice?.agent && modelChoice && <span className="mgr-agent-warning">{t('尚未配置 Agent', 'No agent configured')}</span>}
             <div className="mgr-compose-actions">

@@ -1,7 +1,8 @@
+import { isUtf8 } from 'node:buffer'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import type { TextContent, ImageContent } from '@mariozechner/pi-ai'
-import { maxAttachments, type ChatAttachment, type AttachmentType } from '../shared/chat-attachments'
+import { isImageAttachment, maxAttachments, type ChatAttachment, type AttachmentType } from '../shared/chat-attachments'
 import type { ManagerMessage } from '../shared/manager'
 import { HttpError } from './http'
 import type { Store } from './store'
@@ -25,17 +26,16 @@ export function detectImageType(bytes: Buffer) {
   if (bytes.length >= 26 && bytes.toString('latin1', 0, 2) === 'BM' && bytes.readUInt32LE(10) >= 26 && bytes.readUInt32LE(14) >= 12) return 'image/bmp'
 }
 
-function checkFormat(bytes: Buffer, type: AttachmentType) {
-  switch (type) {
-    case 'image/png':
-    case 'image/jpeg':
-    case 'image/webp': return detectImageType(bytes) === type
-    case 'image/gif': return detectImageType(bytes) === type
-    case 'text/plain':
-      if (bytes.includes(0)) return false
-      try { new TextDecoder('utf-8', { fatal: true }).decode(bytes); return true } catch { return false }
-    default: return false
+function storedType(bytes: Buffer, name: string, mime: string): AttachmentType {
+  const mediaType = mime.split(';', 1)[0].trim().toLowerCase()
+  if (!mediaType || mediaType === 'application/octet-stream' || mediaType.startsWith('image/')) {
+    const image = detectImageType(bytes)
+    if (image && image !== 'image/bmp') return image
   }
+  const textCandidate = !mediaType || mediaType.startsWith('text/') || /[+/](?:json|xml)$/.test(mediaType)
+    || /\.(?:md|json|ya?ml|toml|log|csv|tsx?|jsx?|py|sh|xml)$/i.test(name)
+  if (textCandidate && !bytes.includes(0) && isUtf8(bytes)) return 'text/plain'
+  return 'application/octet-stream'
 }
 
 /** Called inside the message transaction. Existing references may only be reused from this chat. */
@@ -49,11 +49,12 @@ export function saveAttachments(input: unknown, store: Store, messages: ManagerM
       if (!found) throw new HttpError(400, '附件不属于当前对话。')
       return found
     }
-    const { name, data, type } = item
+    const { name, data } = item
     if (typeof name !== 'string' || !name.trim() || name.length > 200 || /[\\/\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/u.test(name)) throw new HttpError(400, '附件名称无效。')
-    if (typeof data !== 'string') throw new HttpError(400, '附件格式无效。')
+    if (typeof data !== 'string' || typeof item.type !== 'string') throw new HttpError(400, '附件格式无效。')
     const bytes = Buffer.from(data, 'base64')
-    if (!bytes.length || bytes.toString('base64') !== data || !checkFormat(bytes, type)) throw new HttpError(400, '请选择 PNG、JPEG、WebP、GIF 图片或 UTF-8 文本文件。')
+    if (bytes.toString('base64') !== data) throw new HttpError(400, '附件数据无效。')
+    const type = storedType(bytes, name, item.type)
     const id = createHash('sha256').update(JSON.stringify([name, type])).update(bytes).digest('hex')
     store.saveAttachment(id, bytes)
     return { id, name, type, size: bytes.length }
@@ -79,10 +80,10 @@ export function attachmentBlocks(store: Store, attachments?: ChatAttachment[]): 
   const blocks: AttachmentBlock[] = []
   for (const ref of attachments ?? []) {
     const path = store.attachmentPath(ref.id)
-    if (ref.type === 'text/plain') {
-      blocks.push({ type: 'localFile', name: ref.name, mimeType: ref.type, path })
-    } else {
+    if (isImageAttachment(ref.type)) {
       blocks.push({ type: 'localImage', name: ref.name, mimeType: ref.type, path })
+    } else {
+      blocks.push({ type: 'localFile', name: ref.name, mimeType: ref.type, path })
     }
   }
   return blocks

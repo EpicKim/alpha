@@ -28,7 +28,7 @@ test('validates attachments and retains only scoped references in messages acros
   let store = new Store(directory, [])
   t.after(async () => { store.close(); await rm(directory, { recursive: true, force: true }) })
   const save = (value: unknown) => store.transaction(() => saveAttachments(value, store, []))
-  for (const bad of [{ ...image, data: text.data }, { ...text, data: '//8=' }, { ...image, name: '../pic' }, { ...image, type: 'unknown' }]) {
+  for (const bad of [{ ...image, data: '??' }, { ...image, name: '../pic' }, { ...text, type: null }]) {
     assert.throws(() => save([bad]))
   }
   assert.throws(() => save(Array(5).fill(text)), /最多/)
@@ -55,7 +55,7 @@ test('validates attachments and retains only scoped references in messages acros
   assert.deepEqual(materializeAttachmentBlocks(attachmentBlocks(store, gifRefs))[1], {
     type: 'image', mimeType: 'image/gif', data: gif.data,
   })
-  assert.throws(() => save([{ ...gif, data: text.data }]))
+  assert.equal(save([{ ...gif, data: text.data }])![0].type, 'application/octet-stream')
   const inbox = new Inbox()
   inbox.send('补充', undefined, blocks)
   assert.deepEqual(inbox.takeWaiting()[0].content, [{ type: 'text', text: '补充' }, ...modelBlocks])
@@ -66,6 +66,42 @@ test('validates attachments and retains only scoped references in messages acros
   const readResult = await withFileAccess('chat', 'read-attachment', () =>
     read.execute('read', { path: textPath }, new AbortController().signal), () => 'ask')
   assert.match(JSON.stringify(readResult.content), /珊瑚/)
+})
+
+test('arbitrary files keep their original bytes and reach the model as file references', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'alpha-file-attachments-'))
+  const store = new Store(directory, [])
+  t.after(async () => { store.close(); await rm(directory, { recursive: true, force: true }) })
+  const files = [
+    { name: '文档.pdf', type: 'application/pdf', data: Buffer.from('%PDF-1.7').toString('base64') },
+    { name: 'archive.zip', type: 'application/zip', data: 'UEsDBAAA' },
+    { name: 'no-extension', type: '', data: 'AP8=' },
+    { name: 'legacy.txt', type: 'text/plain', data: '//8=' },
+  ]
+  const refs = saveAttachments(files, store, [])!
+  const blocks = materializeAttachmentBlocks(attachmentBlocks(store, refs))
+  assert.equal(blocks.length, files.length)
+  for (const [index, ref] of refs.entries()) {
+    assert.equal(ref.type, 'application/octet-stream')
+    assert.equal(store.attachment(ref.id).toString('base64'), files[index].data)
+    assert.deepEqual(blocks[index], { type: 'text', text: JSON.stringify({ fileAttachment: files[index].name, path: store.attachmentPath(ref.id) }) })
+  }
+  const [empty] = saveAttachments([{ name: 'empty', type: '', data: '' }], store, [])!
+  assert.equal(store.attachment(empty.id).length, 0)
+})
+
+test('text previews respect declared text and structured text MIME types', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'alpha-text-attachments-'))
+  const store = new Store(directory, [])
+  t.after(async () => { store.close(); await rm(directory, { recursive: true, force: true }) })
+  const files = [
+    { name: 'notes.txt', type: 'text/plain', content: 'GIF89a is a GIF header.' },
+    { name: 'notebook.ipynb', type: 'application/x-ipynb+json; charset=utf-8', content: '{"cells":[]}' },
+    { name: 'manifest', type: 'application/xml', content: '<manifest />' },
+  ]
+  const refs = saveAttachments(files.map(({ name, type, content }) => ({ name, type, data: Buffer.from(content).toString('base64') })), store, [])!
+  assert.deepEqual(refs.map(ref => ref.type), files.map(() => 'text/plain'))
+  assert.ok(attachmentBlocks(store, refs).every(block => block.type === 'localFile'))
 })
 
 test('large attachments survive upload, reuse and local file storage', async t => {

@@ -8,7 +8,7 @@ import type { Edge, Run, SubagentInstruction, WorkflowSubagent, WorkflowSubagent
 import { contextRequestText } from './context-window'
 import { updateContext } from '../shared/context-window'
 import { Inbox } from './live-agent'
-import { normalizedWorkItems, validateDispatch, validateExtension, workflowSupervisor, type Assignment, type Supervisor, type WorkflowRun } from './workflow-supervisor'
+import { normalizedWorkItems, validateDispatch, workflowSupervisor, type Assignment, type Supervisor, type WorkflowRun } from './workflow-supervisor'
 import type { AgentRequest } from './agents'
 import { workflowContext, workflowMaterialTool, type WorkflowMaterial } from './workflow-context'
 import { appendActivity, appendText, maxLiveText } from './agent-progress'
@@ -334,7 +334,7 @@ export class Runner {
       result.agentAlias = normalizeAgentAlias(result.agentAlias) || workflowSubagentAlias(node)
       if (result.startOrder === undefined && (result.questions?.length || ['running', 'succeeded', 'failed'].includes(result.status))) result.startOrder = ++lastStartOrder
     }
-    const appendPasses = (items: string[]) => {
+    const planPasses = (items: string[]) => {
       run.orderedWorkItems = items
       for (let i = passes.length; i < items.length; i++) {
         for (const node of workflow.subagents) {
@@ -428,13 +428,10 @@ export class Runner {
             validateDispatch(ready, decision.assignments)
             if (decision.orderedWorkItems) {
               if (run.orderedWorkItems || lastStartOrder) throw new Error('已开始的工作流不能重新规划交付项。')
-              appendPasses(normalizedWorkItems(decision.orderedWorkItems, subagents.length))
+              planPasses(normalizedWorkItems(decision.orderedWorkItems, subagents.length))
             }
             launchBatch(decision.assignments)
             schedule() // a child may have reported while the manager was deciding
-          } else if ('extendedWorkItems' in decision) {
-            appendPasses(validateExtension(run, decision.extendedWorkItems, subagents.length))
-            schedule()
           } else {
             if (!('report' in decision) || !decision.report.trim()) throw new Error('主 Agent 未提交最终汇报。')
             run.report = decision.report

@@ -11,7 +11,7 @@ export interface WorkflowRun extends Run { roleAssignments?: SubagentInstruction
 export interface SupervisorTurn { workflow: Workflow; run: WorkflowRun; ready: string[]; signal: AbortSignal }
 export interface Assignment { id: string; instruction?: string }
 export type SupervisorDecision = { assignments: Assignment[]; orderedWorkItems?: string[] }
-  | { extendedWorkItems: string[] } | { report: string; fulfilled: boolean }
+  | { report: string; fulfilled: boolean }
 export type Supervisor = (turn: SupervisorTurn) => Promise<SupervisorDecision>
 const parameters = Type.Object({ assignments: Type.Array(Type.Object({ id: Type.String(), instruction: Type.Optional(Type.String({ maxLength: 4096 })) }), { minItems: 1, maxItems: 3 }) })
 const maxWorkItems = (nodes: number) => Math.min(100, Math.floor(500 / nodes))
@@ -22,29 +22,14 @@ const initialParameters = (nodes: number) => Type.Object({ ...parameters.propert
   }),
 })
 const reportParameters = Type.Object({
-  outcome: Type.Union([Type.Literal('complete'), Type.Literal('continue'), Type.Literal('blocked')], {
-    description: '对照工作流输入和实际交付。已全部验收选 complete，发现原需求漏排且可继续执行的交付项选 continue，无法继续选 blocked。',
-  }),
-  report: Type.Optional(Type.String({ minLength: 1, maxLength: 65536, description: 'complete 或 blocked 时的最终汇报。' })),
-  extendedWorkItems: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 1024 }), { maxItems: 100,
-    description: 'continue 时提供完整有序清单，保留已有交付项并在末尾列出漏项。原清单为空时，第一个名称对应已执行的首轮。',
-  })),
-})
+  outcome: Type.Union([Type.Literal('complete'), Type.Literal('blocked')]),
+  report: Type.String({ minLength: 1, maxLength: 65536 }),
+}, { additionalProperties: false })
 
 export function normalizedWorkItems(values: string[], nodes: number) {
   const items = values.map(value => stringField(value, '交付项', 1024).trim())
   if (items.length > maxWorkItems(nodes)) throw new Error(`本工作流最多可安排 ${maxWorkItems(nodes)} 项交付。`)
   if (new Set(items).size !== items.length) throw new Error('逐项运行的交付项重复。')
-  return items
-}
-
-export function validateExtension(run: Run, proposed: string[], nodes: number) {
-  if (run.subagents.some(node => !['succeeded', 'skipped'].includes(node.status)))
-    throw new Error('只能在已排任务顺利结束后补派。')
-  const items = normalizedWorkItems(proposed, nodes)
-  const existing = run.orderedWorkItems ?? []
-  if (items.length <= Math.max(existing.length, 1) || existing.some((item, i) => items[i] !== item))
-    throw new Error('补派必须保留已执行的交付项并在末尾追加漏项。')
   return items
 }
 
@@ -75,13 +60,9 @@ export const workflowSupervisor: Supervisor = async ({ workflow, run, ready, sig
     },
   }
   const finish: AgentTool<typeof reportParameters> = {
-    name: 'submit_workflow_report', label: '核对工作流交付', description: '核对原始要求和执行结果，决定补派漏项或提交最终汇报。', parameters: reportParameters,
-    async execute(_id, { outcome, report, extendedWorkItems }) {
-      if (outcome === 'continue') {
-        if (!extendedWorkItems) throw new Error('补派需要完整交付清单。')
-        return record({ extendedWorkItems: validateExtension(run, extendedWorkItems, workflow.subagents.length) })
-      }
-      if (extendedWorkItems || !report?.trim()) throw new Error('结束运行时只需提交非空的最终汇报。')
+    name: 'submit_workflow_report', label: '核对工作流交付', description: '核对原始要求和执行结果，提交最终汇报。', parameters: reportParameters,
+    async execute(_id, { outcome, report }) {
+      if (!report.trim()) throw new Error('最终汇报不能为空。')
       return record({ report: report.trim(), fulfilled: outcome === 'complete' })
     },
   }

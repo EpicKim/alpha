@@ -17,6 +17,7 @@ import type { A2AMessage } from '../shared/a2a'
 import type { Edge, Run, WorkflowSubagent, Workflow } from '../shared/types'
 import { authorizeTerminal, decideFileAccess, terminalChat } from './file-access'
 import { executeAgent } from './agents'
+import { Manager } from './manager'
 import { InputRequired } from './clarification'
 import { Runner as ProductionRunner } from './runner'
 import { TestRunner as Runner } from './runner-fixture'
@@ -239,37 +240,25 @@ test('each role keeps its activity and actual handoff order in the run snapshot'
   assert.deepEqual(subagents.map(node => node.activities?.map(entry => entry.message)), roles.map(role => [role + '调用工具']))
 })
 
-test('Pi asks in text and resumes a persisted question after reopening', async t => {
-  const store = fixture(t)
+type FixtureRequest = {
+  tools: { function: { name: string } }[]
+  messages: { role: string; content: string }[]
+}
+async function piFixture(t: TestContext, store: Store, respond: (wire: FixtureRequest) => { text: string; call?: never } | { call: { name: string; args: unknown }; text?: never }) {
   const original = process.env.ALPHA_DATA_DIR
   process.env.ALPHA_DATA_DIR = store.directory
   t.after(() => {
     if (original === undefined) delete process.env.ALPHA_DATA_DIR
     else process.env.ALPHA_DATA_DIR = original
   })
-  const requests: string[] = []
-  const managerCalls: string[] = []
   const server = createServer(async (req, res) => {
     let body = ''
     for await (const chunk of req) body += chunk
-    const wire = JSON.parse(body)
-    const names = wire.tools.map((tool: { function: { name: string } }) => tool.function.name)
-    const managerTool = names.find((name: string) => ['dispatch_workflow_agents', 'submit_workflow_report'].includes(name))
-    if (managerTool) {
-      const expectedTools = managerTool === 'submit_workflow_report' ? [managerTool, 'read_workflow_material'] : [managerTool]
-      assert.deepEqual(names, expectedTools)
-      managerCalls.push(managerTool)
-    } else requests.push(body)
-    const lookup = managerTool === 'submit_workflow_report' && !wire.messages.some((m: { role: string }) => m.role === 'tool')
-    const toolName = lookup ? 'read_workflow_material' : managerTool
-    const args = lookup ? { section: 2, find: '已按要求准备输出' }
-      : managerTool === 'dispatch_workflow_agents' ? { assignments: [{ id: 'generate' }],
-        ...(managerCalls.length <= 2 && { orderedWorkItems: managerCalls.length === 1 ? ['章', ' 章'] : [] }) }
-      : { outcome: 'complete', report: '主 Agent 已汇总 JSONL 交付。' }
-    const delta = managerTool ? { tool_calls: [{ index: 0, id: 'call', type: 'function', function: { name: toolName, arguments: JSON.stringify(args) } }] } : { content: requests.length === 1 ? 'ALPHA_ASK_USER\n导出格式？' : '报告正文'.repeat(5000) + '已按要求准备输出' }
+    const { text, call } = respond(JSON.parse(body))
+    const delta = call ? { tool_calls: [{ index: 0, id: 'call', type: 'function', function: { name: call.name, arguments: JSON.stringify(call.args) } }] } : { content: text }
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
     res.end('data: ' + JSON.stringify({ id: 'test', object: 'chat.completion.chunk', model: 'fixture', choices: [
-      { index: 0, delta: { role: 'assistant', ...delta }, finish_reason: managerTool ? 'tool_calls' : 'stop' },
+      { index: 0, delta: { role: 'assistant', ...delta }, finish_reason: call ? 'tool_calls' : 'stop' },
     ] }) + '\n\ndata: [DONE]\n\n')
   })
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -278,6 +267,70 @@ test('Pi asks in text and resumes a persisted question after reopening', async t
     model: { api: 'openai-completions', provider: 'openai', id: 'fixture', name: 'fixture', baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
       headers: {}, reasoning: false, input: ['text'], contextWindow: 128000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
   }] }))
+}
+
+test('a single chapter requested in chat rejects new work at final review', async t => {
+  const store = fixture(t)
+  const roles = ['编导', '画师', '验收']
+  const workflow = flow(...roles)
+  workflow.edges = [edge('编导', '画师', 'success'), edge('画师', '验收', 'success')]
+  const saved = store.create(workflow)
+  const calls: string[] = []
+  const reports = [
+    { outcome: 'continue', report: '再做试玩', extendedWorkItems: ['第10章', '玩家界面试玩'] },
+    { outcome: 'complete', report: '本章完成，准备追加试玩', extendedWorkItems: ['玩家界面试玩'] },
+    { outcome: 'complete', report: '第10章结构化验收通过。' },
+  ]
+  await piFixture(t, store, ({ tools, messages }) => {
+    const name = tools[0].function.name
+    if (name === 'dispatch_workflow_agents') {
+      const context = messages.find(message => message.role === 'user')!.content
+      const { ready } = JSON.parse(context.split('\n\n')[0]) as { ready: string[] }
+      return { call: { name, args: { assignments: ready.map(id => ({ id })), ...(ready.includes('编导') && { orderedWorkItems: [] }) } } }
+    }
+    assert.equal(name, 'submit_workflow_report')
+    assert.ok(reports.length)
+    return { call: { name, args: reports.shift() } }
+  })
+  const runner = new ProductionRunner(store, async ({ handoff }) => {
+    const role = handoff!.metadata!.agentAlias!
+    calls.push(role)
+    return role === '验收' ? '第10章结构化验收通过，未做玩家界面试玩。' : `${role}已交付`
+  })
+  const manager = new Manager(store, runner, async request => ({ kind: 'reuse', workflow: saved,
+    input: request.messages.at(-1)!.text, text: '启动第10章制作' }), async () => ({ agents: [], sources: [], selectedSource: null }))
+  t.after(() => manager.shutdown())
+  manager.send('chapter', 'start', '完成第10章制作', '', saved.id)
+  for (let i = 0; i < 100 && !store.runs().length; i++) await wait(10)
+  const result = await completed(store, manager.get('chapter').messages[1].runId!)
+  assert.equal(result.report, '第10章结构化验收通过。')
+  assert.equal(result.status, 'succeeded')
+  assert.deepEqual(calls, roles)
+  assert.deepEqual(result.orderedWorkItems, [])
+  assert.equal(store.runs().length, 1)
+})
+
+test('Pi asks in text and resumes a persisted question after reopening', async t => {
+  const store = fixture(t)
+  const requests: string[] = []
+  const managerCalls: string[] = []
+  await piFixture(t, store, wire => {
+    const names = wire.tools.map((tool: { function: { name: string } }) => tool.function.name)
+    const managerTool = names.find((name: string) => ['dispatch_workflow_agents', 'submit_workflow_report'].includes(name))
+    if (managerTool) {
+      const expectedTools = managerTool === 'submit_workflow_report' ? [managerTool, 'read_workflow_material'] : [managerTool]
+      assert.deepEqual(names, expectedTools)
+      managerCalls.push(managerTool)
+    } else requests.push(JSON.stringify(wire))
+    const lookup = managerTool === 'submit_workflow_report' && !wire.messages.some((m: { role: string }) => m.role === 'tool')
+    const toolName = lookup ? 'read_workflow_material' : managerTool
+    const args = lookup ? { section: 2, find: '已按要求准备输出' }
+      : managerTool === 'dispatch_workflow_agents' ? { assignments: [{ id: 'generate' }],
+        ...(managerCalls.length <= 2 && { orderedWorkItems: managerCalls.length === 1 ? ['章', ' 章'] : [] }) }
+      : { outcome: 'complete', report: '主 Agent 已汇总 JSONL 交付。' }
+    if (toolName) return { call: { name: toolName, args } }
+    return { text: requests.length === 1 ? 'ALPHA_ASK_USER\n导出格式？' : '报告正文'.repeat(5000) + '已按要求准备输出' }
+  })
   const runner = new ProductionRunner(store, executeAgent)
   const { id } = runner.start(flow('generate'), '确定导出格式')
   const first = await pendingQuestion(store, id, 'generate')
@@ -860,7 +913,7 @@ test('ordered work items complete whole workflow passes, retain handoffs and res
   } finally { reopened.close() }
 })
 
-test('end review appends the missing chapter, preserving the accepted chapter on resume', async t => {
+test('later planned chapters retain role requirements and the accepted chapter on resume', async t => {
   const store = fixture(t)
   const workflow = flow('writer', 'artist', 'review')
   workflow.edges = [edge('writer', 'artist', 'success'), edge('artist', 'review', 'success')]
@@ -880,8 +933,7 @@ test('end review appends the missing chapter, preserving the accepted chapter on
     return `${item}/${role}`
   }, async ({ ready, run }) => {
     if (ready.length) return { assignments: ready.map(id => ({ id, ...(id === 'writer' && { instruction: '首章专属指令' }) })),
-      ...(run.orderedWorkItems === undefined && { orderedWorkItems: items.slice(0, 1) }) }
-    if (run.orderedWorkItems!.length === 1) return { extendedWorkItems: items }
+      ...(run.orderedWorkItems === undefined && { orderedWorkItems: items }) }
     return { report: '两章验收完毕', fulfilled: true }
   })
   const { id } = createRunner(store).start(workflow, '做第7章、第8章', undefined, undefined, undefined, undefined,
@@ -899,18 +951,6 @@ test('end review appends the missing chapter, preserving the accepted chapter on
     assert.deepEqual(result.subagents.slice(0, 3), pending.subagents.slice(0, 3))
     assert.deepEqual(calls, ['第7章/writer', '第7章/artist', '第7章/review', '第8章/writer', '第8章/writer', '第8章/artist', '第8章/review'])
   } finally { reopened.close() }
-})
-
-test('end review rejects replacing, repeating or overfilling a plan and retains delivered work', async t => {
-  const store = fixture(t)
-  for (const proposed of [['第8章', '第7章'], ['第7章'], ['第7章', ' 第7章 '], ['第7章', ...Array.from({ length: 100 }, (_, i) => `附录${i}`)]]) {
-    const runner = new ProductionRunner(store, async () => '第7章已验收', async ({ ready }) => ready.length
-      ? { assignments: ready.map(id => ({ id })), orderedWorkItems: ['第7章'] } : { extendedWorkItems: proposed })
-    const result = await completed(store, runner.start(flow('review'), '做第7章、第8章').id)
-    assert.equal(result.status, 'failed')
-    assert.deepEqual(result.orderedWorkItems, ['第7章'])
-    assert.deepEqual(result.subagents.map(node => [node.status, node.output]), [['succeeded', '第7章已验收']])
-  }
 })
 
 test('queued recipients with the same role identify their work item and receive only their own mail', async t => {
