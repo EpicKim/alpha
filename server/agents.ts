@@ -132,7 +132,7 @@ export async function executeAgent(request: AgentRequest): Promise<string> {
   const browser = new EgoBrowserRun(meta ? JSON.stringify([meta.runId, meta.subagentId]) : randomUUID(), signal)
   try {
     const notifications = notificationTools(meta ? [meta.runId] : [], onActivity, child?.inbox)
-    const reply = await withMcpTools(meta, signal, (mcp, unavailable) =>
+    const reply = await withMcpTools(meta?.templateId ? { workflowId: meta.workflowId, subagentId: meta.templateId } : meta, signal, (mcp, unavailable) =>
       promptPi(() => request.prompt, signal, [instructions, interactiveInstructions, mcpStatus(unavailable)].filter(Boolean).join('\n'),
         [...executionTools(cwd, browser.tools, notifications, request.queryTool), ...(request.materialTool ? [request.materialTool] : []), ...images, ...readers, ...mcp], settings,
         { cwd, disabled, contextRecorder: request.contextRecorder, onActivity, onText, onSubagent, desktopFactory: createDesktopTools, clarify: !!handoff, loopReport, inbox: child?.inbox, attachmentContent }))

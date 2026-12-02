@@ -39,11 +39,12 @@ const provider = createServer(async (req, res) => {
   if (supervisorTool) {
     // Read this isolated turn, not earlier chat/tool text that also mentions the roles.
     const content = helperTask?.content
-    const context = JSON.parse(typeof content === 'string' ? content : content.find(block => block.type === 'input_text').text)
+    const sections = (typeof content === 'string' ? content : content.find(block => block.type === 'input_text').text).split('\n\n')
+    const context = JSON.parse(sections[0])
     kind = supervisorTool.name
     call = { name: kind, arguments: JSON.stringify(kind === 'dispatch_workflow_agents'
-      ? { assignments: context.ready.map(id => ({ id })) }
-      : { report: context.tasks.map(task => `${task.role}：${task.output || task.error || task.status}`).join('；') }) }
+      ? { assignments: context.ready.map(id => ({ id })), ...(supervisorTool.parameters.required.includes('orderedWorkItems') && { orderedWorkItems: [] }) }
+      : { fulfilled: true, report: sections.filter(section => section.startsWith('{')).slice(1).map(section => JSON.parse(section)).map(task => `${task.role}：${task.output || task.error || task.status}`).join('；') }) }
   } else if (helpers && manager && input.includes('subagent 验收工作流')) {
     kind = 'launch'; call = launch('subagent 验收', '开始并行验收', 'subagent 验收', ['alpha', 'beta'], 'subagent 验收角色')
   } else if (helperTag) {

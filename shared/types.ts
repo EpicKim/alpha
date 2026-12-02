@@ -102,6 +102,8 @@ export interface SubagentOwner {
 }
 export interface SubagentInstruction { subagentId: string; instruction: string }
 export interface WorkflowSubagentRun extends AgentExecution, AgentProgress, SubagentOwner {
+  templateId?: string
+  workItemIndex?: number
   pendingInstructions?: { messageId: string; text: string }[]
   instructions?: string[]
   attempt?: number
@@ -116,6 +118,7 @@ export interface WorkflowSubagentRun extends AgentExecution, AgentProgress, Suba
   error?: string
 }
 export interface Run {
+  orderedWorkItems?: string[]
   report?: string
   fileAccess?: import('./file-access').FileQuestion
   attachments?: ChatAttachment[]

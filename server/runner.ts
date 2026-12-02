@@ -8,7 +8,7 @@ import type { Edge, Run, SubagentInstruction, WorkflowSubagent, WorkflowSubagent
 import { contextRequestText } from './context-window'
 import { updateContext } from '../shared/context-window'
 import { Inbox } from './live-agent'
-import { validateDispatch, workflowSupervisor, type Assignment, type Supervisor } from './workflow-supervisor'
+import { normalizedWorkItems, validateDispatch, workflowSupervisor, type Assignment, type Supervisor } from './workflow-supervisor'
 import type { AgentRequest } from './agents'
 import { workflowContext, workflowMaterialTool, type WorkflowMaterial } from './workflow-context'
 import { appendActivity, appendText, maxLiveText } from './agent-progress'
@@ -133,7 +133,10 @@ export class Runner {
         const attempt = node.attempt ?? 0
         const address = JSON.stringify([runId, node.subagentId, node.status === 'running' ? attempt : attempt + 1])
         if (node.status === 'running' && !this.inboxes.has(address)) return []
-        return [{ address, runId, subagentId: node.subagentId, name: workflowSubagentAlias(node), status: node.status }]
+        const itemIndex = node.workItemIndex ?? 0
+        const item = run.orderedWorkItems?.[itemIndex]
+        return [{ address, runId, subagentId: node.subagentId, name: workflowSubagentAlias(node), status: node.status,
+          ...(item && { workItemIndex: itemIndex, workItem: item.length <= 120 ? item : item.slice(0, 119) + '…' }) }]
       })
     })
   }
@@ -312,16 +315,38 @@ export class Runner {
   private launch(workflow: Workflow, run: Run, cwd: string, ready: Promise<unknown>) {
     const controller = new AbortController()
     const { signal } = controller
-    const results = new Map(run.subagents.map((result) => [result.subagentId, result]))
     const incoming = new Map(workflow.subagents.map((node) => [node.id, [] as Edge[]]))
     for (const edge of workflow.edges) incoming.get(edge.target)!.push(edge)
     const subagents = orderedSubagents(workflow)
+    // Each pass has fresh execution IDs but uses the same immutable workflow definition.
+    const passes: Map<string, WorkflowSubagentRun>[] = []
+    const indexNode = (result: WorkflowSubagentRun) => {
+      const index = result.workItemIndex ?? 0
+      ;(passes[index] ??= new Map()).set(result.templateId ?? result.subagentId, result)
+    }
+    run.subagents.forEach(indexNode)
     let lastStartOrder = Math.max(0, ...run.subagents.map(node => node.startOrder ?? 0))
     // A paused run from an older version has no recorded order or role snapshot.
     for (const node of subagents) {
-      const result = results.get(node.id)!
+      const result = passes[0].get(node.id)!
       result.agentAlias = normalizeAgentAlias(result.agentAlias) || workflowSubagentAlias(node)
       if (result.startOrder === undefined && (result.questions?.length || ['running', 'succeeded', 'failed'].includes(result.status))) result.startOrder = ++lastStartOrder
+    }
+    const planPasses = (workItems: string[]) => {
+      if (run.orderedWorkItems || lastStartOrder) throw new Error('已开始的工作流不能重新规划交付项。')
+      const items = normalizedWorkItems(workItems, subagents.length)
+      run.orderedWorkItems = items
+      for (let i = 1; i < items.length; i++) {
+        for (const first of passes[0].values()) {
+          const next = structuredClone(first)
+          next.subagentId = randomUUID()
+          next.templateId = first.subagentId
+          next.workItemIndex = i
+          delete next.pendingInstructions // mail is addressed to an individual execution
+          run.subagents.push(next)
+          indexNode(next)
+        }
+      }
     }
     let supervising = false
     const fail = (error: unknown) => {
@@ -338,6 +363,12 @@ export class Runner {
       if (signal.aborted || supervising) return
       run.status = 'running'
       const running = run.subagents.filter(node => node.status === 'running').length
+      const passIndex = passes.findIndex(pass => [...pass.values()].some(node => ['queued', 'running', 'waiting'].includes(node.status)))
+      const results = passes[passIndex] ?? passes.at(-1)!
+      // Finish failure branches in their own pass, then skip dependent work items.
+      if (passIndex > 0 && [...passes[passIndex - 1].values()].some(node => node.status === 'failed')) {
+        for (const pass of passes.slice(passIndex)) for (const result of pass.values()) result.status = 'skipped'
+      }
       const batch = new Map<string, { result: WorkflowSubagentRun; parts: A2AMessage['parts'] }>()
       for (const node of subagents) {
         if (running + batch.size >= maxParallelSubagents) break
@@ -347,15 +378,20 @@ export class Runner {
         if (edges.some(edge => ['queued', 'running', 'waiting'].includes(results.get(edge.source)!.status))) continue
         const sources = new Set(edges.filter(edge => matches(edge, results.get(edge.source)!)).map(edge => edge.source))
         if (edges.length && !sources.size) { result.status = 'skipped'; continue }
-        const parts = nodeParts(node, run, [...sources].map(source => results.get(source)!))
+        const parents = [...sources].map(source => results.get(source)!)
+        if (!edges.length && passIndex > 0) {
+          parents.push(...[...passes[passIndex - 1].values()].filter(parent => parent.status === 'succeeded'))
+        }
+        const parts = nodeParts(node, run, parents)
         const progress = priorProgress(result)
         if (progress) parts.push({ kind: 'text', text: '结合先前进展和工作区现状继续执行：\n' + progress })
-        batch.set(node.id, { result, parts })
+        batch.set(result.subagentId, { result, parts })
       }
       const launchBatch = (assignments: Assignment[]) => {
-        validateDispatch([...batch.keys()], assignments)
         const notes = new Map(assignments.map(({ id, instruction }) => [id, instruction]))
         for (const [id, { result, parts }] of batch) {
+          const item = run.orderedWorkItems?.[passIndex]
+          if (item) parts.splice(1, 0, { kind: 'text', text: `当前交付项（${passIndex + 1}/${run.orderedWorkItems!.length}）\n${item}` })
           result.status = 'running'
           result.startOrder ??= ++lastStartOrder
           const note = notes.get(id)?.trim()
@@ -369,10 +405,15 @@ export class Runner {
         }
       }
       const waiting = run.subagents.some(node => node.status === 'waiting')
-      const complete = () => {
+      const complete = (fulfilled: boolean) => {
         this.active.delete(run.id)
-        run.status = run.subagents.some(node => node.status === 'failed') ? 'failed' : 'succeeded'
+        run.status = !fulfilled || run.subagents.some(node => node.status === 'failed') ? 'failed' : 'succeeded'
         run.finishedAt = new Date().toISOString()
+      }
+      // Conditional branches can consume the last queued node without launching a worker.
+      if (!batch.size && !running && !waiting && run.subagents.some(node => node.status === 'queued')) {
+        schedule()
+        return
       }
       if (batch.size || (!running && !waiting)) {
         supervising = true
@@ -383,12 +424,14 @@ export class Runner {
           supervising = false
           if (batch.size) {
             if (!('assignments' in decision)) throw new Error('主 Agent 不能提前结束工作流。')
+            validateDispatch(ready, decision.assignments)
+            if (decision.orderedWorkItems) planPasses(decision.orderedWorkItems)
             launchBatch(decision.assignments)
             schedule() // a child may have reported while the manager was deciding
           } else {
             if (!('report' in decision) || !decision.report.trim()) throw new Error('主 Agent 未提交最终汇报。')
             run.report = decision.report
-            complete()
+            complete(decision.fulfilled)
             this.save(run)
           }
         }).catch(fail)
@@ -439,7 +482,7 @@ export class Runner {
       }
       const handoff: A2AMessage = {
         kind: 'message', role: 'user', messageId: randomUUID(), contextId: run.contextId ?? run.id,
-        metadata: { workflowId: run.workflowId, runId: run.id, subagentId, agent, agentAlias },
+        metadata: { workflowId: run.workflowId, runId: run.id, subagentId, templateId: result.templateId, agent, agentAlias },
         get parts() { return takeParts() },
       }
       let materials: WorkflowMaterial[] | undefined

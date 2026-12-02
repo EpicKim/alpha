@@ -4,6 +4,6 @@ import { Runner } from './runner'
 export class TestRunner extends Runner {
   constructor(store: ConstructorParameters<typeof Runner>[0], execute: ConstructorParameters<typeof Runner>[1]) {
     super(store, execute, async ({ ready }) => ready.length
-      ? { assignments: ready.map(id => ({ id })) } : { report: '测试运行结束。' })
+      ? { assignments: ready.map(id => ({ id })) } : { fulfilled: true, report: '测试运行结束。' })
   }
 }

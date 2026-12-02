@@ -29,6 +29,7 @@ export interface A2AMessage {
   metadata?: {
     workflowId: string
     runId: string
+    templateId?: string
     subagentId: string
     agent: AgentId
     agentAlias?: string

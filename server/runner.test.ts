@@ -262,7 +262,10 @@ test('Pi asks in text and resumes a persisted question after reopening', async t
     } else requests.push(body)
     const lookup = managerTool === 'submit_workflow_report' && !wire.messages.some((m: { role: string }) => m.role === 'tool')
     const toolName = lookup ? 'read_workflow_material' : managerTool
-    const args = lookup ? { section: 2, find: '已按要求准备输出' } : managerTool === 'dispatch_workflow_agents' ? { assignments: [{ id: 'generate' }] } : { report: '主 Agent 已汇总 JSONL 交付。' }
+    const args = lookup ? { section: 2, find: '已按要求准备输出' }
+      : managerTool === 'dispatch_workflow_agents' ? { assignments: [{ id: 'generate' }],
+        ...(managerCalls.length <= 2 && { orderedWorkItems: managerCalls.length === 1 ? ['章', ' 章'] : [] }) }
+      : { fulfilled: true, report: '主 Agent 已汇总 JSONL 交付。' }
     const delta = managerTool ? { tool_calls: [{ index: 0, id: 'call', type: 'function', function: { name: toolName, arguments: JSON.stringify(args) } }] } : { content: requests.length === 1 ? 'ALPHA_ASK_USER\n导出格式？' : '报告正文'.repeat(5000) + '已按要求准备输出' }
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
     res.end('data: ' + JSON.stringify({ id: 'test', object: 'chat.completion.chunk', model: 'fixture', choices: [
@@ -291,7 +294,7 @@ test('Pi asks in text and resumes a persisted question after reopening', async t
     const result = await completed(reopened, id)
     assert.equal(result.status, 'succeeded')
     assert.equal(result.subagents[0].questions![0].answer, '自定义为 JSONL')
-    assert.deepEqual(managerCalls, ['dispatch_workflow_agents', 'dispatch_workflow_agents', 'submit_workflow_report', 'submit_workflow_report'])
+    assert.deepEqual(managerCalls, ['dispatch_workflow_agents', 'dispatch_workflow_agents', 'dispatch_workflow_agents', 'submit_workflow_report', 'submit_workflow_report'])
     assert.equal(result.report, '主 Agent 已汇总 JSONL 交付。')
     assert.equal(requests.length, 2)
     assert.match(requests[1], /导出格式？/)
@@ -812,11 +815,93 @@ test('main agent dispatches only ready subagents and receives the real reports b
       return { assignments: ready.map(id => ({ id, instruction: `requirement:${id}` })) }
     }
     assert.deepEqual(run.subagents.map(sub => sub.status), ['succeeded', 'succeeded', 'skipped'])
-    return { report: run.subagents.flatMap(sub => sub.output ?? []).join(';') }
+    return { fulfilled: true, report: run.subagents.flatMap(sub => sub.output ?? []).join(';') }
   })
   const run = await completed(store, runner.start(workflow, '').id)
   assert.deepEqual(turns, [['first'], ['second'], []])
   assert.equal(run.report, 'result:first;result:second')
+})
+
+test('ordered work items complete whole workflow passes, retain handoffs and resume the second item', async t => {
+  const store = fixture(t)
+  const workflow = flow('writer', 'artist', 'review', 'onError')
+  workflow.edges = [edge('writer', 'artist', 'success'), edge('artist', 'review', 'success'), edge('review', 'onError', 'failure')]
+  const calls: string[] = []
+  const workItems = ['第7章', '第8章']
+  const createRunner = (db: Store) => new ProductionRunner(db, async ({ handoff, prompt }) => {
+    const role = handoff!.metadata!.agentAlias
+    const item = workItems.find((name, i) => prompt.includes(`当前交付项（${i + 1}/2）\n${name}`))
+    calls.push(`${item}/${role}`)
+    if (item === '第8章' && role === 'writer') {
+      assert.ok(handoff!.parts.some(part => part.kind === 'data' && part.data.artifact.parts[0].text === '第7章/review'))
+      assert.equal(handoff!.metadata!.templateId, 'writer')
+      if (!prompt.includes('接续已验收的结尾')) throw new InputRequired('如何承接？')
+    }
+    return `${item}/${role}`
+  }, async ({ run, ready }) => ready.length
+    ? { assignments: ready.map(id => ({ id })), ...(run.orderedWorkItems === undefined && { orderedWorkItems: workItems }) }
+    : { report: '两章验收完毕', fulfilled: true })
+  const runner = createRunner(store)
+  const { id } = runner.start(workflow, '按序完成第7章、第8章的整体制作')
+  for (let attempt = 0; attempt < 100 && store.run(id).status !== 'waiting'; attempt++) await wait(10)
+  const pending = store.run(id)
+  assert.equal(pending.status, 'waiting')
+  const secondWriter = pending.subagents.find(node => node.templateId === 'writer')!
+  assert.deepEqual(calls, ['第7章/writer', '第7章/artist', '第7章/review', '第8章/writer'])
+  const reopened = new Store(store.directory, [])
+  try {
+    createRunner(reopened).answer(id, secondWriter.questions![0].id, '接续已验收的结尾')
+    const result = await completed(reopened, id)
+    assert.equal(result.status, 'succeeded')
+    assert.deepEqual(result.subagents.filter(node => node.status === 'succeeded').map(node => node.output),
+      workItems.flatMap(item => ['writer', 'artist', 'review'].map(role => `${item}/${role}`)))
+    assert.equal(new Set(result.subagents.map(node => node.subagentId)).size, 8)
+    assert.deepEqual(reopened.runWorkflow(id), JSON.parse(JSON.stringify(workflow)))
+  } finally { reopened.close() }
+})
+
+test('queued recipients with the same role identify their work item and receive only their own mail', async t => {
+  const store = fixture(t)
+  const workflow = flow('writer', 'artist')
+  workflow.edges = [edge('writer', 'artist', 'success')]
+  const items = ['第7章', '第8章']
+  const runner = new ProductionRunner(store, async ({ handoff, prompt }) => {
+    if (handoff!.metadata!.subagentId === 'writer' && !prompt.includes('可以继续')) throw new InputRequired('继续？')
+    return prompt.includes('使用蓝色') ? '蓝色' : '原色'
+  }, async ({ run, ready }) => ready.length
+    ? { assignments: ready.map(id => ({ id })), ...(!run.orderedWorkItems && { orderedWorkItems: items }) }
+    : { fulfilled: true, report: 'done' })
+  const { id } = runner.start(workflow, '逐章制作')
+  const question = await pendingQuestion(store, id, 'writer')
+  const artists = runner.notificationTargets([id]).filter(target => target.name === 'artist')
+  assert.deepEqual(artists.map(target => target.workItem), items)
+  await runner.notify([id], artists[1].address, '使用蓝色', 'art-note')
+  runner.answer(id, question.id, '可以继续')
+  const result = await completed(store, id)
+  assert.deepEqual(result.subagents.filter(node => node.agentAlias === 'artist').map(node => node.output), ['原色', '蓝色'])
+})
+
+test('failure in the first work item skips subsequent passes', async t => {
+  const store = fixture(t)
+  const workflow = flow('writer', 'review')
+  workflow.edges = [edge('writer', 'review', 'success')]
+  const runner = new ProductionRunner(store, async () => { throw new Error('首章失败') }, async ({ ready, run }) => ready.length
+    ? { assignments: ready.map(id => ({ id })), ...(!run.orderedWorkItems && { orderedWorkItems: ['一', '二', '三'] }) }
+    : { report: '首章失败', fulfilled: true })
+  const run = await completed(store, runner.start(workflow, '三项交付').id)
+  assert.equal(run.status, 'failed')
+  assert.deepEqual(run.subagents.map(node => node.status), ['failed', ...Array(5).fill('skipped')])
+})
+
+test('a partial delivery report cannot mark a successful batch as a successful run', async t => {
+  const store = fixture(t)
+  const runner = new ProductionRunner(store, async () => '先完成第一项', async ({ ready }) => ready.length
+    ? { assignments: ready.map(id => ({ id })), orderedWorkItems: [] }
+    : { report: '第二项未交付', fulfilled: false })
+  const run = await completed(store, runner.start(flow('worker'), '两项交付').id)
+  assert.equal(run.subagents[0].status, 'succeeded')
+  assert.equal(run.report, '第二项未交付')
+  assert.equal(run.status, 'failed')
 })
 
 test('invalid main agent dispatch cannot skip tasks or trigger a fallback', async t => {
@@ -834,7 +919,7 @@ test('pause invalidates an outstanding main-agent decision, resume obtains a fre
   let release!: () => void
   let calls = 0
   const runner = new ProductionRunner(store, async () => { calls++; return 'ok' }, async ({ ready, signal }) => {
-    if (!ready.length) return { report: 'done' }
+    if (!ready.length) return { fulfilled: true, report: 'done' }
     if (!release) await new Promise<void>(resolve => { release = resolve })
     return { assignments: ready.map(id => ({ id, instruction: signal.aborted ? 'stale' : 'fresh' })) }
   })
