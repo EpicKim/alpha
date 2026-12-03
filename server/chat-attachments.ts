@@ -1,22 +1,12 @@
 import { isUtf8 } from 'node:buffer'
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
 import type { TextContent, ImageContent } from '@mariozechner/pi-ai'
-import { isImageAttachment, maxAttachments, type ChatAttachment, type AttachmentType } from '../shared/chat-attachments'
+import { maxAttachments, type ChatAttachment, type AttachmentType } from '../shared/chat-attachments'
 import type { ManagerMessage } from '../shared/manager'
 import { HttpError } from './http'
 import type { Store } from './store'
 
-interface LocalAttachment {
-  name: string
-  mimeType: AttachmentType
-  path: string
-}
-interface LocalImageAttachment extends LocalAttachment { type: 'localImage' }
-interface LocalFileAttachment extends LocalAttachment { type: 'localFile' }
-
-export type AttachmentBlock = TextContent | ImageContent | LocalImageAttachment | LocalFileAttachment
-export type ModelAttachmentBlock = TextContent | ImageContent
+export type AttachmentBlock = TextContent | ImageContent
 
 export function detectImageType(bytes: Buffer) {
   if (bytes.length >= 24 && bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')) && bytes.toString('ascii', 12, 16) === 'IHDR') return 'image/png'
@@ -76,31 +66,9 @@ export function recentAttachments(messages: ManagerMessage[]) {
   return refs.length ? refs : undefined
 }
 
-export function attachmentBlocks(store: Store, attachments?: ChatAttachment[]): AttachmentBlock[] {
-  const blocks: AttachmentBlock[] = []
-  for (const ref of attachments ?? []) {
-    const path = store.attachmentPath(ref.id)
-    if (isImageAttachment(ref.type)) {
-      blocks.push({ type: 'localImage', name: ref.name, mimeType: ref.type, path })
-    } else {
-      blocks.push({ type: 'localFile', name: ref.name, mimeType: ref.type, path })
-    }
-  }
-  return blocks
-}
-
-/** Local attachments stay path-only until the model request needs their bytes. */
-export function materializeAttachmentBlocks(blocks: AttachmentBlock[] = []): ModelAttachmentBlock[] {
-  return blocks.flatMap(block => {
-    if (block.type === 'localImage') {
-      return [
-        { type: 'text' as const, text: JSON.stringify({ imageAttachment: block.name, path: block.path }) },
-        { type: 'image' as const, mimeType: block.mimeType, data: readFileSync(block.path).toString('base64') },
-      ]
-    }
-    if (block.type === 'localFile') {
-      return [{ type: 'text' as const, text: JSON.stringify({ fileAttachment: block.name, path: block.path }) }]
-    }
-    return [block]
-  })
+export function attachmentBlocks(store: Store, attachments: ChatAttachment[] = []): TextContent[] {
+  return attachments.map(ref => ({
+    type: 'text',
+    text: JSON.stringify({ fileAttachment: ref.name, path: store.attachmentPath(ref.id) }),
+  }))
 }

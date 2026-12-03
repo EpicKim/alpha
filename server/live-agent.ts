@@ -7,9 +7,9 @@ import type { ManagerChoice } from '../shared/manager-models'
 import { markInternalMessage } from './message-source'
 import type { Runner } from './runner'
 import type { SubagentHistory } from './model-history'
-import { materializeAttachmentBlocks, type AttachmentBlock, type ModelAttachmentBlock } from './chat-attachments'
+import type { AttachmentBlock } from './chat-attachments'
 
-export function userPrompt(text: string, blocks: ModelAttachmentBlock[]): AgentMessage {
+export function userPrompt(text: string, blocks: AttachmentBlock[]): AgentMessage {
   return { role: 'user', content: blocks.length ? [{ type: 'text', text }, ...blocks] : text, timestamp: Date.now() }
 }
 
@@ -122,7 +122,7 @@ export class Inbox {
 
   send(text: string, receipt?: (received: boolean) => void, blocks: AttachmentBlock[] = [], signal?: AbortSignal, workflowInstruction = false) {
     signal?.throwIfAborted()
-    const message = userPrompt(text, materializeAttachmentBlocks(blocks))
+    const message = userPrompt(text, blocks)
     this.order.set(message, ++this.arrival)
     if (workflowInstruction) this.workflowInstructions.add(message)
     const withdraw = () => {
@@ -163,7 +163,7 @@ export class Inbox {
     this.agent = agent
     try {
       flush()
-      await agent.prompt(userPrompt(prompt, materializeAttachmentBlocks(blocks)))
+      await agent.prompt(userPrompt(prompt, blocks))
       // A send can race Pi's last queue poll. Continue on the original transcript.
       let lastFailure: AgentMessage | undefined
       while (this.waiting.length || agent.hasQueuedMessages() || this.reports.size || this.unreadReports.size) {

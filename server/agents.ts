@@ -5,7 +5,7 @@ import { describeContext, applyUsage } from './context-window'
 import type { ContextSnapshot } from '../shared/context-window'
 import type { NormalModelHistory } from './model-history'
 import { shareSequentialTools, type StartSubagent } from './subagents.js'
-import { materializeAttachmentBlocks, type AttachmentBlock } from './chat-attachments'
+import type { AttachmentBlock } from './chat-attachments'
 import { win32 } from 'node:path'
 import { Agent, type AgentMessage, type AgentTool, type StreamFn } from '@mariozechner/pi-agent-core'
 import { createAssistantMessageEventStream, isContextOverflow, streamSimple, type Api, type AssistantMessageEvent, type AssistantMessageEventStream, type Model } from '@mariozechner/pi-ai'
@@ -343,7 +343,7 @@ async function promptPi(prompt: string | (() => string), signal: AbortSignal, sy
       return tool.execute(id, JSON.parse(clean), signal, update)
     },
   })
-  const hasImage = attachmentContent.some(block => block.type === 'image' || block.type === 'localImage')
+  const hasImage = attachmentContent.some(block => block.type === 'image')
   // One cache snapshot per execution, including its live model selections.
   const codex = live || initial.model.api !== 'anthropic-messages' ? await codexModels() : []
   function select(config: NonNullable<typeof initial>, id: string, effort: AgentExecution['reasoningEffort'], imageRequired: boolean) {
@@ -636,7 +636,7 @@ async function runInstance(instance: Agent, prompt: string, signal: AbortSignal,
   })
   try {
     if (inbox) await inbox.prompt(instance, prompt, signal, attachmentContent)
-    else await instance.prompt(userPrompt(prompt, materializeAttachmentBlocks(attachmentContent)))
+    else await instance.prompt(userPrompt(prompt, attachmentContent))
     signal.throwIfAborted()
     if (inbox?.reviewingReport) {
       const published = inbox.failureReply || publicOutput

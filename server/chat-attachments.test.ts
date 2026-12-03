@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { attachmentBlocks, materializeAttachmentBlocks, recentAttachments, saveAttachments } from './chat-attachments'
+import { attachmentBlocks, recentAttachments, saveAttachments } from './chat-attachments'
 import { workspaceTools } from './agents-tools'
 import { withFileAccess } from './file-access'
 import { Manager } from './manager'
@@ -43,22 +43,17 @@ test('validates attachments and retains only scoped references in messages acros
   assert.deepEqual(saveAttachments(refs, store, saved.messages), refs)
   assert.throws(() => saveAttachments(refs, store, []), /当前对话/)
   const blocks = attachmentBlocks(store, refs)
-  assert.deepEqual(blocks[0], { type: 'localImage', name: image.name, mimeType: image.type, path: store.attachmentPath(refs[0].id) })
-  assert.deepEqual(blocks[1], { type: 'localFile', name: text.name, mimeType: text.type, path: store.attachmentPath(refs[1].id) })
-  assert.equal(blocks[1].type, 'localFile')
-  const textPath = 'path' in blocks[1] ? blocks[1].path : ''
-  const modelBlocks = materializeAttachmentBlocks(blocks)
-  assert.deepEqual(modelBlocks[1], { type: 'image', mimeType: image.type, data })
-  assert.match(JSON.stringify(modelBlocks.at(-1)), /notes\.txt/)
+  const textPath = store.attachmentPath(refs[1].id)
+  assert.deepEqual(blocks, refs.map(ref => ({
+    type: 'text', text: JSON.stringify({ fileAttachment: ref.name, path: store.attachmentPath(ref.id) }),
+  })))
   const gif = { name: '动画.gif', type: 'image/gif', data: 'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7' }
   const gifRefs = save([gif])!
-  assert.deepEqual(materializeAttachmentBlocks(attachmentBlocks(store, gifRefs))[1], {
-    type: 'image', mimeType: 'image/gif', data: gif.data,
-  })
+  assert.equal(gifRefs[0].type, 'image/gif')
   assert.equal(save([{ ...gif, data: text.data }])![0].type, 'application/octet-stream')
   const inbox = new Inbox()
   inbox.send('补充', undefined, blocks)
-  assert.deepEqual(inbox.takeWaiting()[0].content, [{ type: 'text', text: '补充' }, ...modelBlocks])
+  assert.deepEqual(inbox.takeWaiting()[0].content, [{ type: 'text', text: '补充' }, ...blocks])
 
   const workspace = join(directory, 'workspace')
   await mkdir(workspace)
@@ -79,7 +74,7 @@ test('arbitrary files keep their original bytes and reach the model as file refe
     { name: 'legacy.txt', type: 'text/plain', data: '//8=' },
   ]
   const refs = saveAttachments(files, store, [])!
-  const blocks = materializeAttachmentBlocks(attachmentBlocks(store, refs))
+  const blocks = attachmentBlocks(store, refs)
   assert.equal(blocks.length, files.length)
   for (const [index, ref] of refs.entries()) {
     assert.equal(ref.type, 'application/octet-stream')
@@ -101,7 +96,6 @@ test('text previews respect declared text and structured text MIME types', async
   ]
   const refs = saveAttachments(files.map(({ name, type, content }) => ({ name, type, data: Buffer.from(content).toString('base64') })), store, [])!
   assert.deepEqual(refs.map(ref => ref.type), files.map(() => 'text/plain'))
-  assert.ok(attachmentBlocks(store, refs).every(block => block.type === 'localFile'))
 })
 
 test('large attachments survive upload, reuse and local file storage', async t => {
@@ -114,7 +108,7 @@ test('large attachments survive upload, reuse and local file storage', async t =
   assert.equal(refs[0].size, content.length)
   assert.deepEqual(saveAttachments(refs, store, messages), refs)
   const blocks = attachmentBlocks(store, recentAttachments(messages))
-  assert.deepEqual(blocks, [{ type: 'localFile', name: text.name, mimeType: text.type, path: store.attachmentPath(refs[0].id) }])
+  assert.deepEqual(blocks, [{ type: 'text', text: JSON.stringify({ fileAttachment: text.name, path: store.attachmentPath(refs[0].id) }) }])
   assert.equal(store.attachment(refs[0].id).toString(), content)
 })
 
@@ -164,7 +158,10 @@ test('normal alpha answers or uses tools in one Pi session, and selected workflo
   await once(server, 'listening')
   t.after(() => { server.closeAllConnections(); server.close() })
   await writeFile(join(directory, 'pi.json'), JSON.stringify({ version: 2, defaultSource: 'codex', configs: [{
-    version: 1, source: 'codex', importedModels: ['fixture', 'other-fixture'].map(id => ({ id, efforts: [], input: ['text', 'image'] })),
+    version: 1, source: 'codex', importedModels: [
+      { id: 'fixture', efforts: [], input: ['text', 'image'] },
+      { id: 'other-fixture', efforts: [], input: ['text'] },
+    ],
     key: 'local-test', thinkingLevel: 'off',
     model: { id: 'fixture', name: 'fixture', api: 'openai-completions', provider: 'openai', baseUrl: 'http://127.0.0.1:' + (server.address() as AddressInfo).port + '/v1',
       reasoning: false, input: ['text'], contextWindow: 128000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
@@ -245,10 +242,10 @@ test('normal alpha answers or uses tools in one Pi session, and selected workflo
     assert.doesNotMatch(JSON.stringify(context), /Shadowed local rule/)
   }
   assert.ok(!requests[5].includes('来自工具的答案'), 'the workflow planner receives chat history through its own routing path')
-  const quotedAttachmentPath = JSON.stringify(JSON.stringify(textAttachmentPath)).slice(1, -1)
+  const quotedPaths = firstAttachment.map(ref => JSON.stringify(JSON.stringify(store.attachmentPath(ref.id))).slice(1, -1))
   for (const body of requests) {
-    assert.ok(body.includes('data:image/png;base64,' + data), 'request should include original image data')
-    assert.ok(body.includes(quotedAttachmentPath), 'request should reference the local text attachment')
+    assert.ok(!body.includes(data), 'uploaded image bytes should stay on disk')
+    for (const path of quotedPaths) assert.ok(body.includes(path), 'request should reference each local attachment')
   }
 
   // A fact found only in a tool response must survive a real summary checkpoint, without
@@ -295,8 +292,32 @@ test('normal alpha answers or uses tools in one Pi session, and selected workflo
   manager.send('chat', 'three', '查看新工作区', directory, undefined, true)
   await ready()
   assert.ok(!requests.at(-1)!.includes(data))
-  assert.ok(!requests.at(-1)!.includes(quotedAttachmentPath))
+  for (const path of quotedPaths) assert.ok(!requests.at(-1)!.includes(path))
   assert.ok(!requests.at(-1)!.includes('来自工具的答案'))
+
+  // Exercise attachment-only steering through the chat entry point on a text-only model.
+  const apk = { name: 'release.apk', type: 'application/vnd.android.package-archive', data: 'UEsDBABhcGstZml4dHVyZQ==' }
+  const beforeSteering = requests.length
+  onRequest = () => {
+    onRequest = undefined
+    manager.send('file-steering', 'files', '', workspace, undefined, true, false, [apk, image])
+  }
+  replies.push('处理中', '收到文件路径')
+  managerTurnChoice.run({ agent: 'pi', source: 'codex', model: 'other-fixture' }, () =>
+    manager.send('file-steering', 'start', '开始处理', workspace, undefined, true))
+  const steered = await ready(manager, 'file-steering')
+  assert.equal(steered.messages.at(-1)?.text, '收到文件路径')
+  assert.equal(requests.length, beforeSteering + 2)
+  const wire = JSON.parse(requests.at(-1)!)
+  assert.equal(wire.model, 'other-fixture')
+  const message = wire.messages.findLast((item: { role: string }) => item.role === 'user')
+  const files = steered.messages.find(item => item.id === 'files')!
+  assert.deepEqual(files.attachments!.map(ref => ref.name), [apk.name, image.name])
+  assert.deepEqual(message.content, [
+    { type: 'text', text: files.text },
+    ...files.attachments!.map(ref => ({ type: 'text', text: JSON.stringify({ fileAttachment: ref.name, path: store.attachmentPath(ref.id) }) })),
+  ])
+  assert.ok(!requests.at(-1)!.includes(apk.data) && !requests.at(-1)!.includes(image.data))
 
   // A legacy model snapshot declares text input only. A screenshot arriving after its first step
   // must be treated like a screenshot supplied at the start, also when browser tools are absent.
