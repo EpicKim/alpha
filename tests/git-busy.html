@@ -38,13 +38,6 @@ async function wait(check, description) {
   }
   throw Error(description)
 }
-async function edit() {
-  await wait(() => primary()?.textContent === '提交', '未显示提交')
-  primary().click()
-  await wait(() => document.querySelector('[aria-label="提交说明"]'), '编辑器未打开')
-  document.querySelector('.git-actions div button').click()
-  await wait(() => primary()?.textContent === '确认提交' && !primary().disabled, '缺少提交说明')
-}
 async function finish(label, ok) {
   await wait(() => pending && primary()?.textContent === label && primary().disabled, `未锁定${label}`)
   if (document.querySelector('.git-actions').textContent.includes('取消')) throw Error('运行期间显示取消')
@@ -55,7 +48,7 @@ async function finish(label, ok) {
 }
 async function check() {
   document.querySelector('.mgr-git > button[aria-expanded="false"]')?.click()
-  await edit()
+  await wait(() => primary()?.textContent === '提交' && !primary().disabled, '未显示提交')
   primary().click(); await finish('提交中…', false)
   primary().click(); await finish('提交中…', true)
   await wait(() => primary()?.textContent === '推送（1）' && !primary().disabled, '独立推送不可用')
@@ -63,7 +56,7 @@ async function check() {
   await wait(() => !primary(), '推送后状态未更新')
   await setPreference('alpha.manager.autoPushAfterCommit', 'true')
   snapshot = { ...snapshot, entries: [change] }
-  await edit()
+  await wait(() => primary()?.textContent === '提交' && !primary().disabled, '未显示提交')
   primary().click(); await finish('提交中…', true)
   await wait(() => !primary(), '自动推送后状态未更新')
   if (writes.join() !== 'commit,commit,push,commit') throw Error(`操作顺序错误 ${writes}`)

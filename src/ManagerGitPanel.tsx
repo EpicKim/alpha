@@ -151,9 +151,7 @@ function useGitRepository(workspacePath: string, session: GitSession, submodule 
     repositorySnapshots.set(cacheKey, list)
     setView({ snapshot, forSelection: selected })
   }
-  const [editing, edit] = useState(false)
   const [review, setReview] = useState<DiscardReview | null>(null)
-  const [message, setMessage] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState('')
   const [readFailed, setReadFailed] = useState(false)
@@ -185,7 +183,6 @@ function useGitRepository(workspacePath: string, session: GitSession, submodule 
         previous = text
         updateSnapshot(snapshot)
         if (selected && !snapshot.diff) select(null)
-        if (!snapshot.entries.length) edit(false)
         setReview(current => current && !matchesReview(current, snapshot) ? null : current)
       } catch {
         if (!controller.signal.aborted) {
@@ -221,7 +218,7 @@ function useGitRepository(workspacePath: string, session: GitSession, submodule 
     try {
       const input = discarding && review ? review : { branch, detachedHead, scope: file ? [file] : scope }
       setReview(null)
-      if (action === 'commit' || (action === 'message' && readCommitOption('autoCommitAfterGenerate'))) {
+      if (action === 'commit') {
         if (!branch) throw new Error(t('请选择分支', 'Select a branch'))
         setBusy('commit')
         const text = commitTurnText(readCommitOption('autoPushAfterCommit'))
@@ -229,29 +226,22 @@ function useGitRepository(workspacePath: string, session: GitSession, submodule 
         await request({ workspacePath, submodule, branch, scope, action: 'reviewCommit' }, signal)
         signal.throwIfAborted()
         await session.commit(text)
-        edit(false); setMessage('')
         return
       }
       setBusy(action)
-      const snapshot = await request({ workspacePath, submodule, ...input, ahead, message, ...selected, action,
-        ...(action === 'message' && { modelChoice: session.modelChoice }) })
+      const snapshot = await request({ workspacePath, submodule, ...input, ahead, ...selected, action })
       updateSnapshot(snapshot)
       if (action === 'reviewDiscardFile' && file) {
         if (!snapshot.discardVersion) throw new Error(t('无法确认文件版本，请重新选择。', 'Could not verify the file version. Select the file again.'))
         setReview({ action: 'discardFile', branch: snapshot.branch, detachedHead: snapshot.detachedHead,
           scope: [file], discardVersion: snapshot.discardVersion })
-      } else if (action === 'message') {
-        if (!snapshot.message?.trim()) throw new Error(t('生成的提交说明为空', 'The generated commit message is empty'))
-        setMessage(snapshot.message)
       } else if (action === 'discard' || action === 'discardFile') {
-        if (!snapshot.entries.length) edit(false)
         if (selected && !snapshot.diff) select(null)
         setNotice(action === 'discard' ? t('已丢弃 Git 工作区改动', 'Git working tree changes discarded') : t('已丢弃文件更改', 'File changes discarded'))
         window.dispatchEvent(new CustomEvent('workspace-files-changed', { detail: workspacePath }))
       } else if (action === 'stage' || action === 'unstage') {
         setNotice(action === 'stage' ? t('已暂存', 'Staged') : t('已取消暂存', 'Unstaged'))
       } else {
-        edit(false); setMessage('')
         setNotice(t('已推送', 'Pushed'))
       }
     } catch (cause) {
@@ -261,24 +251,18 @@ function useGitRepository(workspacePath: string, session: GitSession, submodule 
       try {
         const snapshot = await request({ workspacePath, submodule, panel: true, ...selected })
         updateSnapshot(snapshot)
-        if (!snapshot.entries.length) edit(false)
       } catch { /* The regular refresh will retry. */ }
     } finally {
       lock.current = false
       setBusy('')
     }
   }
-  function openCommit() {
-    edit(true)
-    if (!message.trim() && readCommitOption('autoGenerateCommitMessage')) void act('message')
-  }
   function isSelected(item: GitChange) { return item.group === selected?.group && item.path === selected.path }
   const active = entries.find(isSelected)
   const writeLabel = busy === 'commit' ? t('提交中…', 'Committing…') : busy === 'push' ? t('推送中…', 'Pushing…') : ''
   const canCommit = scope.length > 0
-  const showEditor = editing && canCommit
-  const primaryLabel = showEditor ? t('确认提交', 'Confirm commit') : canCommit ? t('提交', 'Commit') : t(`推送（${ahead}）`, `Push (${ahead})`)
-  const primaryAction = showEditor ? () => act('commit') : canCommit ? openCommit : () => act('push')
+  const primaryLabel = canCommit ? t('提交', 'Commit') : t(`推送（${ahead}）`, `Push (${ahead})`)
+  const primaryAction = () => act(canCommit ? 'commit' : 'push')
   const content = <>
       {hasChanges && <GitFiles entries={entries} busy={!!busy} select={select} apply={(action, file) => {
         void act(action === 'discardFile' ? 'reviewDiscardFile' : action, file)
@@ -291,22 +275,11 @@ function useGitRepository(workspacePath: string, session: GitSession, submodule 
         {pullHint && <p role="status">{pullHint}</p>}
         {error && <p role="alert">{error}</p>}
         {notice && <p role="status">{notice}</p>}
-        {showEditor && <>
-          <strong>{scope[0]?.group === 'staged' ? t('提交暂存版本', 'Commit staged changes') : t('提交工作区版本', 'Commit working tree changes')} · {scope.length}{t(' 个文件', ' files')}</strong>
-          <ul>{scope.map(file => <li key={file.path}>{file.from && file.from + ' → '}{file.path}</li>)}</ul>
-          <textarea autoFocus aria-label={t('提交说明', 'Commit message')} placeholder={t('提交说明', 'Commit message')} value={message} disabled={!!busy} onChange={e => setMessage(e.target.value)}
-            onKeyDown={event => {
-              if (session.available && (event.metaKey || event.ctrlKey) && event.key === 'Enter' && !event.nativeEvent.isComposing && message.trim() && branch) {
-                event.preventDefault(); void act('commit')
-              }
-            }} />
-          <div><button type="button" disabled={!!busy || !session.available} onClick={() => act('message')}>{busy === 'message' ? t('生成中…', 'Generating…') : t('生成说明', 'Generate message')}</button>{!busy && <button type="button" disabled={!!busy} onClick={() => { edit(false); setError('') }}>{t('取消', 'Cancel')}</button>}</div>
-        </>}
         {(canCommit || ahead || writeLabel) ? <div className="git-action-row">
           {canCommit && <button type="button" title={t('丢弃全部改动', 'Discard all changes')} disabled={!!busy || !discardable.length} onClick={() => setReview({ action: 'discard', branch, detachedHead, scope: discardable })}>
             {busy === 'discard' ? t('丢弃中…', 'Discarding…') : t('全部丢弃', 'Discard all')}
           </button>}
-          <button type="button" className="git-primary" disabled={!!busy || (canCommit && !session.available) || !branch || (showEditor && !message.trim())} title={branch || t('当前 HEAD 未关联分支', 'HEAD is detached')} onClick={primaryAction}>
+          <button type="button" className="git-primary" disabled={!!busy || (canCommit && (!session.available || submodule)) || !branch} title={canCommit && submodule ? t('请在子模块的项目会话中提交', 'Commit from the submodule project chat') : branch || t('当前 HEAD 未关联分支', 'HEAD is detached')} onClick={primaryAction}>
             {writeLabel || primaryLabel}
           </button>
         </div> : null}
