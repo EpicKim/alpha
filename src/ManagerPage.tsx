@@ -610,25 +610,10 @@ function Conversation({ id, summary, workspacePath, onSummary, onNewChat, onSele
     feed.scrollTop += node.getBoundingClientRect().top - feed.getBoundingClientRect().top
   }, [pane, split, paneRun, nodeFeed])
   const canCommit = hasManagerAgent && !sending && !resuming && !needsFirstRead && !pending && !paused && workspaceKey(workspacePath) === projectKey
-  async function commitInChat(text: string, gitRepository?: string) {
-    if (!canCommit || sendingNow.current) throw new Error(t('当前会话暂不可提交', 'The current chat is unavailable'))
-    sendingNow.current = true
-    setSending(true)
-    const ack = choiceWrites.current.then(() => api<ManagerChat>('/manager/chats/' + id + '/messages', 'POST', {
-      requestId: crypto.randomUUID(), text, workspacePath, modelChoice, gitTurn: true, gitRepository, minimalMode: true, requireExisting: !!(summary || chat),
-    }))
-    sendingRequests.set(id, ack)
-    try {
-      const next = await ack
-      generation.current++
-      accept(next)
-      jumpToLatest()
-    } finally { sendingRequests.delete(id); sendingNow.current = false; setSending(false) }
-  }
   const name = workspaceAgentName(chat ? chat.workspacePath : workspacePath)
   return <FileWorkspace.Provider value={chat?.workspacePath ?? workspacePath}><MediaScope chatId={id}><SubagentView owners={[...(chat?.messages ?? []), ...linkedRuns.flatMap(run => run.subagents)]}>
       {workspacePath && <div className="mgr-workspace-panels">
-        <ManagerGitPanel workspacePath={workspacePath} session={{ commit: commitInChat, modelChoice, available: !!canCommit }} />
+        <ManagerGitPanel key={workspacePath} workspacePath={workspacePath} session={{ modelChoice, available: !!canCommit }} />
         <WorkspaceDirectoryPanel workspacePath={workspacePath} />
       </div>}
     {pending && !readError && access?.chat === id && access.question.requestId === rootRequest && <FileAccessDialog key={access.question.id} chat={id} question={access.question} />}

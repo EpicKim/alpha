@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type 
 import { BookMarked, ChevronDown, FolderGit2, GitBranch, Minus, Plus, Undo2 } from 'lucide-react'
 import { canApplyFileAction, commitScope, discardPaths, discardScope, type GitChange, type GitDiffImage, type GitFileAction, type GitGroup, type GitSelection, type GitSnapshot } from '../shared/git-changes'
 import { readCommitOption } from './commit-preference'
-import { commitTurnText, type GitAction } from './git-action-flow'
+import type { GitAction } from './git-action-flow'
 import { Modal, PreviewModal } from './ui'
 import { WorkspaceMenu } from './WorkspaceMenu'
 import { usePanelExpansion, WorkspacePanel } from './WorkspacePanel'
@@ -138,7 +138,7 @@ function GitPanelFrame({ branch, behind, children }: { branch?: string; behind: 
   </WorkspacePanel>
 }
 
-type GitSession = { commit: (text: string, gitRepository?: string) => Promise<void>; modelChoice?: import('../shared/manager-models').ManagerChoice; available: boolean }
+type GitSession = { modelChoice?: import('../shared/manager-models').ManagerChoice; available: boolean }
 
 function useGitRepository(workspacePath: string, session: GitSession, submodule = false) {
   const cacheKey = JSON.stringify([workspacePath, submodule])
@@ -221,11 +221,19 @@ function useGitRepository(workspacePath: string, session: GitSession, submodule 
       if (action === 'commit') {
         if (!branch) throw new Error(t('请选择分支', 'Select a branch'))
         setBusy('commit')
-        const text = commitTurnText(readCommitOption('autoPushAfterCommit'))
+        const push = readCommitOption('autoPushAfterCommit')
+        const repo = { workspacePath, submodule, branch, scope }
         const signal = lifetime.current!.signal
-        await request({ workspacePath, submodule, branch, scope, action: 'reviewCommit' }, signal)
+        await request({ ...repo, action: 'reviewCommit' }, signal)
+        const { message } = await request({ ...repo, action: 'message', modelChoice: session.modelChoice }, signal)
         signal.throwIfAborted()
-        await session.commit(text, submodule ? workspacePath : undefined)
+        if (!message?.trim()) throw new Error(t('未能生成提交说明。', 'Could not generate a commit message.'))
+        const snapshot = await request({ ...repo, action: 'commit', message })
+        updateSnapshot(snapshot)
+        if (push && snapshot.ahead && snapshot.branch === branch) {
+          setBusy('push')
+          updateSnapshot(await request({ workspacePath, submodule, branch, action: 'push', ahead: snapshot.ahead }))
+        }
         return
       }
       setBusy(action)
@@ -241,8 +249,6 @@ function useGitRepository(workspacePath: string, session: GitSession, submodule 
         window.dispatchEvent(new CustomEvent('workspace-files-changed', { detail: workspacePath }))
       } else if (action === 'stage' || action === 'unstage') {
         setNotice(action === 'stage' ? t('已暂存', 'Staged') : t('已取消暂存', 'Unstaged'))
-      } else {
-        setNotice(t('已推送', 'Pushed'))
       }
     } catch (cause) {
       setBusy('refresh')

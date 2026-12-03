@@ -5,14 +5,8 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { gitSnapshot } from './git-changes'
-import { commitTurnText } from '../src/git-action-flow'
 import { readCommitOption, saveCommitOption } from '../src/commit-preference'
 import { refreshPreferences } from '../src/client-preferences'
-
-test('commit turn sends the command selected by the push preference', () => {
-  assert.equal(commitTurnText(false), '提交')
-  assert.equal(commitTurnText(true), '提交并且push')
-})
 
 test('commit turn preflight rejects stale branch, scope and in-progress operations', async t => {
   const workspacePath = await mkdtemp(join(tmpdir(), 'alpha-commit-review-'))

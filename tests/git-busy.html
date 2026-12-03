@@ -7,13 +7,17 @@ import { ManagerGitPanel } from '../src/ManagerGitPanel.tsx'
 import { mockPreferences } from './preference-fixture.js'
 import { setPreference } from '../src/client-preferences.ts'
 
-let pending, reads = 0
+let pending, reads = 0, failRefresh = false
 const writes = []
 const change = { group: 'untracked', path: 'example.txt', status: '?' }
 let snapshot = { entries: [change], branch: 'main', ahead: 0 }
-window.fetch = async (_, init) => {
+window.fetch = async (url, init) => {
+  if (url !== '/api/workspaces/git-changes') throw Error(`意外请求 ${url}`)
   const { action } = JSON.parse(init.body)
-  if (!action || action === 'reviewCommit') { reads++; return Response.json(snapshot) }
+  if (!action || action === 'reviewCommit') {
+    reads++
+    return !action && failRefresh ? Response.json({}, { status: 503 }) : Response.json(snapshot)
+  }
   if (action === 'message') return Response.json({ ...snapshot, message: '示例提交' })
   if (!['commit', 'push'].includes(action)) throw Error(`意外操作 ${action}`)
   writes.push(action)
@@ -24,11 +28,7 @@ window.fetch = async (_, init) => {
   return Response.json(snapshot)
 }
 await mockPreferences({ 'alpha.manager.autoGenerateCommitMessage': 'false' })
-createRoot(document.querySelector('#root')).render(React.createElement(ManagerGitPanel, { workspacePath: 'fixture', session: { available: true, commit: async text => {
-  const response = await window.fetch('', { body: JSON.stringify({ action: 'commit' }) })
-  if (!response.ok) throw Error((await response.json()).error)
-  if (text === '提交并且push') snapshot.ahead = 0
-} } }))
+createRoot(document.querySelector('#root')).render(React.createElement(ManagerGitPanel, { workspacePath: 'fixture', session: { available: true } }))
 const primary = () => document.querySelector('.git-primary')
 const alert = () => document.querySelector('[role="alert"]')?.textContent
 async function wait(check, description) {
@@ -58,8 +58,14 @@ async function check() {
   snapshot = { ...snapshot, entries: [change] }
   await wait(() => primary()?.textContent === '提交' && !primary().disabled, '未显示提交')
   primary().click(); await finish('提交中…', true)
-  await wait(() => !primary(), '自动推送后状态未更新')
-  if (writes.join() !== 'commit,commit,push,commit') throw Error(`操作顺序错误 ${writes}`)
+  failRefresh = true
+  await finish('推送中…', false)
+  if (primary()?.textContent !== '推送（1）') throw Error('提交成功后重试应只推送')
+  failRefresh = false
+  primary().click(); await finish('推送中…', true)
+  await wait(() => !primary(), '推送重试后状态未更新')
+  if (alert() || document.querySelector('.git-actions [role="status"]')) throw Error('推送成功后仍显示提醒')
+  if (writes.join() !== 'commit,commit,push,commit,push,push') throw Error(`操作顺序错误 ${writes}`)
 }
 document.querySelector('#check').onclick = async event => {
   event.target.disabled = true
