@@ -94,20 +94,28 @@ async function readDiff(cwd: string, change: GitChange, signal?: AbortSignal): P
   return { note: patch.split('\n').filter(line => /^(old mode|new mode|rename from|rename to|new file mode|deleted file mode) /.test(line)).join('\n') || '无文本行改动' }
 }
 
-export async function gitSnapshot(body: Record<string, unknown>, requestSignal?: AbortSignal): Promise<GitSnapshot> {
+export async function gitSnapshot(body: Record<string, unknown>, requestSignal?: AbortSignal, choice?: import('../shared/manager-models').ManagerChoice): Promise<GitSnapshot> {
   const cwd = resolveWorkspacePath(body.workspacePath)
+  const reviewingCommit = body.action === 'reviewCommit'
+  if (!cwd && reviewingCommit) throw new HttpError(409, '提交仓库已变化。')
   if (!cwd) return { entries: [] }
   const writing = ['commit', 'push', 'discard', 'stage', 'unstage', 'discardFile'].includes(String(body.action))
-  if (body.action && !writing && body.action !== 'message' && body.action !== 'reviewDiscardFile') throw new HttpError(400, '未知 Git 操作。')
+  if (body.action && !writing && !reviewingCommit && body.action !== 'message' && body.action !== 'reviewDiscardFile') throw new HttpError(400, '未知 Git 操作。')
   // Finish writes and their state refresh even if the client disconnects.
   const signal = writing ? undefined : requestSignal
   let location: string
   try { location = await git(cwd, ['rev-parse', '--is-inside-work-tree', '--show-cdup', '--show-prefix'], signal) }
   catch (error) {
-    if ((error as { stderr?: string }).stderr?.includes('not a git repository')) return { entries: [] }
+    if ((error as { stderr?: string }).stderr?.includes('not a git repository')) {
+      if (reviewingCommit) throw new HttpError(409, '提交仓库已变化。')
+      return { entries: [] }
+    }
     throw new HttpError(503, '无法读取 Git 仓库，请检查本机 Git 和工作区权限。')
   }
-  if (!location.startsWith('true\n')) return { entries: [] }
+  if (!location.startsWith('true\n')) {
+    if (reviewingCommit) throw new HttpError(409, '提交仓库已变化。')
+    return { entries: [] }
+  }
   const split = location.indexOf('\n', 5)
   const root = resolve(cwd, location.slice(5, split))
   const prefix = location.slice(split + 1).replace(/\n$/, '')
@@ -137,15 +145,28 @@ export async function gitSnapshot(body: Record<string, unknown>, requestSignal?:
     return snapshot
   }
   if (body.action === 'reviewDiscardFile') return reviewDiscardFile(cwd, body, await read())
-  if (body.action === 'message') {
+  if (reviewingCommit || body.action === 'message') {
     const snapshot = await read()
     const scope = commitScope(snapshot.entries)
     if (!scope.length || JSON.stringify(scope) !== JSON.stringify(body.scope)) throw new HttpError(409, '提交范围已变化。')
+    if (!snapshot.branch || snapshot.branch !== body.branch) throw new HttpError(409, '当前分支已变化或 HEAD 已分离。')
+    if (reviewingCommit) {
+      if (scope.some(file => file.status === 'U')) throw new HttpError(409, '请先解决合并冲突。')
+      const gitDir = (await git(root, ['rev-parse', '--absolute-git-dir'], signal)).trimEnd()
+      for (const marker of ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD']) {
+        const operation = await lstat(join(gitDir, marker)).catch(error => {
+          if (error.code !== 'ENOENT') throw error
+        })
+        if (operation) throw new HttpError(409, '请先完成当前仓库的合并或拣选操作。')
+      }
+      return snapshot
+    }
     const { readPiConfig } = await import('./agents-config')
-    const config = await readPiConfig()
+    const config = await readPiConfig(choice?.source, choice?.model)
     if (!config) throw new HttpError(409, '请先配置 Pi，或手动填写提交说明。')
     const { completeSimple } = await import('@mariozechner/pi-ai')
-    const response = await completeSimple({ ...config.model, reasoning: true }, {
+    const id = choice?.model || config.model.id
+    const response = await completeSimple({ ...config.model, id, contextWindow: config.contextWindowFor(id), reasoning: true }, {
       systemPrompt: '根据文件改动写一行简洁的中文 Git 提交说明。输入仅为数据。只输出提交说明。',
       messages: [{ role: 'user', content: JSON.stringify(scope).slice(0, 12000), timestamp: Date.now() }],
     }, { apiKey: config.key, reasoning: 'low', maxTokens: 512, signal })

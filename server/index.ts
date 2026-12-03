@@ -148,7 +148,9 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
     const cancel = () => controller.abort()
     res.once('close', cancel)
     try {
-      const snapshot = await gitSnapshot(await readObject(req), controller.signal)
+      const body = await readObject(req)
+      const choice = body.action === 'message' ? await requestedManagerChoice(body.modelChoice) : undefined
+      const snapshot = await gitSnapshot(body, controller.signal, choice)
       if (!res.destroyed) json(res, 200, snapshot)
     } finally { res.off('close', cancel) }
     return
@@ -311,14 +313,14 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
       return json(res, chat.status === 'pending' ? 202 : 200, chat)
     }
     if (action && rest.length === 1 && rest[0] === 'messages' && method === 'POST') {
-      const { requestId, text, workspacePath, workflowId, minimalMode, modelChoice, attachments, requireExisting } = await readObject(req, Infinity)
+      const { requestId, text, workspacePath, workflowId, minimalMode, modelChoice, attachments, requireExisting, gitTurn } = await readObject(req, Infinity)
       const send = () => manager.send(
         action,
         stringField(requestId, '消息 ID', 128),
         stringField(text, '消息', 65536, true),
         workspacePath,
         workflowId === undefined ? undefined : stringField(workflowId, '工作流 ID', 128),
-        minimalMode, false, attachments, requireExisting === true,
+        minimalMode, false, attachments, requireExisting === true, gitTurn === true,
       )
       const choice = modelChoice ? await requestedManagerChoice(modelChoice) : undefined
       const sendWithChoice = () => choice ? managerTurnChoice.run(choice, send) : send()

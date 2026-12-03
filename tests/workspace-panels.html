@@ -75,7 +75,7 @@ const previewChat = {id: 'preview', status: 'ready', messages: [{activities: [
   {tool: {id: 'browser', name: 'browser_use', state: 'succeeded', target: 'p1'}},
 ]}]}
 function Fixture({chat}) {
-  const git = h(ManagerGitPanel, { workspacePath: '/fixture' })
+  const git = h(ManagerGitPanel, { workspacePath: '/fixture', session: { available: false } })
   return h('div', {className: 'mgr-page', style: {width: '960px'}},
     h('div', {className: 'mgr-body' + (split ? ' mgr-split' : ''), style: {height: '540px', flex: 'none'}},
       h('div', {className: 'mgr-workspace-panels'}, git, h(WorkspaceDirectoryPanel, {workspacePath:'/fixture'})),

@@ -247,7 +247,7 @@ export class Manager {
     })
   }
 
-  send(id: string, requestId: string, text: string, workspacePath?: unknown, workflowId?: string, minimalMode: unknown = false, continuing = false, attachmentInput?: unknown, requireExisting = false): ManagerChat {
+  send(id: string, requestId: string, text: string, workspacePath?: unknown, workflowId?: string, minimalMode: unknown = false, continuing = false, attachmentInput?: unknown, requireExisting = false, gitTurn = false): ManagerChat {
     checkId(id)
     checkId(requestId)
     text = stringField(text, '消息', 65536, true).trim()
@@ -276,19 +276,22 @@ export class Manager {
       }
       if (continuing && previous && !previous.paused) return { chat: previous }
       const pending = previous?.status === 'pending'
+      if (gitTurn && (pending || previous?.paused)) throw new HttpError(409, '请在当前轮次结束后提交。')
       if (pending && (!active || active.requestId !== previous.activeRequestId)) {
         throw new HttpError(409, '另一服务正在处理上一条消息。')
       }
       const path = resolveWorkspacePath(workspacePath === undefined ? previous?.workspacePath : workspacePath)
+      if (gitTurn && previous && path !== previous.workspacePath) throw new HttpError(409, '会话工作区已变化，请刷新后提交。')
       if ((pending || previous?.paused) && path !== previous.workspacePath) throw new HttpError(409, '请在本轮结束后切换工作区。')
       if (path) this.store.discoverProject(path)
       const selected = workflowId === undefined ? undefined : this.store.workflow(workflowId, path ?? '')
       const workspace = path ? { workspacePath: path } : {}
       const now = new Date().toISOString()
-      const choice = managerTurnChoice.getStore() ?? previous?.modelChoice ?? this.store.workspaceChoice(path ?? '')
+      const choice = (gitTurn ? previous?.modelChoice : undefined) ?? managerTurnChoice.getStore() ?? previous?.modelChoice ?? this.store.workspaceChoice(path ?? '')
+      const turnChoice = gitTurn && choice ? { ...choice, reasoningEffort: 'low' as const } : choice
       const message: ManagerMessage = {
         id: requestId, role: 'user', text, createdAt: now, ...(attachments && { attachments }),
-        ...(choice && { modelChoice: choice }),
+        ...(turnChoice && { modelChoice: turnChoice }),
         ...(selected && { workflowId }), ...(minimalMode && { minimalMode }), ...workspace,
       }
       const chat: ManagerChat = {
@@ -313,7 +316,8 @@ export class Manager {
       if (choice) updateLiveChoice(active, choice)
       active.queued.push(result.message)
       active.steer?.(result.message)
-    } else this.startTurn(result.chat, result.selected)
+    } else if (result.message.modelChoice) managerTurnChoice.run(result.message.modelChoice, () => this.startTurn(result.chat, result.selected))
+    else this.startTurn(result.chat, result.selected)
     return result.chat
   }
 

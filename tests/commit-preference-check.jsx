@@ -16,11 +16,11 @@ const snapshot = {
   branch: 'main', ahead: 1,
 }
 let generations = 0
-const commits = []
+const turns = []
 window.fetch = async (url, init) => {
   if (url === '/api/workspaces/git-changes') {
-    const { action, message } = JSON.parse(init.body)
-    if (action === 'commit') commits.push(message)
+    const { action } = JSON.parse(init.body)
+    if (action === 'commit') throw Error('提交应追加会话轮次')
     if (action === 'message') return Response.json({ ...snapshot, message: `说明 ${++generations}` })
     return Response.json(snapshot)
   }
@@ -30,7 +30,7 @@ window.fetch = async (url, init) => {
 const original = sessionStorage.getItem(resume)
 const prefs = JSON.parse(original ?? '{}')
 await mockPreferences(prefs, values => sessionStorage.setItem(resume, JSON.stringify(values)))
-createRoot(document.querySelector('#root')).render(<><ManagerSettingsPage /><ManagerGitPanel workspacePath="fixture" /></>)
+createRoot(document.querySelector('#root')).render(<><ManagerSettingsPage /><ManagerGitPanel workspacePath="fixture" session={{ available: true, commit: async text => turns.push(text) }} /></>)
 const find = selector => document.querySelector(selector)
 async function wait(check, description) {
   for (let i = 0; i < 100; i++) {
@@ -67,7 +67,7 @@ async function run() {
   input.dispatchEvent(new Event('input', { bubbles: true }))
   await wait(() => !find('.git-primary').disabled, '手写说明不可提交')
   submit()
-  await wait(() => !field() && commits[0] === '手写说明' && generations === 0, '关闭后提交失败')
+  await wait(() => !field() && turns[0] === '提交' && generations === 0, '关闭后提交失败')
   submit()
   await wait(field, '提交编辑器未打开')
   find('.git-actions div button').click()
@@ -78,7 +78,16 @@ async function run() {
   await wait(() => toggle().getAttribute('aria-checked') === 'true', '重新开启失败')
   submit()
   await wait(() => generations === 2 && field()?.value === '说明 2', '重新开启后未生成')
-  find('#result').textContent = 'PASS · 默认自动生成，关闭并刷新，手写提交零生成请求，手动生成，重新开启后自动生成'
+  submit()
+  await wait(() => !field(), '确认提交后编辑器未关闭')
+  find('[aria-label="生成提交信息后自动提交"]').click()
+  find('[aria-label="提交后自动推送"]').click()
+  await wait(() => prefs['alpha.manager.autoCommitAfterGenerate'] === 'true' && prefs['alpha.manager.autoPushAfterCommit'] === 'true', '自动提交和推送设置未保存')
+  const before = turns.length
+  submit()
+  await wait(() => turns.length === before + 1 && !field(), '自动提交应追加一轮')
+  if (generations !== 2 || turns.at(-1) !== '提交并且push') throw Error('自动生成、提交、推送应在同一轮执行')
+  find('#result').textContent = 'PASS · 默认自动生成，关闭并刷新，手写提交零生成请求，手动生成，重新开启后自动生成，单轮自动提交及推送'
 }
 run().catch(error => { find('#result').textContent = `FAIL · ${error.message}` }).finally(() => {
   if (original === null && prefs[key] === 'false') return

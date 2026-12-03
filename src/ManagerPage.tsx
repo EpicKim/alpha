@@ -609,8 +609,28 @@ function Conversation({ id, summary, workspacePath, onSummary, onNewChat, onSele
     if (animatePane.current) closeButton.current?.focus({ preventScroll: true })
     feed.scrollTop += node.getBoundingClientRect().top - feed.getBoundingClientRect().top
   }, [pane, split, paneRun, nodeFeed])
+  const canCommit = hasManagerAgent && !sending && !resuming && !needsFirstRead && !pending && !paused && workspaceKey(workspacePath) === projectKey
+  async function commitInChat(text: string) {
+    if (!canCommit || sendingNow.current) throw new Error(t('当前会话暂不可提交', 'The current chat is unavailable'))
+    sendingNow.current = true
+    setSending(true)
+    const ack = choiceWrites.current.then(() => api<ManagerChat>('/manager/chats/' + id + '/messages', 'POST', {
+      requestId: crypto.randomUUID(), text, workspacePath, modelChoice, gitTurn: true, minimalMode: true, requireExisting: !!(summary || chat),
+    }))
+    sendingRequests.set(id, ack)
+    try {
+      const next = await ack
+      generation.current++
+      accept(next)
+      jumpToLatest()
+    } finally { sendingRequests.delete(id); sendingNow.current = false; setSending(false) }
+  }
   const name = workspaceAgentName(chat ? chat.workspacePath : workspacePath)
   return <FileWorkspace.Provider value={chat?.workspacePath ?? workspacePath}><MediaScope chatId={id}><SubagentView owners={[...(chat?.messages ?? []), ...linkedRuns.flatMap(run => run.subagents)]}>
+      {workspacePath && <div className="mgr-workspace-panels">
+        <ManagerGitPanel workspacePath={workspacePath} session={{ commit: commitInChat, modelChoice, available: !!canCommit }} />
+        <WorkspaceDirectoryPanel workspacePath={workspacePath} />
+      </div>}
     {pending && !readError && access?.chat === id && access.question.requestId === rootRequest && <FileAccessDialog key={access.question.id} chat={id} question={access.question} />}
       <header className="mgr-corners">
         {workspacePath && <WorkspaceAgentsEditor key={workspacePath} path={workspacePath} iconOnly />}
@@ -819,10 +839,6 @@ function WorkspaceView({ history, summaries, onSummary, onDelete, ...props }: Wo
   const panelOpen = panelState?.id === id ? panelState.open : !!getPreference(storagePrefix + 'pane.' + id)
   const panelAnimate = panelState?.id === id && panelState.animate
   return <PanelWorkspace.Provider value={scope}><div className={'mgr-body' + (panelOpen ? ' mgr-split' : '') + (panelAnimate ? '' : ' mgr-pane-static')}>
-      {history.current && <div className="mgr-workspace-panels">
-        <ManagerGitPanel workspacePath={history.current} />
-        <WorkspaceDirectoryPanel workspacePath={history.current} />
-      </div>}
       <Conversation onPanelWork={updatePanel} key={id} id={id} summary={summary} workspacePath={history.current}
         onSummary={onSummary} onSelectChat={selectChat} onNewChat={newChat} chatHistory={chatHistory}
         {...props} />

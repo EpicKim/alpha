@@ -1020,6 +1020,13 @@ test('each conversation persists its own provider, model and reasoning effort ac
   await until(() => manager.get('model-a').status === 'ready' && manager.get('model-b').status === 'ready')
   assert.deepEqual(manager.get('model-a').modelChoice, first)
   assert.deepEqual(manager.get('model-b').modelChoice, second)
+  assert.throws(() => manager.send('model-a', 'stale-path', '提交', tmpdir(), undefined, false, false, undefined, true, true), /工作区已变化/)
+  managerTurnChoice.run(second, () => manager.send('model-a', 'git-turn', '提交', undefined, undefined, false, false, undefined, true, true))
+  await until(() => manager.get('model-a').status === 'ready')
+  const low = { ...first, reasoningEffort: 'low' }
+  assert.deepEqual(seen.at(-1), { live: low, context: low })
+  assert.deepEqual(manager.get('model-a').modelChoice, first)
+  assert.deepEqual(manager.get('model-a').messages.find(message => message.id === 'git-turn')?.modelChoice, low)
   manager.setChoice('model-a', second)
   const reopened = new Store(store.directory, [])
   try {
