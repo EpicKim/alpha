@@ -313,7 +313,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
       return json(res, chat.status === 'pending' ? 202 : 200, chat)
     }
     if (action && rest.length === 1 && rest[0] === 'messages' && method === 'POST') {
-      const { requestId, text, workspacePath, workflowId, minimalMode, modelChoice, attachments, requireExisting, gitTurn } = await readObject(req, Infinity)
+      const { requestId, text, workspacePath, workflowId, minimalMode, modelChoice, attachments, requireExisting, gitTurn, gitRepository } = await readObject(req, Infinity)
       const send = () => manager.send(
         action,
         stringField(requestId, '消息 ID', 128),
@@ -321,6 +321,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
         workspacePath,
         workflowId === undefined ? undefined : stringField(workflowId, '工作流 ID', 128),
         minimalMode, false, attachments, requireExisting === true, gitTurn === true,
+        gitRepository === undefined ? undefined : stringField(gitRepository, '提交仓库', 4096),
       )
       const choice = modelChoice ? await requestedManagerChoice(modelChoice) : undefined
       const sendWithChoice = () => choice ? managerTurnChoice.run(choice, send) : send()

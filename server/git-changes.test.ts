@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { realpath, symlink, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { commitScope, discardScope } from '../shared/git-changes'
-import { gitSnapshot } from './git-changes'
+import { gitSnapshot, resolveGitSubmodule } from './git-changes'
 
 test('workspace snapshots distinguish all three layers and refresh unchanged status codes', async t => {
   const root = await mkdtemp(join(tmpdir(), 'alpha-workspaces-'))
@@ -72,6 +72,12 @@ test('initialized submodules have independent scopes and nested repository paths
   git(parent, 'submodule', 'update', '--init', '--recursive')
   assert.deepEqual((await read(parent)).submodules, [relative, relative + '/nested'])
   assert.deepEqual((await read(join(parent, 'libs'))).submodules, ['模块 A', '模块 A/nested'])
+  const alias = join(temp, 'project-alias')
+  await symlink(parent, alias, 'dir')
+  assert.equal(await resolveGitSubmodule(await realpath(parent), join(alias, relative)), await realpath(child))
+  assert.equal(await resolveGitSubmodule(parent, child), await realpath(child))
+  assert.equal(await resolveGitSubmodule(parent, join(child, 'nested')), await realpath(join(child, 'nested')))
+  await assert.rejects(resolveGitSubmodule(parent, library), /子模块已变化/)
   git(child, 'checkout', '--detach')
   await writeFile(join(child, 'same.txt'), 'inside child\n')
   const inner = await gitSnapshot({ workspacePath: child, submodule: true, panel: true, group: 'unstaged', path: 'same.txt' })
@@ -115,5 +121,6 @@ test('initialized submodules have independent scopes and nested repository paths
   assert.equal(git(parent, 'rev-parse', `:${relative}`), original)
   git(parent, 'submodule', 'deinit', '-f', '--', relative)
   assert.deepEqual((await read(parent)).submodules, [])
+  await assert.rejects(resolveGitSubmodule(parent, child), /子模块已变化/)
   await assert.rejects(gitSnapshot({ workspacePath: child, panel: true, submodule: true }), /子模块已关闭/)
 })

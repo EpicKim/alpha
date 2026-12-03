@@ -12,6 +12,7 @@ export interface ManagerMessage extends AgentProgress, SubagentOwner {
   createdAt: string
   deliveredAt?: string
   workspacePath?: string
+  gitRepository?: string
   workflowId?: string
   minimalMode?: boolean
   modelChoice?: ManagerChoice

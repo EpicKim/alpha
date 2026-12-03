@@ -610,12 +610,12 @@ function Conversation({ id, summary, workspacePath, onSummary, onNewChat, onSele
     feed.scrollTop += node.getBoundingClientRect().top - feed.getBoundingClientRect().top
   }, [pane, split, paneRun, nodeFeed])
   const canCommit = hasManagerAgent && !sending && !resuming && !needsFirstRead && !pending && !paused && workspaceKey(workspacePath) === projectKey
-  async function commitInChat(text: string) {
+  async function commitInChat(text: string, gitRepository?: string) {
     if (!canCommit || sendingNow.current) throw new Error(t('当前会话暂不可提交', 'The current chat is unavailable'))
     sendingNow.current = true
     setSending(true)
     const ack = choiceWrites.current.then(() => api<ManagerChat>('/manager/chats/' + id + '/messages', 'POST', {
-      requestId: crypto.randomUUID(), text, workspacePath, modelChoice, gitTurn: true, minimalMode: true, requireExisting: !!(summary || chat),
+      requestId: crypto.randomUUID(), text, workspacePath, modelChoice, gitTurn: true, gitRepository, minimalMode: true, requireExisting: !!(summary || chat),
     }))
     sendingRequests.set(id, ack)
     try {

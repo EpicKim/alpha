@@ -16,6 +16,16 @@ async function git(cwd: string, args: string[], signal?: AbortSignal, maxBuffer 
   })).stdout
 }
 
+export async function resolveGitSubmodule(workspace: string, repository: string, signal?: AbortSignal) {
+  const root = resolveWorkspacePath(workspace)!
+  const target = resolveWorkspacePath(repository)
+  const { submodules } = await gitSnapshot({ workspacePath: root, panel: true }, signal)
+  if (!target || !submodules?.some(path => resolve(root, path) === target)) {
+    throw new HttpError(409, '子模块已变化，请刷新仓库列表。')
+  }
+  return target
+}
+
 function entriesFrom(status: string, prefix: string): GitChange[] {
   const entries: GitChange[] = []
   const fields = status.split('\0')

@@ -138,7 +138,7 @@ function GitPanelFrame({ branch, behind, children }: { branch?: string; behind: 
   </WorkspacePanel>
 }
 
-type GitSession = { commit: (text: string) => Promise<void>; modelChoice?: import('../shared/manager-models').ManagerChoice; available: boolean }
+type GitSession = { commit: (text: string, gitRepository?: string) => Promise<void>; modelChoice?: import('../shared/manager-models').ManagerChoice; available: boolean }
 
 function useGitRepository(workspacePath: string, session: GitSession, submodule = false) {
   const cacheKey = JSON.stringify([workspacePath, submodule])
@@ -225,7 +225,7 @@ function useGitRepository(workspacePath: string, session: GitSession, submodule 
         const signal = lifetime.current!.signal
         await request({ workspacePath, submodule, branch, scope, action: 'reviewCommit' }, signal)
         signal.throwIfAborted()
-        await session.commit(text)
+        await session.commit(text, submodule ? workspacePath : undefined)
         return
       }
       setBusy(action)
@@ -279,7 +279,7 @@ function useGitRepository(workspacePath: string, session: GitSession, submodule 
           {canCommit && <button type="button" title={t('丢弃全部改动', 'Discard all changes')} disabled={!!busy || !discardable.length} onClick={() => setReview({ action: 'discard', branch, detachedHead, scope: discardable })}>
             {busy === 'discard' ? t('丢弃中…', 'Discarding…') : t('全部丢弃', 'Discard all')}
           </button>}
-          <button type="button" className="git-primary" disabled={!!busy || (canCommit && (!session.available || submodule)) || !branch} title={canCommit && submodule ? t('请在子模块的项目会话中提交', 'Commit from the submodule project chat') : branch || t('当前 HEAD 未关联分支', 'HEAD is detached')} onClick={primaryAction}>
+          <button type="button" className="git-primary" disabled={!!busy || (canCommit && !session.available) || !branch} title={branch || t('当前 HEAD 未关联分支', 'HEAD is detached')} onClick={primaryAction}>
             {writeLabel || primaryLabel}
           </button>
         </div> : null}

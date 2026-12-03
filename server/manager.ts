@@ -7,6 +7,7 @@ import { createProjectDirectory, projectHandoffContext } from './project-initial
 import { alphaControlTool } from './alpha-control'
 import { commitEnabled, commitKey, displayLanguage, displayLanguageKey, replyLanguage, replyLanguageKey } from '../shared/alpha-settings'
 import { join } from 'node:path'
+import { resolveGitSubmodule } from './git-changes'
 import { setTimeout as wait } from 'node:timers/promises'
 import type { ManagerChat, ManagerMessage, ManagerSummary } from '../shared/manager'
 import { updateContext } from '../shared/context-window'
@@ -192,7 +193,7 @@ export class Manager {
     })
     if (chat.status === 'pending' || !chat.paused?.manager) return chat
     const user = chat.messages.findLast(message => message.role === 'user')!
-    const resume = () => this.send(id, randomUUID(), '继续', chat.workspacePath, user.workflowId, !!user.minimalMode, true)
+    const resume = () => this.send(id, randomUUID(), '继续', chat.workspacePath, user.workflowId, !!user.minimalMode, true, undefined, false, !!user.gitRepository, user.gitRepository)
     const choice = chat.modelChoice ?? chat.paused.choice
     return choice ? managerTurnChoice.run(choice, resume) : resume()
   }
@@ -247,7 +248,7 @@ export class Manager {
     })
   }
 
-  send(id: string, requestId: string, text: string, workspacePath?: unknown, workflowId?: string, minimalMode: unknown = false, continuing = false, attachmentInput?: unknown, requireExisting = false, gitTurn = false): ManagerChat {
+  send(id: string, requestId: string, text: string, workspacePath?: unknown, workflowId?: string, minimalMode: unknown = false, continuing = false, attachmentInput?: unknown, requireExisting = false, gitTurn = false, gitRepository?: string): ManagerChat {
     checkId(id)
     checkId(requestId)
     text = stringField(text, '消息', 65536, true).trim()
@@ -265,7 +266,7 @@ export class Manager {
       }
       const duplicate = previous?.messages.find(message => message.role === 'user' && message.id === requestId)
       if (previous && duplicate) {
-        if (duplicate.text !== text || JSON.stringify(duplicate.attachments) !== JSON.stringify(attachments)) throw new HttpError(409, '此消息 ID 已用于另一条消息。')
+        if (duplicate.text !== text || duplicate.gitRepository !== gitRepository || JSON.stringify(duplicate.attachments) !== JSON.stringify(attachments)) throw new HttpError(409, '此消息 ID 已用于另一条消息。')
         if (duplicate.workflowId !== workflowId || (duplicate.minimalMode ?? false) !== minimalMode) {
           throw new HttpError(409, '此消息 ID 已用于另一种工作流选择。')
         }
@@ -276,11 +277,12 @@ export class Manager {
       }
       if (continuing && previous && !previous.paused) return { chat: previous }
       const pending = previous?.status === 'pending'
-      if (gitTurn && (pending || previous?.paused)) throw new HttpError(409, '请在当前轮次结束后提交。')
+      if (gitTurn && (pending || (previous?.paused && !continuing))) throw new HttpError(409, '请在当前轮次结束后提交。')
       if (pending && (!active || active.requestId !== previous.activeRequestId)) {
         throw new HttpError(409, '另一服务正在处理上一条消息。')
       }
       const path = resolveWorkspacePath(workspacePath === undefined ? previous?.workspacePath : workspacePath)
+      if (gitRepository !== undefined && (!gitTurn || !path || !gitRepository)) throw new HttpError(400, '提交仓库无效。')
       if (gitTurn && previous && path !== previous.workspacePath) throw new HttpError(409, '会话工作区已变化，请刷新后提交。')
       if ((pending || previous?.paused) && path !== previous.workspacePath) throw new HttpError(409, '请在本轮结束后切换工作区。')
       if (path) this.store.discoverProject(path)
@@ -291,7 +293,7 @@ export class Manager {
       const turnChoice = gitTurn && choice ? { ...choice, reasoningEffort: 'low' as const } : choice
       const message: ManagerMessage = {
         id: requestId, role: 'user', text, createdAt: now, ...(attachments && { attachments }),
-        ...(turnChoice && { modelChoice: turnChoice }),
+        ...(turnChoice && { modelChoice: turnChoice }), ...(gitRepository && { gitRepository }),
         ...(selected && { workflowId }), ...(minimalMode && { minimalMode }), ...workspace,
       }
       const chat: ManagerChat = {
@@ -546,7 +548,7 @@ export class Manager {
         })
       },
       messages: chat.messages, runs: [...runIds].map(id => this.runner.snapshot(id)), discovery, signal, onActivity,
-      workspacePath: chat.workspacePath,
+      workspacePath: chat.messages.findLast(item => item.role === 'user')?.gitRepository ? execution.cwd : chat.workspacePath,
     }
     if (!selected && chat.messages.findLast(item => item.role === 'user')?.minimalMode) {
       if (!discovery.agents.some(agent => agent.id === 'pi' && agent.available))
@@ -574,7 +576,8 @@ export class Manager {
     for (;;) {
       turn.notificationRunIds = chat.messages.flatMap(item =>
         item.runId && (!selected || item.workflowId === selected.id) ? [item.runId] : [])
-      let userId = chat.messages.findLast(item => item.role === 'user')!.id
+      const requestUser = chat.messages.findLast(item => item.role === 'user')!
+      let userId = requestUser.id
       turn.coordination = selected ? { runner: this.runner, messageId: () => userId } : undefined
       let replyAfterId = userId
       const newReply = (): ManagerMessage => ({ id: 'assistant:' + randomUUID(), role: 'assistant', text: '', createdAt: new Date().toISOString() })
@@ -670,7 +673,9 @@ export class Manager {
         } else saveProgress()
       }
       if (!chat.workspacePath && !selected?.workspacePath) await mkdir(workspace, { recursive: true, mode: 0o700 })
-      const cwd = resolveWorkspacePath(workspace)!
+      const cwd = requestUser.gitRepository
+        ? await resolveGitSubmodule(workspace, requestUser.gitRepository, signal)
+        : resolveWorkspacePath(workspace)!
       turn.reportHistory = subagentHistory(this.store, chat, cwd)
       const plan = await this.withBrowser(chat.id, signal, async browser => {
         const controlTool = !selected ? alphaControlTool(this.store, chat.workspacePath, this.projectRoot,
@@ -713,7 +718,7 @@ export class Manager {
           const preferences = this.store.clientPreferences
           const languageForReply = replyLanguage(preferences[replyLanguageKey(chat.workspacePath)])
           const output = await withFileAccess(chat.id, turn.requestId, () => this.executeDirect('pi', direct.input, cwd, signal, {
-            ...execution, workspacePath: chat.workspacePath, history, replyLanguage: languageForReply,
+            ...execution, workspacePath: requestUser.gitRepository ? cwd : chat.workspacePath, history, replyLanguage: languageForReply,
             autoReview: commitEnabled('autoReview', preferences[commitKey('autoReview')]), ...(direct.kind === 'normal' ? { creationTool: direct.creationTool } : { desktopOnly: direct.desktopOnly }),
             onReviewStart: reply => this.store.transaction(() => {
               const question = chat.workspacePath ? replyQuestion(reply) : undefined
