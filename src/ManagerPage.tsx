@@ -316,6 +316,11 @@ function Conversation({ id, summary, workspacePath, onSummary, onNewChat, onSele
   const minimalMode = workflowChoice === minimalWorkflowChoice
   const workflowId = minimalMode ? undefined : workflowChoice || undefined
   const selected = props.workflows.find(workflow => workflow.id === workflowId)
+  const conversationPath = chat ? chat.workspacePath ?? '' : workspacePath
+  const projectKey = workspaceKey(conversationPath)
+  const projectFlows = useMemo(() => projectKey
+    ? props.workflows.filter(flow => workspaceKey(flow.workspacePath) === projectKey)
+    : [], [props.workflows, projectKey])
   const missingWorkflow = !!workflowId && !selected
   const [sending, setSending] = useState(false)
   const [resuming, setResuming] = useState(() => sendingRequests.get(id))
@@ -468,7 +473,7 @@ function Conversation({ id, summary, workspacePath, onSummary, onNewChat, onSele
     }
     if ((!value && !files.length) || attachmentSnapshot().reading || sendingNow.current || resuming || needsFirstRead || !hasManagerAgent) return
     sendingNow.current = true; setSending(true); setSendError(''); jumpToLatest()
-    const path = chat ? chat.workspacePath ?? '' : workspacePath
+    const path = conversationPath
     const previous = attempt.current
     const retry = previous && previous.text === value && workspaceKey(previous.workspacePath) === workspaceKey(path)
       && previous.workflowId === context.workflowId && !!previous.minimalMode === !!context.minimalMode
@@ -690,6 +695,12 @@ function Conversation({ id, summary, workspacePath, onSummary, onNewChat, onSele
               onChange={e => { void addFiles([...(e.target.files ?? [])]); e.target.value = '' }} />
             <button type="button" aria-label={t('添加附件', 'Add attachments')} title={t('添加附件', 'Add attachments')} className="mgr-attach" disabled={sending || readingFiles || !!resuming || needsFirstRead} onClick={() => filePicker.current?.click()}><Plus size={18} /></button>
             <ManagerModelPicker name={name} catalog={models.catalog} choice={modelChoice} change={changeModel} disabled={!models.ready || sending || !!resuming || needsFirstRead} />
+            {projectFlows.length > 0 && <div className="mgr-project-flows" role="group" aria-label={t('项目工作流', 'Project workflows')}>
+              {projectFlows.map(flow => <button className="mgr-attach" type="button" key={flow.id} title={flow.name}
+                aria-label={t(`打开工作流 ${flow.name}`, `Open workflow ${flow.name}`)} onClick={() => props.onOpenWorkflow(flow.id)}>
+                <FlowIcon size={16} aria-hidden="true" />
+              </button>)}
+            </div>}
             {models.ready && !modelChoice?.agent && modelChoice && <span className="mgr-agent-warning">{t('尚未配置 Agent', 'No agent configured')}</span>}
             <div className="mgr-compose-actions">
               {controlButton}{(!controlButton || draft.trim() || attachments.length > 0) && <button className="mgr-send" aria-label={t('发送消息', 'Send message')} title={t('发送消息', 'Send message')} disabled={(!draft.trim() && !attachments.length) || readingFiles || sending || !!resuming || needsFirstRead || !hasManagerAgent || missingWorkflow}><ArrowUp size={17} /></button>}

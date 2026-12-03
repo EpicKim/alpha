@@ -577,3 +577,14 @@ body:has(.manager-main) :is(.mgr-page, .sidebar-content, dialog) svg.lucide { fi
 
 /* Restoring a conversation paints its saved layout without an entrance transition. */
 .mgr-body.mgr-pane-static, .mgr-pane-static > .mgr-specialists { transition: none; }
+
+.mgr-project-flows {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  flex: 0 1 auto;
+  max-width: 36%;
+  overflow-x: auto;
+}
+.mgr-project-flows .mgr-attach { flex: none; }
+.mgr-project-flows button:focus-visible { outline-offset: -2px; }
