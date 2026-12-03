@@ -107,8 +107,8 @@ export function AgentTranscript({
     {activities.some(({ tool }) => tool?.name === 'run_terminal' && tool.state === 'failed' && tool.errorDetail?.includes('[打开权限设置](#settings/permissions)')) && !answer.includes('#settings/permissions') &&
       <p>{t('本机 PowerShell 已关闭。', 'Local PowerShell is disabled. ')}<a href="#settings/permissions" aria-haspopup="dialog">{t('打开权限设置', 'Open permission settings')}</a></p>}
     {(active || hasAnswer) && <AgentMarkdown key={'answer-' + (start + cursor)} text={answer} streaming={active} />}
-    {active && !hasRunningTool && <div className="agent-phase" role="status">
-      <LoaderCircle size={13} aria-hidden="true" />{phaseLabel(phase, hasAnswer)}
+    {active && <div className="agent-phase" role="status" aria-hidden={hasRunningTool || undefined}>
+      {!hasRunningTool && <><LoaderCircle size={13} aria-hidden="true" />{phaseLabel(phase, hasAnswer)}</>}
     </div>}
     {!active && hasAnswer && <CopyText label={t('复制回复', 'Copy response')} getText={() => output || answer} />}
   </div>

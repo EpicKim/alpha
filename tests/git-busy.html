@@ -7,18 +7,27 @@ import { ManagerGitPanel } from '../src/ManagerGitPanel.tsx'
 import { mockPreferences } from './preference-fixture.js'
 import { setPreference } from '../src/client-preferences.ts'
 
+let holdMessage = false, releaseMessage
 let pending, reads = 0, failRefresh = false
 const writes = []
 const change = { group: 'untracked', path: 'example.txt', status: '?' }
 let snapshot = { entries: [change], branch: 'main', ahead: 0 }
 window.fetch = async (url, init) => {
   if (url !== '/api/workspaces/git-changes') throw Error(`意外请求 ${url}`)
-  const { action } = JSON.parse(init.body)
+  const { action, workspacePath } = JSON.parse(init.body)
+  if (workspacePath === 'other') {
+    if (action) throw Error('操作发往了错误的仓库')
+    return Response.json({ entries: [], branch: 'other' })
+  }
   if (!action || action === 'reviewCommit') {
     reads++
     return !action && failRefresh ? Response.json({}, { status: 503 }) : Response.json(snapshot)
   }
-  if (action === 'message') return Response.json({ ...snapshot, message: '示例提交' })
+  if (action === 'message') {
+    if (holdMessage) await new Promise(resolve => { releaseMessage = resolve })
+    init.signal?.throwIfAborted()
+    return Response.json({ ...snapshot, message: '示例提交' })
+  }
   if (!['commit', 'push'].includes(action)) throw Error(`意外操作 ${action}`)
   writes.push(action)
   const ok = await new Promise(resolve => { pending = resolve })
@@ -28,7 +37,9 @@ window.fetch = async (url, init) => {
   return Response.json(snapshot)
 }
 await mockPreferences({ 'alpha.manager.autoGenerateCommitMessage': 'false' })
-createRoot(document.querySelector('#root')).render(React.createElement(ManagerGitPanel, { workspacePath: 'fixture', session: { available: true } }))
+const root = createRoot(document.querySelector('#root'))
+const show = workspacePath => root.render(React.createElement(ManagerGitPanel, { key: workspacePath, workspacePath, session: { available: true } }))
+show('fixture')
 const primary = () => document.querySelector('.git-primary')
 const alert = () => document.querySelector('[role="alert"]')?.textContent
 async function wait(check, description) {
@@ -65,12 +76,36 @@ async function check() {
   primary().click(); await finish('推送中…', true)
   await wait(() => !primary(), '推送重试后状态未更新')
   if (alert() || document.querySelector('.git-actions [role="status"]')) throw Error('推送成功后仍显示提醒')
-  if (writes.join() !== 'commit,commit,push,commit,push,push') throw Error(`操作顺序错误 ${writes}`)
+  snapshot = { ...snapshot, entries: [change] }
+  holdMessage = true
+  await wait(() => primary()?.textContent === '提交', '未显示提交')
+  primary().click()
+  await wait(() => releaseMessage, '未开始生成说明')
+  show('other')
+  await wait(() => !primary(), '提交状态串到了其他仓库')
+  show('fixture')
+  await wait(() => primary()?.disabled && primary().textContent === '提交中…', '切回后未恢复进度')
+  show('other')
+  await wait(() => !primary(), '未切走')
+  releaseMessage()
+  await wait(() => pending && writes.at(-1) === 'commit', '切走后提交中断')
+  show('fixture')
+  await wait(() => primary()?.disabled && primary().textContent === '提交中…', '切回后提交未锁定')
+  pending(true)
+  await wait(() => pending && writes.at(-1) === 'push', '自动推送中断')
+  await wait(() => primary()?.disabled && primary().textContent === '推送中…', '切回后未显示推送进度')
+  failRefresh = true
+  await finish('推送中…', false)
+  if (primary()?.textContent !== '推送（1）') throw Error('切回后仍显示旧的提交按钮')
+  failRefresh = false
+  primary().click(); await finish('推送中…', true)
+  await wait(() => !primary() && !alert(), '切回后重试推送未完成')
+  if (writes.join() !== 'commit,commit,push,commit,push,push,commit,push,push') throw Error(`操作顺序错误 ${writes}`)
 }
 document.querySelector('#check').onclick = async event => {
   event.target.disabled = true
   const output = document.querySelector('output')
-  try { await check(); output.textContent = 'PASS · 提交、Push、自动推送、失败重试和重复点击' }
+  try { await check(); output.textContent = 'PASS · 提交、Push、自动推送、失败重试、重复点击和会话切换' }
   catch (error) { output.textContent = `FAIL · ${error.message}` }
 }
 </script></html>

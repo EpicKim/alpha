@@ -102,13 +102,13 @@
 .agent-tool-preview small { color: var(--muted); }
 .agent-note { padding: 4px 6px; overflow-wrap: anywhere; }
 .agent-note svg { color: var(--muted); }
-.agent-phase { min-height: 24px; }
+.agent-phase,
+.agent-copy { min-height: 28px; }
 .agent-copy {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   justify-self: start;
-  min-height: 28px;
   padding: 4px 6px;
   border-radius: 6px;
   color: var(--muted);

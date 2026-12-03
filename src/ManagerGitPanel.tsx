@@ -1,6 +1,6 @@
 import { t } from './locale'
 import { DiffPatch } from './DiffPatch'
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react'
 import { BookMarked, ChevronDown, FolderGit2, GitBranch, Minus, Plus, Undo2 } from 'lucide-react'
 import { canApplyFileAction, commitScope, discardPaths, discardScope, type GitChange, type GitDiffImage, type GitFileAction, type GitGroup, type GitSelection, type GitSnapshot } from '../shared/git-changes'
 import { readCommitOption } from './commit-preference'
@@ -20,6 +20,19 @@ const statusLabel = (status: string) => {
 const empty: GitSnapshot = { entries: [] }
 // Restore the last list immediately when returning to a workspace, then refresh it.
 const repositorySnapshots = new Map<string, GitSnapshot>()
+const repositoryActions = new Map<string, { busy: string; error: string }>()
+const idle = { busy: '', error: '' }
+const repositoryListeners = new Set<() => void>()
+function subscribeRepository(listener: () => void) {
+  repositoryListeners.add(listener)
+  return () => { repositoryListeners.delete(listener) }
+}
+function setAction(key: string, busy: string, error = '') {
+  if (busy || error) repositoryActions.set(key, { busy, error })
+  else repositoryActions.delete(key)
+  for (const notify of repositoryListeners) notify()
+}
+
 type DiscardReview = Pick<GitSnapshot, 'branch' | 'detachedHead'> & { scope: GitChange[] } &
   ({ action: 'discard' } | { action: 'discardFile'; discardVersion: string })
 
@@ -143,25 +156,17 @@ type GitSession = { modelChoice?: import('../shared/manager-models').ManagerChoi
 function useGitRepository(workspacePath: string, session: GitSession, submodule = false) {
   const cacheKey = JSON.stringify([workspacePath, submodule])
   const [selected, select] = useState<GitSelection | null>(null)
-  const [view, setView] = useState<{ snapshot: GitSnapshot; forSelection: GitSelection | null }>(() => ({
-    snapshot: repositorySnapshots.get(cacheKey) ?? empty, forSelection: null,
-  }))
+  const snapshot = useSyncExternalStore(subscribeRepository, () => repositorySnapshots.get(cacheKey) ?? empty)
+  const [preview, setPreview] = useState<{ selection: GitSelection | null; diff: GitSnapshot['diff'] } | null>(null)
   function updateSnapshot(snapshot: GitSnapshot) {
-    const { diff: _diff, ...list } = snapshot
+    const { diff, ...list } = snapshot
     repositorySnapshots.set(cacheKey, list)
-    setView({ snapshot, forSelection: selected })
+    for (const notify of repositoryListeners) notify()
+    setPreview(diff ? { selection: selected, diff } : null)
   }
   const [review, setReview] = useState<DiscardReview | null>(null)
-  const [error, setError] = useState('')
-  const [busy, setBusy] = useState('')
+  const { busy, error } = useSyncExternalStore(subscribeRepository, () => repositoryActions.get(cacheKey) ?? idle)
   const [readFailed, setReadFailed] = useState(false)
-  const lock = useRef(false)
-  const lifetime = useRef<AbortController | null>(null)
-  useLayoutEffect(() => {
-    const controller = new AbortController()
-    lifetime.current = controller
-    return () => controller.abort()
-  }, [cacheKey])
   const [notice, setNotice] = useState('')
   useEffect(() => {
     if (!notice) return
@@ -177,7 +182,7 @@ function useGitRepository(workspacePath: string, session: GitSession, submodule 
       try {
         const snapshot = await request({ workspacePath, submodule, panel: true, ...selected }, controller.signal)
         const text = JSON.stringify(snapshot)
-        if (lock.current || controller.signal.aborted) return
+        if (repositoryActions.get(cacheKey)?.busy || controller.signal.aborted) return
         setReadFailed(false)
         if (text === previous) return
         previous = text
@@ -187,12 +192,8 @@ function useGitRepository(workspacePath: string, session: GitSession, submodule 
       } catch {
         if (!controller.signal.aborted) {
           setReadFailed(true)
-          if (selected) setView(current => {
-            if (current.forSelection === selected && current.snapshot.diff) return current
-            return {
-              forSelection: selected,
-              snapshot: { ...current.snapshot, diff: { note: t('暂时无法读取此差异', 'Diff temporarily unavailable') } },
-            }
+          if (selected) setPreview(current => current?.selection === selected ? current : {
+            selection: selected, diff: { note: t('暂时无法读取此差异', 'Diff temporarily unavailable') },
           })
         }
       } finally {
@@ -203,7 +204,7 @@ function useGitRepository(workspacePath: string, session: GitSession, submodule 
     return () => { controller.abort(); clearTimeout(timer) }
   }, [workspacePath, submodule, selected, busy])
 
-  const { entries, diff, ahead, behind = 0, branch, detachedHead } = view.snapshot
+  const { entries, ahead, behind = 0, branch, detachedHead } = snapshot
   const pullHint = behind > 0 ? t(`待拉取 ${behind} 个提交`, `${behind} commits to pull`) : ''
   const visible = !!(entries.length || ahead || pullHint || busy || notice || error)
   const hasChanges = entries.length > 0
@@ -211,32 +212,28 @@ function useGitRepository(workspacePath: string, session: GitSession, submodule 
   const discardable = discardScope(entries)
   async function act(action: GitAction, file?: GitChange) {
     const discarding = action === 'discard' || action === 'discardFile'
-    if (lock.current || (discarding && review?.action !== action)) return
-    lock.current = true
-    setError('')
+    if (repositoryActions.get(cacheKey)?.busy || (discarding && review?.action !== action)) return
+    setAction(cacheKey, action)
+    let failure = ''
     setNotice('')
     try {
       const input = discarding && review ? review : { branch, detachedHead, scope: file ? [file] : scope }
       setReview(null)
       if (action === 'commit') {
         if (!branch) throw new Error(t('请选择分支', 'Select a branch'))
-        setBusy('commit')
         const push = readCommitOption('autoPushAfterCommit')
         const repo = { workspacePath, submodule, branch, scope }
-        const signal = lifetime.current!.signal
-        await request({ ...repo, action: 'reviewCommit' }, signal)
-        const { message } = await request({ ...repo, action: 'message', modelChoice: session.modelChoice }, signal)
-        signal.throwIfAborted()
+        await request({ ...repo, action: 'reviewCommit' })
+        const { message } = await request({ ...repo, action: 'message', modelChoice: session.modelChoice })
         if (!message?.trim()) throw new Error(t('未能生成提交说明。', 'Could not generate a commit message.'))
         const snapshot = await request({ ...repo, action: 'commit', message })
         updateSnapshot(snapshot)
         if (push && snapshot.ahead && snapshot.branch === branch) {
-          setBusy('push')
+          setAction(cacheKey, 'push')
           updateSnapshot(await request({ workspacePath, submodule, branch, action: 'push', ahead: snapshot.ahead }))
         }
         return
       }
-      setBusy(action)
       const snapshot = await request({ workspacePath, submodule, ...input, ahead, ...selected, action })
       updateSnapshot(snapshot)
       if (action === 'reviewDiscardFile' && file) {
@@ -251,16 +248,15 @@ function useGitRepository(workspacePath: string, session: GitSession, submodule 
         setNotice(action === 'stage' ? t('已暂存', 'Staged') : t('已取消暂存', 'Unstaged'))
       }
     } catch (cause) {
-      setBusy('refresh')
       setNotice('')
-      setError(cause instanceof Error ? cause.message : t('Git 操作失败。', 'Git operation failed.'))
+      failure = cause instanceof Error ? cause.message : t('Git 操作失败。', 'Git operation failed.')
+      setAction(cacheKey, 'refresh', failure)
       try {
         const snapshot = await request({ workspacePath, submodule, panel: true, ...selected })
         updateSnapshot(snapshot)
       } catch { /* The regular refresh will retry. */ }
     } finally {
-      lock.current = false
-      setBusy('')
+      setAction(cacheKey, '', failure)
     }
   }
   function isSelected(item: GitChange) { return item.group === selected?.group && item.path === selected.path }
@@ -273,8 +269,8 @@ function useGitRepository(workspacePath: string, session: GitSession, submodule 
       {hasChanges && <GitFiles entries={entries} busy={!!busy} select={select} apply={(action, file) => {
         void act(action === 'discardFile' ? 'reviewDiscardFile' : action, file)
       }} />}
-      {active && view.forSelection === selected && diff && <PreviewModal title={groupLabel(active.group) + ' · ' + active.path} onClose={() => select(null)}>
-        <Diff path={active.path} diff={diff} />
+      {active && preview?.selection === selected && preview?.diff && <PreviewModal title={groupLabel(active.group) + ' · ' + active.path} onClose={() => select(null)}>
+        <Diff path={active.path} diff={preview.diff} />
       </PreviewModal>}
       {review && <DiscardDialog review={review} onClose={() => setReview(null)} confirm={() => void act(review.action)} />}
       <footer className="git-actions" aria-busy={!!busy}>
@@ -292,8 +288,8 @@ function useGitRepository(workspacePath: string, session: GitSession, submodule 
       </footer>
     </>
   const emptyLabel = !workspacePath ? t('请先选择工作区', 'Select a workspace first') : readFailed ? t('暂时无法读取仓库', 'Repository temporarily unavailable')
-    : view.snapshot === empty ? t('正在读取…', 'Loading…') : branch || view.snapshot.detachedHead ? t('没有更改', 'No changes') : t('当前目录不是 Git 仓库', 'This directory is not a Git repository')
-  return { snapshot: view.snapshot, content: visible ? content : <p className="git-note">{emptyLabel}</p> }
+    : snapshot === empty ? t('正在读取…', 'Loading…') : branch || detachedHead ? t('没有更改', 'No changes') : t('当前目录不是 Git 仓库', 'This directory is not a Git repository')
+  return { snapshot, content: visible ? content : <p className="git-note">{emptyLabel}</p> }
 }
 
 type RepositoryView = ReturnType<typeof useGitRepository>
