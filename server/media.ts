@@ -113,29 +113,39 @@ export async function mediaRequest(
     const site = req.headers['sec-fetch-site']
     if (site !== 'same-origin' && site !== 'none') throw new HttpError(403, '工作区外的文件只能在应用内查看。')
   }
+  const slice = mediaHeaders(req, res, file.type, file.size)
+  if (!slice) return
+  streamMediaFile(res, file.path, slice)
+}
+
+export function mediaHeaders(req: IncomingMessage, res: ServerResponse, type: string, size: number) {
   // Range only applies to GET. Without validators an If-Range cannot be matched,
   // so return the complete representation instead of a potentially stale slice.
-  const range = req.method === 'GET' && req.headers['if-range'] === undefined ? rangeOf(req.headers.range, file.size) : undefined
+  const range = req.method === 'GET' && req.headers['if-range'] === undefined ? rangeOf(req.headers.range, size) : undefined
   if (range === 'invalid') {
-    res.writeHead(416, { 'Content-Range': 'bytes */' + file.size, 'Content-Length': 0, 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, no-store' })
-    return res.end()
+    res.writeHead(416, { 'Content-Range': 'bytes */' + size, 'Content-Length': 0, 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, no-store' })
+    return void res.end()
   }
   const start = range ? range.start : 0
-  const end = range ? range.end : file.size - 1
-  const length = file.size === 0 ? 0 : end - start + 1
+  const end = range ? range.end : size - 1
+  const length = size === 0 ? 0 : end - start + 1
   res.writeHead(range ? 206 : 200, {
-    'Content-Type': file.type,
+    'Content-Type': type,
     'Content-Length': length,
     'Accept-Ranges': 'bytes',
-    ...(range ? { 'Content-Range': 'bytes ' + start + '-' + end + '/' + file.size } : {}),
+    ...(range ? { 'Content-Range': 'bytes ' + start + '-' + end + '/' + size } : {}),
     'Cache-Control': 'private, max-age=60',
     'Content-Security-Policy': "sandbox; default-src 'none'; img-src data: blob: 'self'; media-src 'self'",
     // Belt and braces: the browser itself refuses to embed or read this response from another origin.
     'Cross-Origin-Resource-Policy': 'same-origin',
     'X-Content-Type-Options': 'nosniff',
   })
-  if (req.method === 'HEAD' || length === 0) return res.end()
-  const stream = createReadStream(file.path, { start, end })
+  if (req.method === 'HEAD' || length === 0) return void res.end()
+  return { start, end }
+}
+
+export function streamMediaFile(res: ServerResponse, path: string, slice: { start: number; end: number }) {
+  const stream = createReadStream(path, slice)
   res.on('close', () => stream.destroy())
   stream.on('error', () => res.destroy()).pipe(res)
 }

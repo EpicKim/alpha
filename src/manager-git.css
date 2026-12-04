@@ -41,10 +41,11 @@
 .preview-modal-body > .git-patch { max-height: none; }
 .git-note { margin: 0; overflow: auto; scrollbar-width: thin; }
 .git-note { padding: 8px 10px; color: var(--muted); white-space: pre-line; }
-.git-diff-images { display: flex; gap: 16px; padding: 14px; border-top: 1px solid var(--line); }
-.git-diff-images figure { flex: 1; min-width: 0; margin: 0; }
-.git-diff-images figcaption { margin-bottom: 6px; font-size: 12px; color: var(--muted); }
-.git-diff-images img { display: block; width: 100%; max-height: 50vh; object-fit: contain; background: var(--wash); border-radius: 8px; }
+.git-diff-media { display: flex; gap: 16px; padding: 14px; border-top: 1px solid var(--line); }
+.git-diff-media figure { flex: 1; min-width: 0; margin: 0; }
+.git-diff-media figcaption { margin-bottom: 6px; font-size: 12px; color: var(--muted); }
+.git-diff-media audio { width: 100%; }
+.git-diff-media :is(img, video) { display: block; width: 100%; max-height: 50vh; object-fit: contain; background: var(--wash); border-radius: 8px; }
 
 @container (max-width: 750px) {
   .workspace-panel[data-expanded="true"] { max-height: min(38dvh, 300px); }

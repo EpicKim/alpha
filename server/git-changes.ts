@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { commitScope, type GitChange, type GitSnapshot } from '../shared/git-changes'
 import { HttpError } from './http'
-import { gitDiffImages } from './git-images'
+import { gitDiffMedia } from './git-media'
 import { resolveWorkspacePath } from './paths'
 import { branchState, changeRepository, reviewDiscardFile } from './git-panel-actions'
 
@@ -146,11 +146,11 @@ export async function gitSnapshot(body: Record<string, unknown>, requestSignal?:
         if (signal?.aborted) throw error
         snapshot.diff = { note: '暂时无法读取此差异' }
       }
-      const images = await gitDiffImages(cwd!, selected, signal).catch(error => {
+      const media = await gitDiffMedia(cwd!, selected, signal).catch(error => {
         if (signal?.aborted) throw error
         return []
       })
-      if (images.length) snapshot.diff.images = images
+      if (media.length) snapshot.diff.media = media
     }
     return snapshot
   }

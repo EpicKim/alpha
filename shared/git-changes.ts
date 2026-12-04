@@ -1,3 +1,5 @@
+import type { MediaKind } from './media'
+
 export type GitGroup = 'staged' | 'unstaged' | 'untracked'
 export interface GitSelection { group: GitGroup; path: string }
 export interface GitChange extends GitSelection { status: string; from?: string; submodule?: boolean; dirtyOnly?: boolean; restoreCommit?: string }
@@ -17,8 +19,8 @@ export function discardScope(entries: GitChange[]) {
 export function discardPaths(scope: GitChange[]) {
   return [...new Set(scope.flatMap(file => file.status === 'R' && file.from ? [file.from, file.path] : [file.path]))]
 }
-export interface GitDiffImage { side: 'before' | 'after'; url: string }
-export interface GitSnapshot { entries: GitChange[]; branch?: string; detachedHead?: string; ahead?: number; behind?: number; message?: string; diff?: { patch?: string; note?: string; images?: GitDiffImage[] }; submodules?: string[]; discardVersion?: string }
+export interface GitDiffMedia { kind: MediaKind; side: 'before' | 'after'; url: string }
+export interface GitSnapshot { entries: GitChange[]; branch?: string; detachedHead?: string; ahead?: number; behind?: number; message?: string; diff?: { patch?: string; note?: string; media?: GitDiffMedia[] }; submodules?: string[]; discardVersion?: string }
 export function commitScope(entries: GitChange[]) {
   const staged = entries.filter(item => item.group === 'staged')
   return staged.length ? staged : entries.filter(item => !item.dirtyOnly)

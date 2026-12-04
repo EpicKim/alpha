@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
@@ -7,12 +8,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { gitSnapshot } from './git-changes'
-import { gitImageRequest } from './git-images'
+import { gitMediaRequest } from './git-media'
 import { HttpError, json } from './http'
 import { mediaRequest } from './media'
 
-test('image previews follow each side of the selected diff in a workspace subdirectory', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'alpha-git-images-'))
+test('media previews follow each side of the selected diff in a workspace subdirectory', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'alpha-git-media-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const workspacePath = join(root, 'sub')
   await mkdir(workspacePath)
@@ -21,7 +22,7 @@ test('image previews follow each side of the selected diff in a workspace subdir
     const url = new URL(req.url!, 'http://localhost')
     try {
       if (url.pathname === '/api/media') await mediaRequest(req, res, url, workspacePath, root)
-      else if (url.pathname === '/api/workspaces/git-image') await gitImageRequest(req, res, url.searchParams)
+      else if (url.pathname === '/api/workspaces/git-media') await gitMediaRequest(req, res, url.searchParams)
       else json(res, 404, {})
     } catch (err) { json(res, err instanceof HttpError ? err.status : 500, {}) }
   })
@@ -35,8 +36,8 @@ test('image previews follow each side of the selected diff in a workspace subdir
     const diff = (await gitSnapshot({ workspacePath, group, path })).diff
     assert.ok(diff?.patch)
     const sides = Object.entries({ before, after }).filter(([, color]) => color)
-    assert.deepEqual(diff.images?.map(image => image.side), sides.map(([side]) => side))
-    for (const [index, image] of diff.images!.entries()) {
+    assert.deepEqual(diff.media?.map(image => image.side), sides.map(([side]) => side))
+    for (const [index, image] of diff.media!.entries()) {
       const response = await fetch(base + image.url, { headers: { 'Sec-Fetch-Site': 'same-origin' } })
       assert.equal(response.status, 200)
       assert.equal(response.headers.get('content-type'), 'image/svg+xml')
@@ -64,6 +65,45 @@ test('image previews follow each side of the selected diff in a workspace subdir
   await writeFile(join(workspacePath, binaryPath), png)
   const binary = (await gitSnapshot({ workspacePath, group: 'untracked', path: binaryPath })).diff
   assert.match(binary?.note ?? '', /二进制/)
-  const response = await fetch(base + binary!.images![0].url)
+  const response = await fetch(base + binary!.media![0].url)
   assert.deepEqual(Buffer.from(await response.arrayBuffer()), png)
+  for (const [path, kind, mime] of [['sound.mp3', 'audio', 'audio/mpeg'], ['clip.mp4', 'video', 'video/mp4']]) {
+    const bytes = Buffer.from([0, 1, 2, 3, 4])
+    await writeFile(join(workspacePath, path), bytes)
+    git('add', '--', path)
+    const diff = (await gitSnapshot({ workspacePath, group: 'staged', path })).diff
+    assert.ok(diff?.patch || diff?.note)
+    const preview = diff.media?.[0]
+    assert.equal(preview?.kind, kind)
+    const part = await fetch(base + preview!.url, { headers: { 'Sec-Fetch-Site': 'same-origin', Range: 'bytes=1-3' } })
+    assert.equal(part.status, 206)
+    assert.equal(part.headers.get('content-type'), mime)
+    assert.equal(part.headers.get('content-range'), 'bytes 1-3/5')
+    assert.deepEqual(Buffer.from(await part.arrayBuffer()), bytes.subarray(1, 4))
+  }
+  // The staged LFS version must remain playable even after the working copy changes.
+  const bytes = Buffer.from('local media payload')
+  const hash = createHash('sha256').update(bytes).digest('hex')
+  const cache = join(root, '.git/lfs/objects', hash.slice(0, 2), hash.slice(2, 4))
+  const pathLfs = 'recording.mp3'
+  await writeFile(join(workspacePath, pathLfs), `version https://git-lfs.github.com/spec/v1\noid sha256:${hash}\nsize ${bytes.length}\n`)
+  git('add', '--', pathLfs)
+  await writeFile(join(workspacePath, pathLfs), 'new working version')
+  const staged = (await gitSnapshot({ workspacePath, group: 'staged', path: pathLfs })).diff!.media![0]
+  const url = base + staged.url
+  const headers = { 'Sec-Fetch-Site': 'same-origin' }
+  assert.equal((await fetch(url, { headers })).status, 404)
+  await mkdir(cache, { recursive: true })
+  await writeFile(join(cache, hash), bytes)
+  const head = await fetch(url, { method: 'HEAD', headers })
+  assert.equal(head.status, 200)
+  assert.equal(head.headers.get('content-length'), String(bytes.length))
+  const range = await fetch(url, { headers: { ...headers, Range: 'bytes=-7' } })
+  assert.equal(range.status, 206)
+  assert.equal(await range.text(), 'payload')
+  assert.equal((await fetch(url, { headers: { ...headers, Range: 'bytes=100-' } })).status, 416)
+  assert.equal((await fetch(url, { headers: { 'Sec-Fetch-Site': 'cross-site' } })).status, 403)
+  git('add', '--', pathLfs)
+  assert.equal((await fetch(url, { headers })).status, 404)
+
 })

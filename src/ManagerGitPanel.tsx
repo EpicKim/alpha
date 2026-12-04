@@ -2,7 +2,7 @@ import { t } from './locale'
 import { DiffPatch } from './DiffPatch'
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react'
 import { BookMarked, ChevronDown, FolderGit2, GitBranch, Minus, Plus, Undo2 } from 'lucide-react'
-import { canApplyFileAction, commitScope, discardPaths, discardScope, type GitChange, type GitDiffImage, type GitFileAction, type GitGroup, type GitSelection, type GitSnapshot } from '../shared/git-changes'
+import { canApplyFileAction, commitScope, discardPaths, discardScope, type GitChange, type GitDiffMedia, type GitFileAction, type GitGroup, type GitSelection, type GitSnapshot } from '../shared/git-changes'
 import { readCommitOption } from './commit-preference'
 import type { GitAction } from './git-action-flow'
 import { Modal, PreviewModal } from './ui'
@@ -122,17 +122,21 @@ function GitFiles({ entries, busy, select, apply }: {
   ]} />}</div>
 }
 
-function DiffImage({ image }: { image: GitDiffImage }) {
+function MediaPreview({ media }: { media: GitDiffMedia }) {
   const [failed, setFailed] = useState(false)
-  const label = image.side === 'before' ? t('更改前', 'Before') : t('更改后', 'After')
+  const label = media.side === 'before' ? t('更改前', 'Before') : t('更改后', 'After')
+  const props = { src: media.url, onError: () => setFailed(true) }
+  const Player = media.kind === 'video' ? 'video' : 'audio'
   return <figure><figcaption>{label}</figcaption>
-    {failed ? <p className="git-note">{t('无法预览图片', 'Image preview unavailable')}</p> : <img src={image.url} alt={label + t('的图片', ' image')} onError={() => setFailed(true)} />}
+    {failed ? <p className="git-note">{t('无法预览此资源', 'Preview unavailable')}</p>
+      : media.kind === 'image' ? <img {...props} alt={label} />
+      : <Player {...props} controls preload="metadata" aria-label={label} />}
   </figure>
 }
 
 function Diff({ diff, path }: { diff: GitSnapshot['diff']; path: string }) {
   return <>{diff?.patch ? <DiffPatch patch={diff.patch} path={path} /> : <p className="git-note">{diff?.note ?? t('正在读取差异…', 'Loading diff…')}</p>}
-    {diff?.images && <div className="git-diff-images">{diff.images.map(image => <DiffImage key={image.side + image.url} image={image} />)}</div>}
+    {diff?.media && <div className="git-diff-media">{diff.media.map(item => <MediaPreview key={item.side + item.url} media={item} />)}</div>}
   </>
 }
 

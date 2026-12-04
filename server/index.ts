@@ -22,7 +22,7 @@ import { shutdownMcp } from './mcp'
 import { capabilitySettings, updateCapability } from './capability-settings'
 import { mcpRequest } from './mcp-http'
 import { gitSnapshot } from './git-changes'
-import { gitImageRequest } from './git-images'
+import { gitMediaRequest } from './git-media'
 import { Manager } from './manager'
 import { mediaRequest } from './media'
 import { managerPreview } from './manager-preview'
@@ -142,7 +142,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
     }
     throw new HttpError(405, '不支持此请求方法。')
   }
-  if (pathname === '/api/workspaces/git-image' && method === 'GET') return gitImageRequest(req, res, url.searchParams)
+  if (pathname === '/api/workspaces/git-media' && (method === 'GET' || method === 'HEAD')) return gitMediaRequest(req, res, url.searchParams)
   if (pathname === '/api/workspaces/git-changes' && method === 'POST') {
     const controller = new AbortController()
     const cancel = () => controller.abort()
