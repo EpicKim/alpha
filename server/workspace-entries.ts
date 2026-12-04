@@ -79,7 +79,7 @@ export async function revealWorkspaceEntry(body: Record<string, unknown>) {
   if (process.platform !== 'darwin') throw new HttpError(400, 'Finder 仅适用于 macOS。')
   const root = resolveWorkspacePath(body.workspacePath)
   if (!root) throw new HttpError(400, '请选择工作区。')
-  const path = entryPath(root, body.path)
+  const path = body.path === undefined ? root : entryPath(root, body.path)
   if (!lstatSync(path, { throwIfNoEntry: false })) throw new HttpError(404, '文件或文件夹已不存在。')
   await promisify(execFile)('/usr/bin/open', ['-R', path])
 }

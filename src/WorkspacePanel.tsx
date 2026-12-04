@@ -22,12 +22,13 @@ interface WorkspacePanelProps {
   icon: LucideIcon
   expanded: boolean
   onToggle: () => void
+  onHeadingContextMenu?: (position: { x: number; y: number }) => void
   detail?: string
   title?: string
   children: ReactNode
 }
 
-export function WorkspacePanel({ className, label, icon: Icon, expanded, onToggle, detail, title, children }: WorkspacePanelProps) {
+export function WorkspacePanel({ className, label, icon: Icon, expanded, onToggle, onHeadingContextMenu, detail, title, children }: WorkspacePanelProps) {
   const panel = useRef<HTMLElement>(null)
   const visibleHeight = useRef(0)
   const heightAnimation = useRef<Animation | null>(null)
@@ -83,7 +84,19 @@ export function WorkspacePanel({ className, label, icon: Icon, expanded, onToggl
 
   return <aside ref={panel} className={'workspace-panel ' + className} data-expanded={expanded} data-animate={animate} aria-label={label}>
     <button className="workspace-panel-heading" type="button" aria-label={label} title={title ?? label}
-      aria-expanded={expanded} aria-controls={bodyId} onClick={() => {
+      aria-expanded={expanded} aria-controls={bodyId} aria-haspopup={onHeadingContextMenu ? 'menu' : undefined}
+      onContextMenu={onHeadingContextMenu && (event => {
+        event.preventDefault()
+        event.currentTarget.focus({ preventScroll: true })
+        onHeadingContextMenu({ x: event.clientX, y: event.clientY })
+      })}
+      onKeyDown={onHeadingContextMenu && (event => {
+        if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return
+        event.preventDefault()
+        const rect = event.currentTarget.getBoundingClientRect()
+        onHeadingContextMenu({ x: rect.left, y: rect.bottom })
+      })}
+      onClick={() => {
         // Enable motion only for an explicit toggle, never while restoring a workspace.
         setAnimate(true)
         onToggle()

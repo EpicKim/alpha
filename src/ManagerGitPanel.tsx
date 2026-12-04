@@ -6,6 +6,7 @@ import { canApplyFileAction, commitScope, discardPaths, discardScope, type GitCh
 import { readCommitOption } from './commit-preference'
 import type { GitAction } from './git-action-flow'
 import { Modal, PreviewModal } from './ui'
+import { api } from './workspace'
 import { WorkspaceMenu } from './WorkspaceMenu'
 import { usePanelExpansion, WorkspacePanel } from './WorkspacePanel'
 import './manager-git.css'
@@ -71,8 +72,15 @@ function useGitScrollRef() {
   return ref
 }
 
-function GitFiles({ entries, busy, select, apply }: {
-  entries: GitChange[]; busy: boolean; select: (file: GitChange) => void; apply: (action: GitFileAction, file: GitChange) => void
+function finderItem(workspacePath: string, path?: string) {
+  return { label: t('在 Finder 中显示', 'Reveal in Finder'), action: async () => {
+    try { await api('/workspaces/reveal', 'POST', { workspacePath, path }) }
+    catch (cause) { window.alert(cause instanceof Error ? cause.message : t('无法打开 Finder', 'Could not open Finder')) }
+  } }
+}
+
+function GitFiles({ workspacePath, entries, busy, select, apply }: {
+  workspacePath: string; entries: GitChange[]; busy: boolean; select: (file: GitChange) => void; apply: (action: GitFileAction, file: GitChange) => void
 }) {
   const [menu, setMenu] = useState<{ x: number; y: number; file: GitChange } | null>(null)
   const list = useGitScrollRef()
@@ -95,6 +103,8 @@ function GitFiles({ entries, busy, select, apply }: {
   const indexAction = (file: GitChange) => file.group === 'staged' ? 'unstage' : 'stage'
   const indexLabel = (file: GitChange) => file.status === 'U' ? t('标记为已解决并暂存', 'Mark resolved and stage') : file.group === 'staged' ? t('取消暂存', 'Unstage') : t('暂存更改', 'Stage changes')
   const menuFile = menu && entries.find(file => file.group === menu.file.group && file.path === menu.file.path)
+  const canReveal = menuFile && /Mac/i.test(navigator.platform) && menuFile.status !== 'D' &&
+    !entries.some(file => file.path === menuFile.path && file.group === 'unstaged' && file.status === 'D')
   return <div className="git-files" ref={list}><div className="git-scroll-content">{groups.map(group => {
     const files = entries.filter(item => item.group === group)
     if (!files.length) return null
@@ -117,6 +127,7 @@ function GitFiles({ entries, busy, select, apply }: {
     </section>
   })}</div>{menu && menuFile && <WorkspaceMenu x={menu.x} y={menu.y} label={t('Git 文件操作', 'Git file actions')} onClose={() => setMenu(null)} items={[
     { label: t('查看差异', 'View diff'), action: () => select(menuFile) },
+    ...(canReveal ? [finderItem(workspacePath, menuFile.path)] : []),
     { label: indexLabel(menuFile), action: () => apply(indexAction(menuFile), menuFile), disabled: busy || !canApplyFileAction(indexAction(menuFile), menuFile) },
     ...(canApplyFileAction('discardFile', menuFile) ? [{ label: t('丢弃更改', 'Discard changes'), shortcut: 'Delete', action: () => apply('discardFile', menuFile), disabled: busy }] : []),
   ]} />}</div>
@@ -147,12 +158,16 @@ async function request(data: object, signal?: AbortSignal): Promise<GitSnapshot>
   return result
 }
 
-function GitPanelFrame({ branch, behind, children }: { branch?: string; behind: number; children: ReactNode }) {
+function GitPanelFrame({ workspacePath, branch, behind, children }: { workspacePath: string; branch?: string; behind: number; children: ReactNode }) {
   const panel = usePanelExpansion('git')
-  return <WorkspacePanel className="mgr-git" label={t('源代码', 'Source Code')} icon={GitBranch} {...panel} detail={branch}
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
+  return <><WorkspacePanel className="mgr-git" label={t('源代码', 'Source Code')} icon={GitBranch} {...panel} detail={branch}
+    onHeadingContextMenu={workspacePath && /Mac/i.test(navigator.platform) ? setMenu : undefined}
     title={!panel.expanded && behind > 0 ? t(`源代码 · 待拉取 ${behind}`, `Source Code · ${behind} to pull`) : undefined}>
     {children}
   </WorkspacePanel>
+    {menu && <WorkspaceMenu {...menu} label={t('源代码', 'Source Code')} items={[finderItem(workspacePath)]} onClose={() => setMenu(null)} />}
+  </>
 }
 
 type GitSession = { modelChoice?: import('../shared/manager-models').ManagerChoice; available: boolean }
@@ -270,7 +285,7 @@ function useGitRepository(workspacePath: string, session: GitSession, submodule 
   const primaryLabel = canCommit ? t('提交', 'Commit') : t(`推送（${ahead}）`, `Push (${ahead})`)
   const primaryAction = () => act(canCommit ? 'commit' : 'push')
   const content = <>
-      {hasChanges && <GitFiles entries={entries} busy={!!busy} select={select} apply={(action, file) => {
+      {hasChanges && <GitFiles workspacePath={workspacePath} entries={entries} busy={!!busy} select={select} apply={(action, file) => {
         void act(action === 'discardFile' ? 'reviewDiscardFile' : action, file)
       }} />}
       {active && preview?.selection === selected && preview?.diff && <PreviewModal title={groupLabel(active.group) + ' · ' + active.path} onClose={() => select(null)}>
@@ -323,7 +338,7 @@ export function ManagerGitPanel({ workspacePath, session }: { workspacePath: str
   const repositories = useGitScrollRef()
   const multiple = !!submodules?.length
   const name = workspacePath.split(/[\\/]/).filter(Boolean).at(-1) ?? workspacePath
-  return <GitPanelFrame branch={multiple ? undefined : branch} behind={multiple ? 0 : behind}>
+  return <GitPanelFrame workspacePath={workspacePath} branch={multiple ? undefined : branch} behind={multiple ? 0 : behind}>
     {multiple ? <div className="git-repositories" ref={repositories}>
       <div className="git-scroll-content">
         <RepositorySection path={name} repository={repository} />
