@@ -205,6 +205,9 @@ experimental_bearer_token="${key}"`
     ['running', '写入文件', 'draft.txt'], ['succeeded', '写入文件', 'draft.txt'],
   ])
   assert.equal(calls[0].id, calls[1].id)
+  assert.deepEqual(JSON.parse(calls[0].argumentPreview!), { path: 'draft.txt', content: 'workflow artifact' })
+  assert.equal(calls[1].argumentPreview, calls[0].argumentPreview)
+  assert.match(calls[1].resultText!, /Saved draft.txt/)
   assert.equal(calls[0].durationMs, undefined)
   assert.equal(calls[0].resultSummary, undefined)
   assert.equal(calls[1].resultSummary, '已写入 17 字节')

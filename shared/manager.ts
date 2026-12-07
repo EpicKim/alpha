@@ -53,6 +53,7 @@ export interface ManagerChat extends Omit<ManagerSummary, 'preview' | 'unreadRep
   latestReplyId?: string
   modelChoice?: ManagerChoice
   memory?: ConversationMemory
+  reviewRequestId?: string
   activeRequestId?: string
   activeAssistantId?: string
   messages: ManagerMessage[]

@@ -29,7 +29,7 @@ import { workspacePrompt, workspaceTools } from './agents-tools.js'
 import { withToolInstructions } from './tool-prompt.js'
 import { readImageSupport } from './read-file.js'
 import { assistantText, redactKeys } from './agents-output.js'
-import { errorDetail, toolErrorDetail } from './error-detail'
+import { errorDetail, toolArgumentPreview, toolContentPreview } from './error-detail'
 import { toolReporter } from './tool-activity.js'
 import { clarificationMarkers, readSubagentReply } from './clarification.js'
 import { HttpError } from './http.js'
@@ -571,7 +571,7 @@ async function runInstance(instance: Agent, prompt: string, signal: AbortSignal,
   const cancel = () => instance.abort()
   signal.throwIfAborted()
   signal.addEventListener('abort', cancel, { once: true })
-  const activeTools = new Map<string, { label: string; target?: string; command?: string; startedAt: number }>()
+  const activeTools = new Map<string, { label: string; target?: string; argumentPreview: string; startedAt: number }>()
   const emit = toolReporter(onActivity, scope)
   const text = onText && assistantText(onText, clarify, loopReport, keys)
   let receivedChars = 0
@@ -613,10 +613,9 @@ async function runInstance(instance: Agent, prompt: string, signal: AbortSignal,
         ? displayTarget(event.args?.path, keys) : undefined
       if (tool?.name === 'browser_use') target = /^p[1-9]\d*$/.test(event.args?.page) ? event.args.page : 'p1'
       const action = target ? label + ' ' + target : label
-      const command = event.toolName === 'run_terminal' && typeof event.args?.command === 'string'
-        ? redactKeys(event.args.command, keys).replace(/[\p{Cf}\x00-\x08\x0b-\x1f\x7f]/gu, '') : undefined
-      activeTools.set(event.toolCallId, { label, target, command, startedAt: performance.now() })
-      emit(event.toolCallId, event.toolName, 'running', '正在' + action, { label, target, command })
+      const argumentPreview = toolArgumentPreview(event.args, keys)
+      activeTools.set(event.toolCallId, { label, target, argumentPreview, startedAt: performance.now() })
+      emit(event.toolCallId, event.toolName, 'running', '正在' + action, { label, target, argumentPreview })
     }
     if (event.type === 'tool_execution_end') {
       const call = activeTools.get(event.toolCallId)
@@ -627,10 +626,12 @@ async function runInstance(instance: Agent, prompt: string, signal: AbortSignal,
       const durationMs = call && Math.floor(performance.now() - call.startedAt)
       const details = event.isError ? undefined : event.result?.details
       const resultSummary = typeof details?.resultSummary === 'string' ? details.resultSummary : undefined
+      const resultText = toolContentPreview(event.result?.content, keys)
       const diff = details?.diff
       emit(event.toolCallId, event.toolName, event.isError ? 'failed' : 'succeeded', action + (event.isError ? '（失败）' : '（已完成）'), { label, target, durationMs, resultSummary,
-        errorDetail: event.isError ? toolErrorDetail(event.result?.content, keys) : undefined,
-        imagePath: details?.imagePath, command: call?.command,
+        errorDetail: event.isError ? resultText : undefined,
+        resultText: event.isError ? undefined : resultText ?? '', argumentPreview: call?.argumentPreview,
+        imagePath: details?.imagePath,
         diff: diff?.patch ? { ...diff, patch: redactKeys(diff.patch, keys, diff.truncated) } : diff })
     }
   })

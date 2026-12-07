@@ -33,13 +33,13 @@ export function ToolRow({ tool, message, at, active, status }: {
   // Older runs kept the action and path together in the activity label.
   const action = message.replace(/^正在/, '').replace(/（(?:已完成|失败|已取消)）$/, '')
   const target = tool.target || (action.startsWith(title + ' ') ? action.slice(title.length + 1) : '')
+  const preview = tool.argumentPreview ?? tool.command ?? target
   const date = new Date(at)
   const duration = tool.durationMs
   return <details className="agent-tool" data-state={state} onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>
       <Icon size={15} aria-hidden="true" /><span className="agent-tool-label">{tool.name === 'edit_file' ? t('编辑', 'Edit') : tool.name}</span>
-      {tool.command && <code className="agent-target" title={tool.command}>{tool.command}</code>}
-      {target && <code className="agent-target" title={target}>{target}</code>}
+      {preview && <code className="agent-target">{preview}</code>}
       {tool.diff && <><span className="agent-added" aria-label={t(`新增 ${tool.diff.added} 行`, `${tool.diff.added} lines added`)}>+{tool.diff.added}</span>
         <span className="agent-deleted" aria-label={t(`删除 ${tool.diff.deleted} 行`, `${tool.diff.deleted} lines deleted`)}>−{tool.diff.deleted}</span></>}
       <span className="agent-tool-state"><StatusIcon size={13} aria-hidden="true" />{stateTitle}</span>
@@ -53,12 +53,14 @@ export function ToolRow({ tool, message, at, active, status }: {
     <dl className="agent-tool-detail">
       {state === 'failed' && <><dt>{t('错误详情', 'Error details')}</dt><dd className="agent-error-detail">{tool.errorDetail || t('这次调用没有记录错误详情。', 'No error details were recorded for this call.')}</dd></>}
       <dt>{t('工具', 'Tool')}</dt><dd><code>{tool.name}</code></dd>
-      {tool.command && <><dt>{t('命令', 'Command')}</dt><dd><code className="agent-command">{tool.command}</code></dd></>}
-      {target && <><dt>{t('路径', 'Path')}</dt><dd><code>{target}</code></dd></>}
+      {tool.argumentPreview && <><dt>{t('参数', 'Arguments')}</dt><dd><pre className="agent-tool-payload">{tool.argumentPreview}</pre></dd></>}
+      {!tool.argumentPreview && tool.command && <><dt>{t('命令', 'Command')}</dt><dd><code className="agent-command">{tool.command}</code></dd></>}
+      {!tool.argumentPreview && target && <><dt>{t('路径', 'Path')}</dt><dd><code>{target}</code></dd></>}
       {!target && action && action !== title && <><dt>{t('记录', 'Log')}</dt><dd>{action}</dd></>}
       {Number.isFinite(date.getTime()) && <><dt>{t('开始', 'Started')}</dt><dd><time dateTime={at}>{date.toLocaleTimeString(getLanguage(), { hour12: false })}</time></dd></>}
       {duration !== undefined && <><dt>{t('耗时', 'Duration')}</dt><dd>{duration < 1000 ? duration + t(' 毫秒', ' ms') : (duration / 1000).toFixed(1) + t(' 秒', ' s')}</dd></>}
-      {tool.resultSummary && <><dt>{t('结果', 'Result')}</dt><dd>{tool.resultSummary}</dd></>}
+      {tool.resultText !== undefined ? <><dt>{t('结果', 'Result')}</dt><dd><pre className="agent-tool-payload">{tool.resultText || t('空结果', 'Empty result')}</pre></dd></>
+        : tool.resultSummary && <><dt>{t('结果', 'Result')}</dt><dd>{tool.resultSummary}</dd></>}
     </dl>
   </details>
 }

@@ -328,6 +328,49 @@ test('auto-review starts a separate live reply and preserves both results', asyn
     [[development.id, '需要查看差异吗？'], [review.id, '审查完成。']])
 })
 
+test('resuming a paused auto-review repeatedly only reviews once per task', async t => {
+  const enabled: boolean[] = []
+  const { manager, store } = fixture(t, async () => ({ kind: 'direct', agent: 'pi', input: '修改代码', text: '' }),
+    async (_agent, _input, _cwd, signal, progress) => {
+      enabled.push(!!progress.autoReview)
+      if (progress.autoReview) progress.onReviewStart?.('开发完成')
+      if (enabled.length <= 2) await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
+      return '审查完成'
+    })
+  store.saveClientPreferences({ 'alpha.manager.autoReview': 'true' })
+  manager.send('review', 'first', '修改代码', store.directory)
+  for (const count of [1, 2]) {
+    await until(() => enabled.length === count)
+    manager.pause('review')
+    manager.resume('review')
+  }
+  await until(() => manager.get('review').status === 'ready')
+  manager.send('review', 'next', '另一项修改', store.directory)
+  await until(() => manager.get('review').status === 'ready')
+  assert.deepEqual(enabled, [true, false, false, true])
+})
+
+test('switching workflows while a review is paused enables review for the new workflow', async t => {
+  const enabled: boolean[] = []
+  const { manager, store } = fixture(t, async () => ({ kind: 'direct', agent: 'pi', input: '修改代码', text: '' }),
+    async (_agent, _input, _cwd, signal, progress) => {
+      enabled.push(!!progress.autoReview)
+      if (enabled.length === 1) {
+        progress.onReviewStart?.('开发完成')
+        await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
+      }
+      return '完成'
+    })
+  const next = store.create(workflow)
+  store.saveClientPreferences({ 'alpha.manager.autoReview': 'true' })
+  manager.send('review', 'first', '修改代码', store.directory)
+  await until(() => enabled.length === 1)
+  manager.pause('review')
+  manager.send('review', 'second', '处理另一项任务', store.directory, next.id)
+  await until(() => manager.get('review').status === 'ready')
+  assert.deepEqual(enabled, [true, true])
+})
+
 test('planning and direct tool events share one live assistant message and survive completion', async t => {
   let finish!: () => void
   const paused = new Promise<void>(resolve => { finish = resolve })

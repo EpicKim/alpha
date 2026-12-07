@@ -296,10 +296,15 @@ export class Manager {
         ...(turnChoice && { modelChoice: turnChoice }), ...(gitRepository && { gitRepository }),
         ...(selected && { workflowId }), ...(minimalMode && { minimalMode }), ...workspace,
       }
+      const pausedReview = previous?.paused?.manager && previous.reviewRequestId
+        ? previous.messages.find(item => item.id === previous.reviewRequestId) : undefined
+      const resumesReview = pausedReview && pausedReview.workflowId === workflowId
+        && !!pausedReview.minimalMode === minimalMode && pausedReview.gitRepository === gitRepository
       const chat: ManagerChat = {
         ...(previous?.projectOrigin && { projectOrigin: previous.projectOrigin }),
         id, ...workspace, title: previous?.title ?? [...text.replace(/\s+/g, ' ')].slice(0, 36).join(''),
         ...(choice && { modelChoice: choice }), updatedAt: now, status: 'pending', activeRequestId: pending ? active!.requestId : requestId,
+        ...((pending || resumesReview) && { reviewRequestId: previous?.reviewRequestId }),
         ...(pending && previous.activeAssistantId && { activeAssistantId: previous.activeAssistantId }),
         ...(previous?.latestReplyId && { latestReplyId: previous.latestReplyId }),
         ...(previous?.memory && { memory: previous.memory }),
@@ -581,6 +586,7 @@ export class Manager {
       turn.coordination = selected ? { runner: this.runner, messageId: () => userId } : undefined
       let replyAfterId = userId
       const newReply = (): ManagerMessage => ({ id: 'assistant:' + randomUUID(), role: 'assistant', text: '', createdAt: new Date().toISOString() })
+      let reviewRequestId = chat.reviewRequestId
       let message = newReply()
       let checkpoint = 0
       let progressTimer: ReturnType<typeof setTimeout> | undefined
@@ -596,7 +602,7 @@ export class Manager {
           if (owner) item.subagents = owner.subagents
         }
         putReply(current.messages, replyAfterId, message)
-        this.store.saveChat({ ...current, activeAssistantId: message.id })
+        this.store.saveChat({ ...current, reviewRequestId, activeAssistantId: message.id })
         checkpoint = Date.now()
         turn.revision++
         turn.changed.abort()
@@ -719,11 +725,12 @@ export class Manager {
           const languageForReply = replyLanguage(preferences[replyLanguageKey(chat.workspacePath)])
           const output = await withFileAccess(chat.id, turn.requestId, () => this.executeDirect('pi', direct.input, cwd, signal, {
             ...execution, workspacePath: requestUser.gitRepository ? cwd : chat.workspacePath, history, replyLanguage: languageForReply,
-            autoReview: commitEnabled('autoReview', preferences[commitKey('autoReview')]), ...(direct.kind === 'normal' ? { creationTool: direct.creationTool } : { desktopOnly: direct.desktopOnly }),
+            autoReview: !reviewRequestId && commitEnabled('autoReview', preferences[commitKey('autoReview')]), ...(direct.kind === 'normal' ? { creationTool: direct.creationTool } : { desktopOnly: direct.desktopOnly }),
             onReviewStart: reply => this.store.transaction(() => {
               const question = chat.workspacePath ? replyQuestion(reply) : undefined
               if (question) message.kind = 'question'
               if (message.activities?.some(entry => entry.tool)) message.workspacePath = cwd
+              reviewRequestId = requestUser.id
               continueAfter(undefined, question ?? reply)
               const noticeLanguage = languageForReply === 'auto' ? displayLanguage(preferences[displayLanguageKey]) : languageForReply
               appendText(message, noticeLanguage === 'en' ? 'I’ll review the changes now.\n\n' : '我现在开始审查本轮改动。\n\n')
@@ -759,7 +766,7 @@ export class Manager {
         message.deliveredAt = new Date().toISOString()
         putReply(current.messages, replyAfterId, message)
         chat = {
-          ...current, latestReplyId: message.id, updatedAt: message.deliveredAt, activeAssistantId: undefined,
+          ...current, reviewRequestId: undefined, latestReplyId: message.id, updatedAt: message.deliveredAt, activeAssistantId: undefined,
           status: turn.queued.length ? 'pending' : current.paused ? 'paused' : 'ready', activeRequestId: turn.queued.length ? turn.requestId : undefined,
         }
         this.store.saveChat(chat)

@@ -59,6 +59,7 @@
   font: 12px/1.6 ui-monospace, monospace;
 }
 .mgr-error > span, .mgr-node-error, .form-error { white-space: pre-wrap; overflow-wrap: anywhere; }
+.agent-tool-payload { margin: 0; max-height: 16rem; overflow: auto; white-space: pre-wrap; font: 11px/1.6 ui-monospace, monospace; }
 .agent-command { white-space: pre-wrap; }
 .agent-added, .agent-deleted { flex: none; padding: 1px 5px; border-radius: 4px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .agent-added { color: var(--diff-add-ink); background: var(--diff-add-bg); }

@@ -13,7 +13,7 @@ import type { AccessGrant, PermissionMode } from '../shared/file-access'
 import { interruptSubagents } from './agent-progress'
 import { storedWorkflow, WorkflowFiles } from './workflow-files'
 import { projectWorkflowDirectory, readProject, submoduleDirectories } from './project-workflows'
-import { toolErrorDetail } from './error-detail'
+import { toolContentPreview } from './error-detail'
 import { HttpError } from './http'
 import { resolveWorkspacePath } from './paths'
 import { migrateWorkspacePaths } from './workspace-path-migration'
@@ -120,7 +120,7 @@ function restoreToolErrors(db: DatabaseSync) {
         const id = tool.id.slice(tool.id.indexOf(':') + 1)
         const results = find.all(chat.id, userId, id, tool.name)
         if (results.length !== 1 || typeof results[0].content !== 'string') continue
-        const detail = toolErrorDetail(JSON.parse(results[0].content))
+        const detail = toolContentPreview(JSON.parse(results[0].content))
         if (detail) { tool.errorDetail = detail; changed = true }
       }
     }

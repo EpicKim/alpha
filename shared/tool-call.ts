@@ -9,6 +9,8 @@ export interface ToolCall {
   durationMs?: number
   errorDetail?: string
   resultSummary?: string
+  argumentPreview?: string
+  resultText?: string
   command?: string
   imagePath?: string
   diff?: { added: number; deleted: number; patch?: string; truncated?: boolean }

@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import type { AgentProgress } from '../shared/types'
 import { AgentTranscript } from '../src/AgentTranscript'
 import { appendActivity } from './agent-progress'
-import { toolErrorDetail } from './error-detail'
+import { toolArgumentPreview, toolContentPreview } from './error-detail'
 import { toolReporter } from './tool-activity'
 
 test('same-name parallel calls remain visible across folded activity history and out-of-order results', () => {
@@ -21,7 +21,7 @@ test('same-name parallel calls remain visible across folded activity history and
   assert.match(html(), /aria-expanded="true"/)
   assert.match(html(), /检查工作区[\s\S]*工作区已就绪[\s\S]*class="agent-tool"/)
   assert.equal(html().match(/data-state="running"/g)?.length, 3)
-  const detail = toolErrorDetail([{ type: 'text', text: '退出码 1\n' + 'x'.repeat(9000) + '\nmissing fixture-key' }], ['fixture-key'])
+  const detail = toolContentPreview([{ type: 'text', text: '退出码 1\n' + 'x'.repeat(9000) + '\nmissing fixture-key' }], ['fixture-key'])
   emit('b', 'read_file', 'failed', '读取文件（失败）', { errorDetail: detail })
   assert.match(html(false), /错误详情[\s\S]*退出码 1[\s\S]*已省略中间输出[\s\S]*missing \[已隐藏凭据\]/)
   assert.doesNotMatch(html(false), /fixture-key/)
@@ -53,4 +53,11 @@ test('Tool cancellation updates the matching item after the bounded history roll
   emit('cmd', 'write_file', 'cancelled', '写入文件（已取消）')
   assert.equal(progress.activities?.length, 60)
   assert.equal(progress.activities?.[0].tool?.state, 'cancelled')
+})
+
+test('tool previews preserve whitespace and mask credentials before encoding arguments', () => {
+  const text = '    first line\n  second line\n'
+  assert.equal(toolContentPreview([{ type: 'text', text }]), text)
+  const preview = toolArgumentPreview({ tokenCount: 5, accessToken: 'private', command: 'auth=Bearer sample' }, new Set())
+  assert.deepEqual(JSON.parse(preview), { tokenCount: 5, accessToken: '[已隐藏凭据]', command: 'auth=Bearer [已隐藏凭据]' })
 })
