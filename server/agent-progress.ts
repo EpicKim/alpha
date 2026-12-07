@@ -1,3 +1,5 @@
+import type { ManagerMessage, ManagerToolCall } from '../shared/manager'
+import type { ToolCall } from '../shared/tool-call'
 import type { AgentProgress, SubagentOwner } from '../shared/types'
 import { currentTool } from './tool-activity.js'
 
@@ -40,5 +42,28 @@ export function appendActivity(progress: AgentProgress, message: string) {
     if (removable < 0) break
     history.splice(removable, 1)
   }
+  return true
+}
+
+export function managerCallPreview(at: string, tool: ToolCall): ManagerToolCall {
+  const result = tool.errorDetail ?? tool.resultText ?? ''
+  return { id: tool.id, at, name: tool.name, state: tool.state, durationMs: tool.durationMs,
+    argumentsPreview: (tool.command ?? tool.argumentPreview ?? tool.target)?.slice(0, 500),
+    resultSummary: tool.resultSummary?.slice(0, 500),
+    resultPreview: result.length <= 500 ? result : result.slice(0, 249) + '…' + result.slice(-250) }
+}
+
+export function appendManagerActivity(reply: ManagerMessage, label: string) {
+  const tool = currentTool.getStore()
+  if (!tool) return appendActivity(reply, label)
+  // A terminal event can evict its own activity when many calls are in flight.
+  const calls = reply.toolCalls ??= []
+  const index = calls.findLastIndex(call => call.id === tool.id)
+  if (index >= 0 && (calls[index].state !== 'running' || tool.state === 'running')) return false
+  const at = index < 0 ? new Date().toISOString() : calls[index].at
+  if (!appendActivity(reply, label)) return false
+  const preview = managerCallPreview(at, tool)
+  if (index < 0) calls.push(preview)
+  else calls[index] = preview
   return true
 }

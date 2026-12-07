@@ -2,9 +2,21 @@ import type { ChatAttachment } from './chat-attachments'
 import type { AgentProgress, SubagentOwner } from './types'
 import type { ManagerChoice } from './manager-models'
 
+export interface ManagerToolCall {
+  id: string
+  at: string
+  name: string
+  state: import('./tool-call').ToolState
+  durationMs?: number
+  argumentsPreview?: string
+  resultSummary?: string
+  resultPreview: string
+}
+
 export interface ManagerMessage extends AgentProgress, SubagentOwner {
   id: string
   role: 'user' | 'assistant'
+  toolCalls?: ManagerToolCall[]
   contextWindow?: import('./context-window').ReplyContext
   kind?: 'question'
   attachments?: ChatAttachment[]

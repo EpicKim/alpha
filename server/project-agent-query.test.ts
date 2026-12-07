@@ -10,6 +10,8 @@ import { seedWorkflows } from '../shared/seed'
 import type { ManagerChat } from '../shared/manager'
 import type { Run } from '../shared/types'
 import { projectAgentQuery } from './project-agent-query'
+import { appendManagerActivity } from './agent-progress'
+import { toolReporter } from './tool-activity'
 import { projectAgentTool } from './project-agent-tool'
 import { projectGitSummary } from './git-changes'
 import { authorizeTerminal, fileQuestions, withFileAccess } from './file-access'
@@ -180,4 +182,56 @@ test('package CLI emits contract JSON, readable output and nonzero errors', asyn
   assert.equal(JSON.parse((await run('/project-1?include=git', ['agent', 'project-1', '--git', '--json'])).stdout).git.state, 'not_repository')
   await assert.rejects(run('/missing', ['agent', 'missing', '--json'], 404), { code: 1, stdout: '', stderr: /HTTP 404/ })
   await assert.rejects(run('', ['agents', '--git']), { code: 1, stdout: '', stderr: /alpha agents/ })
+})
+
+test('tool follows project → session → ordered calls for the latest user turn across replies', async t => {
+  const { store, chat } = await fixture(t)
+  const activities = Array.from({ length: 26 }, (_, i) => ({ at: String(i).padStart(2, '0'), message: '',
+    tool: { id: String(i), name: 'run_terminal', state: 'succeeded' as const, resultSummary: '退出码 0' } }))
+  store.saveChat({ ...chat, id: 'new-chat', updatedAt: '2026-01-04', messages: [
+    { ...chat.messages[0], activities }, { id: 'ask', role: 'user', text: '检查顺序', createdAt: '2026-01-04' },
+    { ...chat.messages[0], id: 'work', activities: activities.slice(0, 20) },
+    { ...chat.messages[0], id: 'review', activities: activities.slice(20) },
+  ] })
+  const tool = projectAgentTool(store)
+  const lookup = async (args: Record<string, unknown>) => JSON.parse(((await tool.execute('lookup', args)).content[0] as { text: string }).text)
+  const { agents: [project] } = await lookup({})
+  const { latestChatId: chatId } = await lookup({ id: project.id })
+  assert.equal(chatId, 'new-chat')
+  const args = { id: project.id, chatId }
+  const first = await lookup(args)
+  assert.equal(first.request.id, 'ask')
+  assert.equal(first.totalCalls, 26)
+  assert.equal(first.calls.length, 25)
+  const last = await lookup({ ...args, offset: first.nextOffset })
+  assert.equal(last.calls[0].sequence, 26)
+  assert.equal(last.calls[0].messageId, 'review')
+  assert.equal(last.nextOffset, null)
+  await assert.rejects(lookup({ chatId }))
+  await assert.rejects(lookup({ ...args, chatId: 'main' }), { status: 404 })
+})
+
+test('session pages retain all calls after the live activity window rolls over', async t => {
+  const { store, chat } = await fixture(t)
+  const reply = chat.messages[0]
+  const emit = toolReporter(label => appendManagerActivity(reply, label), 'test')
+  for (let i = 0; i < 65; i++) emit(String(i), 'read_file', 'running', 'start')
+  for (let i = 64; i >= 0; i--) emit(String(i), 'read_file', 'succeeded', 'done', { resultSummary: String(i) })
+  assert.equal(reply.activities?.length, 60)
+  store.saveChat({ ...chat, messages: [{ id: 'ask', role: 'user', text: 'inspect', createdAt: chat.updatedAt }, reply] })
+  const tool = projectAgentTool(store)
+  const summaries: string[] = []
+  let offset: number | null = 0
+  while (offset !== null) {
+    const result = await tool.execute('lookup', { id: chat.id, chatId: chat.id, offset })
+    const page = JSON.parse((result.content[0] as { text: string }).text)
+    assert.equal(page.totalCalls, 65)
+    assert.equal(page.calls[0].sequence, offset + 1)
+    for (const call of page.calls) {
+      assert.equal(call.state, 'succeeded')
+      summaries.push(call.resultSummary)
+    }
+    offset = page.nextOffset
+  }
+  assert.deepEqual(summaries, Array.from({ length: 65 }, (_, i) => String(i)))
 })

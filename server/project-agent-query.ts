@@ -1,3 +1,4 @@
+import { managerCallPreview } from './agent-progress'
 import { fileLabels, type FileQuestion } from '../shared/file-access'
 import { runSummaryText } from '../shared/run-summary'
 import { workspaceAgentName, workspaceKey } from '../shared/workspace'
@@ -83,7 +84,7 @@ export async function projectAgentQuery(store: Store, method: string | undefined
   return queryProjectAgents(store, id, url.searchParams.has('include'))
 }
 
-export async function queryProjectAgents(store: Store, id?: string, includeGit = false) {
+export async function queryProjectAgents(store: Store, id?: string, includeGit = false, chatId?: string, offset = 0) {
   const projects = new Map<string, AgentRow[]>()
   for (const row of store.projectAgentRows()) {
     const key = workspaceKey(row.workspacePath)
@@ -96,6 +97,21 @@ export async function queryProjectAgents(store: Store, id?: string, includeGit =
     // Keep the original chat ID across later conversations in this workspace.
     const first = chats.reduce((a, b) => a.sequence < b.sequence ? a : b)
     if (id !== undefined && id !== first.id) continue
+    if (chatId !== undefined) {
+      if (!id || !chats.some(row => row.id === chatId)) throw new HttpError(404, '此项目中没有该会话。')
+      const chat = store.chat(chatId)!
+      const start = chat.messages.findLastIndex(message => message.role === 'user')
+      const request = chat.messages[start]
+      const calls = chat.messages.slice(start + 1).flatMap(message => {
+        const records = message.toolCalls ?? (message.activities ?? []).flatMap(({ at, tool }) => tool ? [managerCallPreview(at, tool)] : [])
+        return records.map(call => ({ ...call, messageId: message.id }))
+      })
+      const page = calls.slice(offset, offset + 25)
+      return { id, chatId, request: request ? { id: request.id, text: questionPreview(request.text), at: request.createdAt } : null,
+        totalCalls: calls.length, calls: page.map((call, index) => ({ sequence: offset + index + 1, ...call })),
+        nextOffset: offset + page.length < calls.length ? offset + page.length : null,
+        ...(includeGit && { git: await projectGitSummary(first.workspacePath) }) }
+    }
     const sessions = chats.map(chat => {
       const waiting = waits(store, chat)
       return { ...summary(chat, waiting), waiting }
@@ -111,7 +127,7 @@ export async function queryProjectAgents(store: Store, id?: string, includeGit =
     const waiting = sessions.flatMap(chat => chat.waiting.map(item => ({ ...item, chatId: chat.id })))
     const results = chats.map(chat => latestResult(store, chat)).filter(result => result !== null)
     const recent = results.sort((a, b) => b.at.localeCompare(a.at))[0] ?? null
-    return { ...project, waiting, latestResult: recent,
+    return { ...project, latestChatId: sessions[0].id, waiting, latestResult: recent,
       ...(includeGit && { git: await projectGitSummary(first.workspacePath) }) }
   }
   if (id !== undefined) throw new HttpError(404, '项目 Agent 不存在。')

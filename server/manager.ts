@@ -14,7 +14,7 @@ import { updateContext } from '../shared/context-window'
 import type { ManagerChoice } from '../shared/manager-models'
 import { transientPhases, type Workflow } from '../shared/types'
 import type { StartSubagent } from './subagents'
-import { appendActivity, appendText, interruptSubagents } from './agent-progress'
+import { appendManagerActivity, appendText, interruptSubagents } from './agent-progress'
 import { discoverAgents, executeManagerTask } from './agents'
 import { attachmentBlocks, recentAttachments, saveAttachments } from './chat-attachments'
 import { EgoBrowserRun } from './ego-browser'
@@ -631,7 +631,7 @@ export class Manager {
         // Pi accepts steering between model steps, after the previous tool batch.
         // Flush the last uncheckpointed tokens before switching reply segments.
         const current = this.get(chat.id)
-        if (completedReply || message.contextWindow || message.liveText || message.subagents?.length || message.activities?.some(entry => entry.tool || !transientPhases.has(entry.message))) {
+        if (completedReply || message.toolCalls?.length || message.contextWindow || message.liveText || message.subagents?.length || message.activities?.some(entry => entry.tool || !transientPhases.has(entry.message))) {
           message.text = completedReply ?? (message.liveText?.trim() || '')
           putReply(current.messages, replyAfterId, message)
           if (message.text) {
@@ -651,7 +651,7 @@ export class Manager {
         checkpoint = 0
       }
       const onActivity = (label: string) => {
-        if (!signal.aborted && appendActivity(message, label)) saveProgress()
+        if (!signal.aborted && appendManagerActivity(message, label)) saveProgress()
       }
       const onText = (delta: string) => {
         if (!delta || signal.aborted) return
