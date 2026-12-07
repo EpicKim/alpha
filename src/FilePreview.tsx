@@ -63,6 +63,10 @@ export function FilePreview({ path, workspace, line, attachmentUrl, fromLink = f
   </PreviewModal>
 }
 
+function servicePort(url: URL | Location) {
+  return url.port || (url.protocol === 'https:' ? '443' : '80')
+}
+
 export function PreviewLink({ href, title, children, attachmentUrl }: {
   href: string; title?: string; children: ReactNode; attachmentUrl?: string
 }) {
@@ -72,6 +76,15 @@ export function PreviewLink({ href, title, children, attachmentUrl }: {
     return <a href={href} title={title} aria-haspopup="dialog">{children}</a>
   }
   const web = !attachmentUrl && /^(?:https?:\/\/|\/\/|#)/i.test(href)
+  const url = web ? URL.parse(href, window.location.href) : null
+  const http = url && (url.protocol === 'http:' || url.protocol === 'https:')
+  const loopback = http && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+  if (http && !loopback && url.origin !== window.location.origin) {
+    return <a href={url.href} title={title} target="_blank" rel="noopener noreferrer">{children}</a>
+  }
+  // Keep Alpha's own service isolated, including when reached through another loopback alias.
+  const sandbox = loopback && servicePort(url) !== servicePort(window.location)
+    ? 'allow-scripts allow-forms allow-same-origin' : 'allow-scripts allow-forms'
   const external = web || (!attachmentUrl && /^(?:mailto|tel):/i.test(href))
   const position = !external && !attachmentUrl && /(?::(\d+)(?::\d+)?|#L(\d+)(?:-L?\d+)?)$/i.exec(href)
   const path = (position ? href.slice(0, position.index) : href).replace(/^\/(?=[a-z]:\/)/i, '')
@@ -88,7 +101,7 @@ export function PreviewLink({ href, title, children, attachmentUrl }: {
       }}>{children}</button>}
     {open && (external ? <PreviewModal title={title || (typeof children === 'string' ? children : href)} onClose={() => setOpen(false)}
       headingAside={<a className="preview-modal-action" href={href} target="_blank" rel="noopener noreferrer">{web ? t('在新标签页打开', 'Open in new tab') : t('打开链接', 'Open link')}</a>}>
-      {web ? <iframe className="web-preview" title={t('网页预览', 'Web preview')} sandbox="allow-scripts allow-forms" referrerPolicy="no-referrer" src={href} />
+      {web ? <iframe className="web-preview" title={t('网页预览', 'Web preview')} sandbox={sandbox} referrerPolicy="no-referrer" src={href} />
         : <p className="file-preview-note">{href}</p>}
     </PreviewModal> : <FilePreview path={path} workspace={workspace} line={line} attachmentUrl={attachmentUrl} fromLink={!attachmentUrl} onClose={() => setOpen(false)} />)}
   </>
