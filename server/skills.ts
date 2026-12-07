@@ -106,7 +106,6 @@ export function skillTools(catalog: Skill[]): PromptTool[] {
   const parameters = Type.Object({ id: Type.String() })
   const tool: PromptTool<typeof parameters> = {
     name: 'read_skill', label: '读取 Skill', description: 'Read the instructions of an available skill by ID.', parameters,
-    promptGuidelines: ['用户指定可用 Skill 或任务匹配其描述时，使用 read_skill 并传入对应 id。相对路径以 Skill 所在目录为基准。'],
     skillCatalog: skills.map(({ id, description, file }) => ({ id, description, location: file })),
     async execute(_call, { id }, signal) {
       const skill = skills.find(item => item.id === id)

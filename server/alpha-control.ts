@@ -41,11 +41,6 @@ export function alphaControlTool(store: Store, workspace: string | undefined, ro
         throw new HttpError(400, '工作区名称和任务必须是文本。')
       return args
     },
-    promptGuidelines: [
-      '用户提出与当前上下文明确无关的独立需求时，在执行需求前调用 alpha_control 的 chat.create，自动转交当前消息及附件到同项目的新会话。追问、补充、纠正、回答问题、查询进度、继续任务或无法确定关联时留在当前会话。首次消息不转交；同一批工具中仅调用此操作，成功后原会话结束处理。',
-      '用户明确开始独立新项目时用 alpha_control 的 workspace.create 并提供 task；当前项目开发和已初始化项目的交接任务在原工作区完成，不重复创建。仅讨论或先要方案时不创建；项目归属不明时先澄清。',
-      '按 workspace.create 回执报告是否初始化成功；taskStarted 为真时说明 Agent 已开始工作，后续在对应项目交付。',
-    ],
     async execute(_id, args, signal) {
       signal?.throwIfAborted()
       const { action, key, value, name, task } = args as Static<typeof parameters>

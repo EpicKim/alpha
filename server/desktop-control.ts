@@ -211,7 +211,6 @@ function createMacDesktopTools(provider: string, supportsImages: boolean | undef
   const tool: PromptTool<typeof macParameters> = {
     name: 'computer_use', label: '操作本机窗口', executionMode: 'sequential',
     parameters: macParameters,
-    promptGuidelines: ['本机窗口只能由执行者使用获准的桌面工具操作；工具不可用、被拒绝或读图失败时停止，不改用其他工具或委派。不要重复未核实的输入。'],
     description,
     async execute(_id, input, toolSignal) {
       const signal = toolSignal ? AbortSignal.any([toolSignal, turn]) : turn

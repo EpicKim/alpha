@@ -476,10 +476,6 @@ Body of ${id}`)
         assert.equal(req.image.parameters.properties.prompt.type, 'string')
         assert.equal(req.image.parameters.properties.reference.type, 'string')
       } else assert.equal(req.image, undefined)
-      assert.ok(req.instructions.includes('实际修改后，按用户使用的入口验证交付'))
-      assert.equal(req.instructions.includes('网页用 browser_use'), role.startsWith('specialist'))
-      assert.equal(req.instructions.includes('本机窗口只能由执行者'), role.startsWith('specialist'))
-      assert.ok(req.instructions.includes('使用 read_skill 并传入对应 id'))
       for (const id of skillIds) {
         const entry = JSON.stringify({ id, description: 'Use ' + id, location: join(cwd, 'skills', id, 'SKILL.md') })
         assert.ok(req.instructions.includes(entry))
@@ -518,7 +514,7 @@ Body of ${id}`)
   await executeAgent({ agent: 'pi', prompt: 'case-specialist1', cwd, signal, onSubagent })
   for (const { tools, instructions } of requests.slice(checkFrom)) {
     assert.deepEqual(tools.toSorted(), ['edit_file', 'read_file', 'run_terminal', 'write_file'])
-    assert.doesNotMatch(instructions, /MEMORY\.md|网页用 browser_use|<available_skills>|本机窗口只能由执行者/)
+    assert.doesNotMatch(instructions, /MEMORY\.md|<available_skills>/)
   }
   updateCapability('alpha', 'computer_use', false)
   updateCapability('alpha', 'memory', false)
@@ -1091,6 +1087,5 @@ for (const workspaceBound of [false, true]) test(`new project handoff from ${wor
     assert.match(child.messages[0].text, /不要为本次交接重复创建项目/)
     assert.ok(requests.every(item => item.tools.includes('alpha_control')))
     assert.ok(requests.every(item => !/工作区 Agent，名称为|the primary agent/.test(item.instructions)))
-    assert.ok(requests.every(item => item.instructions.includes('当前项目开发和已初始化项目的交接任务在原工作区完成，不重复创建')))
   } finally { await manager.shutdown(); runner.cancelAll(); store.close() }
 })

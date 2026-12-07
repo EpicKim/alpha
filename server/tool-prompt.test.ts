@@ -15,12 +15,12 @@ test('tool declarations stay out of system instructions, including external desc
   assert.equal(withToolInstructions('角色说明', []), '角色说明')
 })
 
-test('roles share deduplicated local rules and skill catalogs without duplicating tool definitions', () => {
+test('roles append only the available skill catalog', () => {
   const skill = { id: 'example', description: 'Example skill', location: '/skills/example/SKILL.md' }
-  const tools = [tool('read_file', { promptGuidelines: ['  共用规则。  ', ''] }),
-    tool('read_skill', { promptGuidelines: ['共用规则。', '读取技能。', '  '], skillCatalog: [skill] })]
-  const suffix = '\n\n<rules>\n- 共用规则。\n- 读取技能。\n</rules>\n\n<available_skills>\n' + JSON.stringify([skill]) + '\n</available_skills>'
+  const toolWithRules = { ...tool('read_file'), promptGuidelines: ['不应写入系统提示词。'] }
+  const tools = [toolWithRules, tool('read_skill', { skillCatalog: [skill] })]
+  const suffix = '\n\n<available_skills>\n' + JSON.stringify([skill]) + '\n</available_skills>'
   assert.equal(withToolInstructions('主 Agent', tools), '主 Agent' + suffix)
   assert.equal(withToolInstructions('subagent', tools), 'subagent' + suffix)
-  assert.equal(withToolInstructions('subagent', tools.slice(0, 1)), 'subagent\n\n<rules>\n- 共用规则。\n</rules>')
+  assert.equal(withToolInstructions('subagent', tools.slice(0, 1)), 'subagent')
 })

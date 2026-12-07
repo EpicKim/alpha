@@ -121,7 +121,6 @@ export function createWindowsDesktopTools(provider: string, supportsImages: bool
   const tool: PromptTool<typeof parameters> = {
     name: 'computer_use', label: '操作本机窗口', executionMode: 'sequential',
     parameters,
-    promptGuidelines: ['本机窗口只能由执行者使用获准的桌面工具操作；工具不可用、被拒绝或读图失败时停止，不改用其他工具或委派。'],
     description: text.description,
     async execute(_id, input, toolSignal) {
       const signal = toolSignal ? AbortSignal.any([toolSignal, turn]) : turn

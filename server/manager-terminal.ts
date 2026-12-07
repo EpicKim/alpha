@@ -20,11 +20,6 @@ function result(text: string, resultSummary: string) {
 export function managerTerminal(cwd: string): PromptTool<typeof parameters> {
   return {
     name: 'run_terminal', label: '执行终端命令', executionMode: 'sequential', parameters,
-    promptGuidelines: [
-      '当前模型 ID 和供应商配置来源可查环境变量 ALPHA_MODEL、ALPHA_PROVIDER。',
-      '实际修改后，按用户使用的入口验证交付，依据工具输出说明结果及未验证项。用户拒绝操作时停止。',
-      'Ask 模式仅可写工作区、临时目录和已授权目录；需要越界写入时，对同一条命令申请提权。',
-    ],
     description: (process.platform === 'win32'
       ? 'Run a command directly in the host Windows PowerShell 5.1 as the current user, from the selected workspace. '
       : 'Run a shell command outside the sandbox in YOLO mode or inside the workspace sandbox by default in Ask mode. ') +
