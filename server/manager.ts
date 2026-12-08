@@ -729,7 +729,7 @@ export class Manager {
             onReviewStart: reply => this.store.transaction(() => {
               const question = chat.workspacePath ? replyQuestion(reply) : undefined
               if (question) message.kind = 'question'
-              if (message.activities?.some(entry => entry.tool)) message.workspacePath = cwd
+              if (message.toolCalls?.length) message.workspacePath = cwd
               reviewRequestId = requestUser.id
               continueAfter(undefined, question ?? reply)
               const noticeLanguage = languageForReply === 'auto' ? displayLanguage(preferences[displayLanguageKey]) : languageForReply
@@ -751,7 +751,7 @@ export class Manager {
         }
       })
       signal.throwIfAborted()
-      if (message.activities?.some(entry => entry.tool)) message.workspacePath = cwd
+      if (message.toolCalls?.length) message.workspacePath = cwd
       if ((plan.kind === 'save' || plan.kind === 'launch' || plan.kind === 'reuse') && turn.queued.length) {
         const latest = turn.queued.splice(0).at(-1)!
         clearTimeout(progressTimer)

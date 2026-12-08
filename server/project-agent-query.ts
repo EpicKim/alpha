@@ -102,9 +102,18 @@ export async function queryProjectAgents(store: Store, id?: string, includeGit =
       const chat = store.chat(chatId)!
       const start = chat.messages.findLastIndex(message => message.role === 'user')
       const request = chat.messages[start]
-      const calls = chat.messages.slice(start + 1).flatMap(message => {
+      const calls = (request ? chat.messages.slice(start + 1) : []).flatMap(message => {
         const records = message.toolCalls ?? (message.activities ?? []).flatMap(({ at, tool }) => tool ? [managerCallPreview(at, tool)] : [])
-        return records.map(call => ({ ...call, messageId: message.id }))
+        const active = chat.status === 'pending' && chat.activeAssistantId === message.id
+        return records.map(record => {
+          let call = record
+          if (record.state === 'running' && !active) {
+            // Transfers settle activities directly. Interrupted replies have no terminal event.
+            const tool = message.activities?.find(entry => entry.tool?.id === record.id)?.tool
+            call = tool && tool.state !== 'running' ? managerCallPreview(record.at, tool) : { ...record, state: 'cancelled' }
+          }
+          return { ...call, messageId: message.id }
+        })
       })
       const page = calls.slice(offset, offset + 25)
       return { id, chatId, request: request ? { id: request.id, text: questionPreview(request.text), at: request.createdAt } : null,

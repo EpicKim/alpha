@@ -235,3 +235,28 @@ test('session pages retain all calls after the live activity window rolls over',
   }
   assert.deepEqual(summaries, Array.from({ length: 65 }, (_, i) => String(i)))
 })
+
+test('session query distinguishes live, transferred and interrupted calls', async t => {
+  const { store, chat } = await fixture(t)
+  const reply = chat.messages[0]
+  const emit = toolReporter(label => appendManagerActivity(reply, label), 'transfer')
+  emit('move', 'alpha_control', 'running', 'start')
+  emit('read', 'read_file', 'running', 'start')
+  const tool = projectAgentTool(store)
+  const lookup = async () => {
+    const result = await tool.execute('lookup', { id: chat.id, chatId: chat.id })
+    return JSON.parse((result.content[0] as { text: string }).text)
+  }
+  chat.messages = [reply]
+  store.saveChat(chat)
+  assert.equal((await lookup()).totalCalls, 0)
+  chat.messages.unshift({ id: 'ask', role: 'user', text: 'inspect', createdAt: chat.updatedAt })
+  store.saveChat({ ...chat, status: 'pending', activeAssistantId: reply.id })
+  assert.equal((await lookup()).calls[1].state, 'running')
+  Object.assign(reply.activities![0].tool!, { state: 'succeeded', resultSummary: 'continued in a new chat' })
+  store.saveChat(chat)
+  const page = await lookup()
+  assert.equal(page.calls[0].state, 'succeeded')
+  assert.equal(page.calls[0].resultSummary, 'continued in a new chat')
+  assert.equal(page.calls[1].state, 'cancelled')
+})
