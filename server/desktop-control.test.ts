@@ -374,14 +374,20 @@ test('macOS shows one window indicator per turn and closes it with the turn', as
   let started = 0, ended = 0
   const { run, turn } = session(t, {
     overlay: () => { started++; return { write: line => { events.push(line) }, async end() { ended++ } } },
-    invoke: async request => request.action === 'apps' ? { apps: [] } : reply(1, request.app ?? app),
+    invoke: async request => {
+      if (request.action === 'apps') return { apps: [] }
+      const observed = reply(1, request.app ?? app)
+      // The same app can present a different window after open.
+      if (request.action !== 'open') observed.frame!.windowId = 43
+      return observed
+    },
   })
   await run({ action: 'apps' })
   assert.deepEqual(events, [], 'listing apps alone never marks a window')
   viewOf(await run(open))
   const fresh = viewOf(await run({ action: 'inspect', app }))
   await run({ action: 'click', app, view: fresh, index: 1 })
-  assert.deepEqual(events, Array(3).fill('frame 12 20 50 40'))
+  assert.deepEqual(events, ['track 17 42', 'track 17 43', 'track 17 43'])
   assert.equal(started, 1)
   turn.abort()
   assert.equal(ended, 1)

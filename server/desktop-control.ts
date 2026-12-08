@@ -310,7 +310,7 @@ function createMacDesktopTools(provider: string, supportsImages: boolean | undef
         // The indicator follows the controlled window and stays for the whole turn:
         // the model spends most of its time reading, not typing.
         if (!overlay) overlay = deps.overlay?.() ?? (deps.invoke ? undefined : startOverlay())
-        overlay?.write(`frame ${frame.x} ${frame.y} ${frame.width} ${frame.height}`)
+        overlay?.write(`track ${frame.pid} ${frame.windowId}`)
         const elements = new Map(reply.elements.map(e => [e.id, e]))
         const view = randomUUID()
         last = { view, frame, elements }

@@ -3,13 +3,13 @@
 // driving. The panel ignores mouse events and never becomes key, so click hit-testing
 // and keyboard focus stay with the controlled app, and the per-window capture of that
 // window never includes it.
-// Reads lines on stdin: frame <x> <y> <width> <height> in Quartz global points.
+// Reads lines on stdin: track <pid> <windowID>.
 // EOF fades out and exits.
 import AppKit
 
 let padding: CGFloat = 42
 
-final class Panel: NSWindow {
+final class Panel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 }
@@ -86,9 +86,18 @@ final class GlowView: NSView {
 }
 
 let app = NSApplication.shared
-app.setActivationPolicy(.accessory)
+// The indicator may order its panel but must never activate its own process.
+app.setActivationPolicy(.prohibited)
 var panel: Panel?
 var closing = false
+var visibilityCheck: Timer?
+var target: (pid: pid_t, id: CGWindowID)?
+// AXWindowMoved is delivered at the end of a drag. Subscribe to the WindowServer
+// geometry changes for this one window to receive the intermediate positions.
+private typealias WindowCallback = @convention(c) (UInt32, UnsafeRawPointer?, Int, UnsafeMutableRawPointer?) -> Void
+@_silgen_name("CGSMainConnectionID") private func mainConnection() -> Int32
+@_silgen_name("CGSRegisterNotifyProc") private func registerWindowEvent(_ callback: WindowCallback, _ event: UInt32, _ context: UnsafeMutableRawPointer?) -> Int32
+@_silgen_name("CGSRequestNotificationsForWindows") private func watchWindows(_ connection: Int32, _ ids: UnsafePointer<CGWindowID>, _ count: Int32) -> Int32
 
 // Quartz global points count y from the top of the main display, AppKit from the
 // bottom of it, so a window frame from the capture helper has to be flipped here.
@@ -101,10 +110,13 @@ func show(_ quartz: CGRect) {
     guard !closing else { return }
     let frame = appKitRect(quartz).insetBy(dx: -padding, dy: -padding)
     if let panel {
-        if panel.frame != frame { panel.setFrame(frame, display: true) }
+        if panel.frame != frame { panel.setFrame(frame, display: false) }
+        if !panel.isVisible { panel.orderFrontRegardless() }
         return
     }
-    let created = Panel(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+    let created = Panel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    created.animationBehavior = .none
+    created.hidesOnDeactivate = false // The target app owns focus, never this panel.
     created.isOpaque = false
     created.backgroundColor = .clear
     created.hasShadow = false
@@ -128,11 +140,42 @@ func show(_ quartz: CGRect) {
 func finish() {
     guard !closing else { return }
     closing = true
-    guard let panel else { exit(0) }
+    visibilityCheck?.invalidate()
+    guard let panel, panel.isVisible else { exit(0) }
     NSAnimationContext.runAnimationGroup({ context in
         context.duration = 0.3
         panel.animator().alphaValue = 0
     }, completionHandler: { exit(0) })
+}
+
+func refreshTarget() {
+    guard let target, !closing else { return }
+    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid else {
+        visibilityCheck?.invalidate()
+        visibilityCheck = nil
+        if let panel, panel.isVisible { panel.orderOut(nil) }
+        return
+    }
+    // A sibling can cover the target without moving it. Dock animations can also
+    // end without another geometry event. Reconcile while the target app is active.
+    if visibilityCheck == nil {
+        let timer = Timer(timeInterval: 0.25, repeats: true) { _ in refreshTarget() }
+        RunLoop.main.add(timer, forMode: .common)
+        visibilityCheck = timer
+    }
+    // WindowServer lists windows front to back, as in the capture helper.
+    guard let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]],
+          let row = rows.first(where: {
+              $0[kCGWindowOwnerPID as String] as? pid_t == target.pid &&
+              $0[kCGWindowLayer as String] as? Int == 0 &&
+              ($0[kCGWindowAlpha as String] as? Double ?? 1) > 0
+          }), row[kCGWindowNumber as String] as? CGWindowID == target.id,
+          let bounds = row[kCGWindowBounds as String] as? NSDictionary,
+          let rect = CGRect(dictionaryRepresentation: bounds), !rect.isEmpty else {
+        if let panel, panel.isVisible { panel.orderOut(nil) }
+        return
+    }
+    show(rect)
 }
 
 func handle(_ line: String) {
@@ -141,12 +184,42 @@ func handle(_ line: String) {
         return
     }
     let words = line.split(separator: " ")
-    guard words.first == "frame", words.count == 5,
-          let x = Double(words[1]), let y = Double(words[2]),
-          let width = Double(words[3]), let height = Double(words[4]),
-          x.isFinite, y.isFinite, width.isFinite, height.isFinite,
-          width > 0, height > 0 else { return }
-    show(CGRect(x: x, y: y, width: width, height: height))
+    guard words.first == "track", words.count == 3,
+          let pid = pid_t(words[1]), let id = CGWindowID(words[2]) else { return }
+    if target?.pid != pid || target?.id != id {
+        var window = id
+        target = (pid, id)
+        guard watchWindows(mainConnection(), &window, 1) == 0 else {
+            target = nil
+            visibilityCheck?.invalidate()
+            visibilityCheck = nil
+            panel?.orderOut(nil)
+            return
+        }
+    }
+    refreshTarget()
+}
+
+// Close, move, resize, order, unhide and hide. The callback payload starts with
+// the window ID. Drop queued events for an old target after a window switch.
+private let windowChanged: WindowCallback = { _, payload, length, _ in
+    guard let payload, length >= MemoryLayout<CGWindowID>.size else { return }
+    let id = payload.loadUnaligned(as: CGWindowID.self)
+    DispatchQueue.main.async {
+        if target?.id == id { refreshTarget() }
+    }
+}
+for event: UInt32 in [804, 806, 807, 808, 815, 816] {
+    guard registerWindowEvent(windowChanged, event, nil) == 0 else { exit(1) }
+}
+let workspace = NSWorkspace.shared.notificationCenter
+workspace.addObserver(forName: NSWorkspace.didDeactivateApplicationNotification, object: nil, queue: .main) { note in
+    if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+       app.processIdentifier == target?.pid { panel?.orderOut(nil) }
+}
+for notification in [NSWorkspace.didActivateApplicationNotification, NSWorkspace.didHideApplicationNotification,
+                     NSWorkspace.didUnhideApplicationNotification, NSWorkspace.activeSpaceDidChangeNotification] {
+    workspace.addObserver(forName: notification, object: nil, queue: .main) { _ in refreshTarget() }
 }
 
 Thread.detachNewThread {
