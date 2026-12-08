@@ -1,0 +1,49 @@
+#!/bin/bash
+set -eu
+cd "$(dirname "$0")"
+root=$(pwd -P)
+electron="$root/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron"
+logdir="$root/output/launcher"
+mkdir -p "$logdir"
+command -v node >/dev/null && [[ -x "$electron" ]] || { echo 'Install Node.js and run npm ci first.' >&2; exit 1; }
+
+listener() { lsof -nP -t -iTCP:5566 -sTCP:LISTEN 2>/dev/null | sort -u; }
+owned_server() {
+  local args
+  args=$(ps -ww -p "$1" -o command=) || return 1
+  case "$args" in
+    *' --import tsx server/index.ts'|*"$root/node_modules/tsx/dist/"*' server/index.ts')
+      lsof -a -p "$1" -d cwd -Fn 2>/dev/null | grep -Fxq "n$root" ;;
+    *) return 1 ;;
+  esac
+}
+old=$(listener)
+if [[ -n "$old" ]] && ! owned_server "$old"; then
+  echo 'Port 5566 is occupied by another process.' >&2; exit 1
+fi
+stop() {
+  local pid=$1 i
+  kill -TERM "$pid" 2>/dev/null || return 0
+  for ((i=0; i<50; i++)); do
+    kill -0 "$pid" 2>/dev/null || return 0
+    sleep 0.1
+  done
+  kill -KILL "$pid" 2>/dev/null || true
+}
+while read -r pid args; do
+  [[ "$args" != "$electron ." ]] || stop "$pid"
+done < <(ps -axww -o pid=,command=)
+[[ -z "$old" ]] || stop "$old"
+nohup node --import tsx server/index.ts </dev/null >"$logdir/service.log" 2>&1 &
+server=$!
+for ((i=0; i<30; i++)); do
+  kill -0 "$server" 2>/dev/null || break
+  if curl -fsS --max-time 1 http://127.0.0.1:5566/ >/dev/null 2>&1 && [[ $(listener) == "$server" ]]; then
+    nohup "$electron" . </dev/null >"$logdir/desktop.log" 2>&1 &
+    exit 0
+  fi
+  sleep 1
+done
+stop "$server"
+echo "Service startup failed. See $logdir/service.log" >&2
+exit 1
