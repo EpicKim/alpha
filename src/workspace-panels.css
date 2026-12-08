@@ -40,6 +40,7 @@
   height: var(--mgr-tool-size);
   grid-template-rows: calc(var(--mgr-tool-size) - 2px) minmax(0, 0fr);
   border-radius: calc(var(--mgr-tool-size) / 2);
+  transition-property: width, border-radius;
 }
 .workspace-panel-heading {
   display: flex;

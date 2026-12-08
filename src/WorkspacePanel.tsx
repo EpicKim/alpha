@@ -30,10 +30,12 @@ interface WorkspacePanelProps {
 
 export function WorkspacePanel({ className, label, icon: Icon, expanded, onToggle, onHeadingContextMenu, detail, title, children }: WorkspacePanelProps) {
   const panel = useRef<HTMLElement>(null)
+  const content = useRef<HTMLDivElement>(null)
   const visibleHeight = useRef(0)
   const heightAnimation = useRef<Animation | null>(null)
   const bodyId = useId()
   const [keepContent, setKeepContent] = useState(expanded)
+  const [exitSize, setExitSize] = useState<{ width: number; height: number }>()
   const [animate, setAnimate] = useState(false)
   useLayoutEffect(() => {
     const element = panel.current!
@@ -70,6 +72,7 @@ export function WorkspacePanel({ className, label, icon: Icon, expanded, onToggl
 
   useEffect(() => {
     if (expanded) {
+      setExitSize(undefined)
       setKeepContent(true)
       return
     }
@@ -77,7 +80,9 @@ export function WorkspacePanel({ className, label, icon: Icon, expanded, onToggl
     let current = true
     const transitions = panel.current?.getAnimations() ?? []
     void Promise.allSettled(transitions.map(animation => animation.finished)).then(() => {
-      if (current) setKeepContent(false)
+      if (!current) return
+      setKeepContent(false)
+      setExitSize(undefined)
     })
     return () => { current = false }
   }, [expanded])
@@ -97,7 +102,12 @@ export function WorkspacePanel({ className, label, icon: Icon, expanded, onToggl
         onHeadingContextMenu({ x: rect.left, y: rect.bottom })
       })}
       onClick={() => {
-        // Enable motion only for an explicit toggle, never while restoring a workspace.
+        // Clip the outgoing contents at their current size so the file list, tree and
+        // preview don't have to lay out again at every intermediate panel width.
+        if (expanded && content.current) {
+          const { width, height } = content.current.getBoundingClientRect()
+          setExitSize({ width, height })
+        }
         setAnimate(true)
         onToggle()
       }}>
@@ -106,7 +116,7 @@ export function WorkspacePanel({ className, label, icon: Icon, expanded, onToggl
         <strong>{label}</strong>{detail && <small title={detail}>{detail}</small>}<ChevronDown size={14} />
       </span>
     </button>
-    <div className="workspace-panel-content" id={bodyId} inert={!expanded}>
+    <div ref={content} className="workspace-panel-content" id={bodyId} inert={!expanded} style={expanded ? undefined : exitSize}>
       {(expanded || keepContent) && children}
     </div>
   </aside>
