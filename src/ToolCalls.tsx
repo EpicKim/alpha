@@ -38,7 +38,7 @@ export function ToolRow({ tool, message, at, active, status }: {
   const duration = tool.durationMs
   return <details className="agent-tool" data-state={state} onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>
-      <Icon size={15} aria-hidden="true" /><span className="agent-tool-label">{tool.name === 'edit_file' ? t('编辑', 'Edit') : tool.name}</span>
+      <Icon size={15} aria-hidden="true" /><span className="agent-tool-label">{tool.name}</span>
       {preview && <code className="agent-target">{preview}</code>}
       {tool.diff && <><span className="agent-added" aria-label={t(`新增 ${tool.diff.added} 行`, `${tool.diff.added} lines added`)}>+{tool.diff.added}</span>
         <span className="agent-deleted" aria-label={t(`删除 ${tool.diff.deleted} 行`, `${tool.diff.deleted} lines deleted`)}>−{tool.diff.deleted}</span></>}

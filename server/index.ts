@@ -171,10 +171,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
   }
   if (pathname === '/api/capabilities') {
     if (method === 'GET') return json(res, 200, capabilitySettings())
-    if (method === 'PUT') {
-      const { role, id, enabled } = await readObject(req)
-      return json(res, 200, updateCapability(role, id, enabled))
-    }
+    if (method === 'PUT') return json(res, 200, updateCapability(await readObject(req)))
     throw new HttpError(405, '不支持此请求方法。')
   }
   if (pathname === '/api/manager/skill-options' && method === 'GET') {

@@ -1,42 +1,5 @@
-.capability-settings {
-  max-width: 800px;
-  overflow: hidden;
-}
-
-.capabilities-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 14px;
-}
-
-.capabilities-table th {
-  text-align: left;
-  font-weight: 500;
-}
-
-.capabilities-table thead {
-  color: var(--muted);
-  background: var(--wash);
-  font-size: 12px;
-}
-
-.capabilities-table thead th { padding-block: 8px; }
-.capabilities-table th:first-child { padding-left: 20px; }
-.capabilities-table th:not(:first-child), .capabilities-table td {
-  width: 100px;
-  text-align: center;
-}
-.capabilities-table :is(th, td):last-child { padding-right: 20px; }
-.capabilities-table tbody tr + tr { border-top: 1px solid var(--line); }
-.capabilities-table tbody tr:hover { background: var(--wash); }
-.capabilities-table .skill-switch {
-  min-width: 48px;
-  min-height: 46px;
-  justify-content: center;
-}
-.capability-unavailable, .capability-settings > p {
-  font-size: 12px;
-  color: var(--muted);
-}
-.capability-settings > p { padding: 16px 20px; }
+.capability-name { display: grid; gap: 3px; }
+.capability-name strong { font-size: 14px; font-weight: 500; }
+.capability-name code { color: var(--muted); font-size: 12px; }
+.capability-settings > p { padding: 16px 20px; color: var(--muted); }
 .capability-settings > [role='alert'] { color: #a13535; }

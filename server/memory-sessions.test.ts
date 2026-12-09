@@ -385,14 +385,13 @@ test('manager and Runner specialist share durable memory across workspaces and f
       assert.equal(requests.length, 1)
       assertFirstRequest(requests.splice(0)[0], [seed])
 
-      updateCapability('alpha', 'memory', false)
+      updateCapability({ id: 'memory', enabled: false })
       replies.push(JSON.stringify({ kind: 'direct', input: 'Read preferences.', text: 'Reading preferences.' }),
         'Read-only memory received.')
       await freshChat('read-only-memory', 'Read-only memory received.')
       assert.equal(requests.length, 2)
       for (const request of requests.splice(0)) assertSnapshot(request, [seed], false)
 
-      updateCapability('subagent', 'memory', false)
       replies.push({ id: 'delegate', name: 'spawn_agent', args: { task: 'Read preferences.' } }, 'Helper finished.')
       await runSpecialist('Read preferences with the tool disabled.', 'Specialist finished.')
       const readOnlyRequests = requests.splice(0)

@@ -19,7 +19,8 @@ import { InputRequired } from './clarification.js'
 import { Store } from './store'
 import { replyLanguageKey } from '../shared/alpha-settings'
 import { alphaControlTool } from './alpha-control'
-import { capabilities, supportsCapability } from '../shared/capabilities'
+import { setSettingEnabled } from './switch-settings'
+import { capabilities } from '../shared/capabilities'
 import { capabilitySettings, updateCapability } from './capability-settings'
 import { currentTool } from './tool-activity.js'
 import type { ToolCall } from '../shared/tool-call.js'
@@ -69,6 +70,19 @@ async function fixtureDir(t: TestContext) {
   t.after(() => rm(dir, { recursive: true, force: true }))
   return dir
 }
+
+test('shared capability settings reject role-scoped writes and ignore unlisted switches', async t => {
+  const dir = await fixtureDir(t)
+  setEnv(t, { ALPHA_DATA_DIR: dir })
+  new Store(dir, []).close()
+  setSettingEnabled('disabled-tool:', 'read_file', false)
+  const saved = updateCapability({ id: 'browser_use', enabled: false })
+  assert.deepEqual(saved.disabled, ['browser_use'])
+  for (const role of ['alpha', 'subagent']) {
+    assert.throws(() => updateCapability({ role, id: 'browser_use', enabled: true }), { status: 400 })
+    assert.deepEqual(capabilitySettings(), saved)
+  }
+})
 
 test('Pi executes a real SDK tool loop using imported settings after the source changes', async (t) => {
   const dir = await fixtureDir(t)
@@ -198,11 +212,11 @@ experimental_bearer_token="${key}"`
     if (call) calls.push(call)
   } }), '任务完成')
   assert.equal(activities[0], '正在请求模型')
-  assert.ok(activities.includes('正在写入文件 draft.txt'))
-  assert.ok(activities.includes('写入文件 draft.txt（已完成）'))
+  assert.ok(activities.includes('正在write_file draft.txt'))
+  assert.ok(activities.includes('write_file draft.txt（已完成）'))
   assert.doesNotMatch(activities.join('\n'), /workflow artifact|rotated-key|任务完成/)
   assert.deepEqual(calls.map(call => [call.state, call.label, call.target]), [
-    ['running', '写入文件', 'draft.txt'], ['succeeded', '写入文件', 'draft.txt'],
+    ['running', 'write_file', 'draft.txt'], ['succeeded', 'write_file', 'draft.txt'],
   ])
   assert.equal(calls[0].id, calls[1].id)
   assert.deepEqual(JSON.parse(calls[0].argumentPreview!), { path: 'draft.txt', content: 'workflow artifact' })
@@ -254,7 +268,7 @@ experimental_bearer_token="${key}"`
   assert.deepEqual(liveText, [])
   const live: LiveManager = { choice: { agent: 'pi', model: 'same-name', source: 'codex' } }
   const result = await liveManager.run(live, () => askPlanner('pi', 'Respond directly.', '切换来源测试', request.signal, cwd, message => {
-    if (message.startsWith('正在读取文件')) live.choice = { agent: 'pi', model: 'same-name', source: 'claude' }
+    if (message.startsWith('正在read_file')) live.choice = { agent: 'pi', model: 'same-name', source: 'claude' }
   }, []))
   assert.equal(result, 'Claude 回复')
   assert.deepEqual(requests.slice(-2).map(({ url, auth, model }) => [url, auth, model]), [
@@ -274,7 +288,7 @@ experimental_bearer_token="${key}"`
     chatId: 'switch', browserTools: [],
     desktopFactory: () => [{ name: 'fixture_window', label: '模拟窗口', parameters: Type.Object({}), description: 'Registration only',
       async execute() { throw new Error('unexpected call') } }],
-    onActivity(label) { if (label.startsWith('正在读取文件')) nonvisual.choice = { agent: 'pi', model: 'same-name', source: 'claude' } },
+    onActivity(label) { if (label.startsWith('正在read_file')) nonvisual.choice = { agent: 'pi', model: 'same-name', source: 'claude' } },
   }))
   assert.equal(switched, 'Claude 回复')
   assert.match(requests.at(-2)!.body, /fixture_window/)
@@ -314,7 +328,7 @@ experimental_bearer_token="${key}"`
         assert.ok(!signal.aborted)
         return [tool]
       }, onActivity(label) {
-        if (change === 'before-call' && label === '正在模拟窗口') live.choice = { ...live.choice!, source: 'claude' }
+        if (change === 'before-call' && label === '正在fixture_window') live.choice = { ...live.choice!, source: 'claude' }
       },
     }))
     if (change === 'none') {
@@ -483,7 +497,7 @@ Body of ${id}`)
         const entry = JSON.stringify({ id, description: 'Use ' + id, location: join(cwd, 'skills', id, 'SKILL.md') })
         assert.ok(req.instructions.includes(entry))
       }
-      assert.equal(req.tools.includes('alpha_control'), role === 'manager' && !req.child)
+      assert.equal(req.tools.includes('alpha_control'), role === 'manager')
       assert.equal(req.tools.includes('fixture_window'), role === 'manager')
       assert.equal(req.tools.includes('computer_use'), role.startsWith('specialist'))
       assert.ok(!['list_files', 'search_files', 'terminal_job'].some(name => req.tools.includes(name)))
@@ -493,7 +507,7 @@ Body of ${id}`)
     assert.equal(children.length, 2)
     assert.ok(children.some(req => req.input.includes('Body of ' + skillIds[role === 'specialist1' ? 1 : 0])))
     for (const { input, tools } of children) {
-      assert.deepEqual(tools.toSorted(), requests.find(req => !req.child && req.input.includes('case-' + role))!.tools.filter(name => name !== 'alpha_control').toSorted())
+      assert.deepEqual(tools.toSorted(), requests.find(req => !req.child && req.input.includes('case-' + role))!.tools.toSorted())
       assert.ok(input.includes('current-turn-context'))
       assert.ok(tools.includes('spawn_agent'))
       assert.ok(tools.includes('run_terminal'))
@@ -504,13 +518,9 @@ Body of ${id}`)
   await setImageRoute({ source: null })
 
   // Inspect the tool schemas actually sent to Pi, including inherited helper tools.
-  for (const id of Object.keys(capabilities)) {
-    if (supportsCapability('subagent', id)) updateCapability('subagent', id, false)
-  }
-  assert.throws(() => updateCapability('subagent', 'create_workflow', true))
-  assert.throws(() => updateCapability('subagent', 'alpha_control', true))
-  assert.throws(() => updateCapability('alpha', 'read_file', false))
-  assert.deepEqual(capabilitySettings().alpha, [])
+  for (const id of Object.keys(capabilities)) updateCapability({ id, enabled: false })
+  assert.throws(() => updateCapability({ id: 'read_file', enabled: false }))
+  assert.deepEqual(capabilitySettings().disabled.toSorted(), Object.keys(capabilities).toSorted())
   const signal = AbortSignal.timeout(15000)
   const onSubagent = () => () => {}
   const checkFrom = requests.length
@@ -519,18 +529,14 @@ Body of ${id}`)
     assert.deepEqual(tools.toSorted(), ['edit_file', 'read_file', 'run_terminal', 'write_file'])
     assert.doesNotMatch(instructions, /MEMORY\.md|<available_skills>/)
   }
-  updateCapability('alpha', 'computer_use', false)
-  updateCapability('alpha', 'memory', false)
-  updateCapability('alpha', 'alpha_control', false)
   const alphaStart = requests.length
   await executeManagerTask('pi', 'case-manager', cwd, signal, { chatId: 'caps', browserTools: [], onSubagent,
     workspacePath: cwd, controlTool: alphaControlTool(controlStore, cwd, cwd, () => { throw new Error('disabled project tool ran') }) })
   for (const { tools } of requests.slice(alphaStart)) {
-    assert.ok(tools.includes('read_file') && tools.includes('run_terminal'))
-    assert.ok(!tools.includes('computer_use') && !tools.includes('memory') && !tools.includes('alpha_control'))
+    assert.deepEqual(tools.toSorted(), ['edit_file', 'read_file', 'run_terminal', 'write_file'])
   }
-  updateCapability('subagent', 'computer_use', true)
-  assert.ok(!capabilitySettings().subagent.includes('computer_use') && capabilitySettings().alpha.includes('computer_use'))
+  updateCapability({ id: 'computer_use', enabled: true })
+  assert.ok(!capabilitySettings().disabled.includes('computer_use'))
 
 })
 

@@ -22,6 +22,7 @@ import {
   Puzzle,
   Plus,
   SlidersHorizontal,
+  ToggleRight,
   UserRound,
   Workflow as FlowIcon,
   X,
@@ -42,6 +43,7 @@ import { withWorkspacePaths, selectWorkspace, moveWorkspace, removeWorkspace, re
 import { syncWorkspaceHistory } from './workspace-history-sync'
 import { MemoryPage } from './MemoryPage'
 import { SkillsPage } from './SkillsPage'
+import { CapabilitiesPage } from './CapabilitiesPage'
 import { ManagerSettingsPage } from './ManagerSettingsPage'
 import './agent-markdown.css'
 import './agent-transcript.css'
@@ -76,6 +78,7 @@ export default function App() {
     { path: 'providers', title: t('供应商', 'Providers'), icon: Blocks },
     { path: 'memory', title: t('记忆', 'Memory'), icon: FilePenLine },
     { path: 'skills', title: 'Skills', icon: Puzzle },
+    { path: 'capabilities', title: t('能力', 'Capabilities'), icon: ToggleRight },
     { path: 'manager-settings', title: t('通用', 'General'), icon: SlidersHorizontal },
   ]
   const [route, setRoute] = useState(getRoute)
@@ -488,6 +491,7 @@ export default function App() {
           <SidebarTab active={page === 'skills' && !loading}>
             <SkillsPage />
           </SidebarTab>
+          {page === 'capabilities' && <CapabilitiesPage />}
           <SidebarTab active={page === 'profile'}>
             <UserProfile />
           </SidebarTab>

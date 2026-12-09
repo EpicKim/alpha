@@ -1,12 +1,12 @@
 import { t } from './locale'
 import { useId, useState, type ReactNode } from 'react'
 import { Activity, ChevronRight, CircleSmall, LoaderCircle } from 'lucide-react'
-import { transientPhases, type RunStatus, type SubagentOwner, type AgentActivity, type WorkflowSubagentRun } from '../shared/types'
+import { transientPhases, type RunStatus, type AgentActivity, type WorkflowSubagentRun } from '../shared/types'
 import { AgentMarkdown, CopyText } from './AgentMarkdown'
 import { QuestionExchange } from './RunQuestions'
 import { ToolRow } from './ToolCalls'
 
-interface TranscriptProps extends SubagentOwner {
+interface TranscriptProps {
   activities?: AgentActivity[]
   liveText?: string
   liveTextOffset?: number
@@ -29,8 +29,7 @@ export function WorkflowSubagentTranscript({ node, label, onAnswer, submitOnEnte
   for (const item of node.questions ?? []) {
     if (item.answer === undefined) break
     if (item.progressBeforeAnswer) {
-      turns.push(<AgentTranscript key={turnKey} {...item.progressBeforeAnswer} label={label}
-        subagents={node.subagents} />)
+      turns.push(<AgentTranscript key={turnKey} {...item.progressBeforeAnswer} label={label} />)
     }
     turns.push(<QuestionExchange key={item.id} item={item} alias={label} />)
     turnKey = 'after-' + item.id
@@ -45,7 +44,7 @@ export function WorkflowSubagentTranscript({ node, label, onAnswer, submitOnEnte
 }
 
 export function AgentTranscript({
-  activities = [], liveText = '', liveTextOffset = 0, output = '', active = false, status, label, subagents,
+  activities = [], liveText = '', liveTextOffset = 0, output = '', active = false, status, label,
 }: TranscriptProps) {
   const id = useId()
   const [expanded, setExpanded] = useState<boolean>()
@@ -63,9 +62,7 @@ export function AgentTranscript({
   let calls = 0
   let failures = 0
   let hasRunningTool = false
-  const delegatedCalls = new Set(subagents?.map(agent => agent.parentToolCallId))
   for (const [index, entry] of activities.entries()) {
-    if (entry.tool && delegatedCalls.has(entry.tool.id)) continue
     if (!entry.tool && transientPhases.has(entry.message)) continue
     const offset = Math.max(cursor, Math.min(text.length, (entry.textOffset ?? start) - start))
     if (offset > cursor) steps.push(<AgentMarkdown key={'text-' + cursor} text={text.slice(cursor, offset)} />)

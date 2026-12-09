@@ -68,6 +68,16 @@ test('opening a store leaves current tool settings authoritative', t => {
   assert.deepEqual(db.prepare("SELECT key FROM settings WHERE key GLOB 'disabled-capability:*' ORDER BY key").all().map(row => row.key), keys)
 })
 
+test('merges disabled role capabilities into shared tool switches', t => {
+  const { directory, db } = legacyDatabase(t)
+  const insert = db.prepare('INSERT INTO settings (key) VALUES (?)')
+  for (const key of ['alpha:memory', 'subagent:spawn', 'subagent:memory', 'alpha:alpha_control']) insert.run('disabled-capability:' + key)
+  new Store(directory, []).close()
+  assert.deepEqual(db.prepare("SELECT key FROM settings WHERE key GLOB 'disabled-tool:*' ORDER BY key").all().map(row => row.key),
+    ['disabled-tool:alpha_control', 'disabled-tool:memory', 'disabled-tool:spawn_agent'])
+  assert.equal(db.prepare("SELECT key FROM settings WHERE key GLOB 'disabled-capability:*'").get(), undefined)
+})
+
 test('renames stored browser activities while preserving page targets and message text', t => {
   const { directory, db } = legacyDatabase(t)
   const tool = { id: 'capture', name: 'ego_browser', state: 'succeeded', target: 'p2' }

@@ -1,3 +1,4 @@
+import { capabilities } from '../shared/capabilities'
 import { replyLanguageKey } from '../shared/alpha-settings'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
@@ -224,6 +225,12 @@ export class Store {
       if (!this.db.prepare("SELECT name FROM pragma_table_info('manager_chats') WHERE name = 'read_reply'").get())
         this.db.exec('ALTER TABLE manager_chats ADD COLUMN read_reply TEXT')
       this.db.exec("UPDATE OR REPLACE settings SET key='disabled-capability:alpha:alpha_control' WHERE key='disabled-capability:alpha:create_project'")
+      // Merge previous role switches conservatively: either disabled flag wins.
+      const mergeSwitch = this.db.prepare('UPDATE OR REPLACE settings SET key = ? WHERE key IN (?, ?)')
+      for (const id of Object.keys(capabilities)) {
+        const oldId = id === 'spawn_agent' ? 'spawn' : id
+        mergeSwitch.run('disabled-tool:' + id, 'disabled-capability:alpha:' + oldId, 'disabled-capability:subagent:' + oldId)
+      }
       migrateExecutors(this.db, existing)
       restoreToolErrors(this.db)
       renameBrowserActivities(this.db)

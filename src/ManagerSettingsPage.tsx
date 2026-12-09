@@ -1,9 +1,8 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { getPreference, setPreference, subscribePreferences } from './client-preferences'
 import { getLanguage, setLanguage, t } from './locale'
-import { Languages, Cable, GitCommitHorizontal, ShieldCheck, ToggleRight } from 'lucide-react'
+import { Languages, Cable, GitCommitHorizontal, ShieldCheck } from 'lucide-react'
 import type { ComputerUsePermissions, ComputerUseSettingsTarget, ManagerPermissions } from '../shared/file-access'
-import { CapabilitiesPage } from './CapabilitiesPage'
 import { McpSettings } from './McpSettings'
 import { api } from './workspace'
 import { GrantedAccess } from './GrantedAccess'
@@ -16,7 +15,6 @@ const sections = () => [
   { id: 'permissions', panel: 'permission-settings', label: t('权限', 'Permissions'), icon: ShieldCheck },
   { id: 'commit', panel: 'commit-settings', label: t('开发', 'Development'), icon: GitCommitHorizontal },
   { id: 'language', panel: 'language-settings', label: t('语言', 'Language'), icon: Languages },
-  { id: 'capabilities', panel: 'capability-settings', label: t('能力', 'Capabilities'), icon: ToggleRight },
 ] as const
 
 function CommitSwitch({ option }: { option: CommitOption }) {
@@ -199,6 +197,5 @@ export function ManagerSettingsPage({ initialSection, workspace }: { initialSect
     {section === 'language' && <LanguageSettings workspace={workspace} />}
     {section === 'permissions' && <div id="permission-settings"><PermissionSettings /></div>}
     <div id="commit-settings" hidden={section !== 'commit'}><CommitSettings /></div>
-    {section === 'capabilities' && <CapabilitiesPage />}
   </section>
 }
