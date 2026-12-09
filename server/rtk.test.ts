@@ -41,7 +41,13 @@ esac\n`, { mode: 0o755 })
 case "$1 $2" in
   'info rtk') echo 'rtk: stable 1.0.0 (bottled)' ;;
   'install rtk') echo 'rtk 1.0.0' > "${cellar}/version"; /bin/ln -s "${cellar}/rtk" "${bin}/rtk" ;;
-  'upgrade rtk') echo 'rtk 1.1.0' > "${cellar}/version" ;;
+  'upgrade rtk')
+    echo 'rtk 1.1.0' > "${cellar}/version"
+    if [ -f "${root}/unlink-rtk" ]; then /bin/rm "${bin}/rtk"; fi
+    if [ -f "${root}/fail-cleanup" ]; then
+      echo 'package manager cleanup log' >&2
+      exit 1
+    fi ;;
   *) exit 1 ;;
 esac\n`, { mode: 0o755 })
   const db = join(root, 'db')
@@ -59,7 +65,25 @@ esac\n`, { mode: 0o755 })
   store = new Store(db, [])
   assert.equal(store.rtkEnabled, true)
   await fs.writeFile(join(otherBin, 'brew'), '#!/bin/sh\nexit 1\n', { mode: 0o755 })
+  await fs.writeFile(join(root, 'fail-cleanup'), '')
   assert.deepEqual(await changeRtk(store, 'update'), { enabled: true, version: '1.1.0', channel: 'Homebrew' })
+  const updateFailure = { status: 502, message: 'RTK 更新失败，请重试。' }
+  for (const previous of ['1.1.0', '1.10.0', '1.1.0+build.2', 'unknown']) {
+    await fs.writeFile(join(cellar, 'version'), `rtk ${previous}`)
+    await assert.rejects(changeRtk(store, 'update'), updateFailure, previous)
+  }
+  await fs.writeFile(join(cellar, 'version'), 'rtk 1.1.0-rc.2')
+  assert.equal((await changeRtk(store, 'update')).version, '1.1.0')
+  // If brew unlinks its binary, a newer RTK from another prefix can appear on PATH.
+  const fallback = join(root, 'fallback', 'Cellar', 'rtk', 'test')
+  await fs.mkdir(fallback, { recursive: true })
+  await fs.writeFile(join(fallback, 'rtk'), '#!/bin/sh\necho "rtk 2.0.0"\n', { mode: 0o755 })
+  process.env.PATH += ':' + fallback
+  await fs.writeFile(join(root, 'unlink-rtk'), '')
+  await assert.rejects(changeRtk(store, 'update'), updateFailure)
+  await fs.unlink(join(root, 'unlink-rtk'))
+  await fs.symlink(join(cellar, 'rtk'), join(bin, 'rtk'))
+  await fs.unlink(join(root, 'fail-cleanup'))
   assert.equal(await rtkCommand('git status'), `'${bin}/rtk' git status`)
   for (const input of ['git status | wc -l', 'git status > out', 'git status && ls', 'rtk git status']) {
     assert.equal(await rtkCommand(input), input)
@@ -74,6 +98,7 @@ esac\n`, { mode: 0o755 })
   assert.equal((await changeRtk(store, 'update')).version, '1.1.0')
   await changeRtk(store, 'enable')
   await fs.unlink(join(bin, 'rtk'))
+  await fs.unlink(join(fallback, 'rtk'))
   assert.deepEqual(await readRtkStatus(store), { enabled: true })
   assert.deepEqual(await changeRtk(store, 'disable'), { enabled: false })
   assert.equal(store.rtkEnabled, false)

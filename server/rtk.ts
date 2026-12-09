@@ -39,7 +39,27 @@ function channelFor(path: string, target: string): RtkStatus['channel'] {
   if (!windows && dirname(target) === localBin) return 'RTK'
 }
 
-async function inspectRtk(enabled: boolean): Promise<{ status: RtkStatus; target?: string }> {
+// Ignore build metadata when comparing release precedence.
+function newerRelease(before: string, after: string) {
+  const release = /^(\d+\.\d+\.\d+)(?:-([\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*))?(?:\+[\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*)?$/
+  const old = release.exec(before), next = release.exec(after)
+  if (!old || !next) return false
+  const core = next[1].localeCompare(old[1], 'en', { numeric: true })
+  if (core !== 0) return core > 0
+  if (!old[2] || !next[2]) return !!old[2] && !next[2]
+  const left = old[2].split('.'), right = next[2].split('.')
+  for (let i = 0; i < Math.min(left.length, right.length); i++) {
+    const a = left[i], b = right[i]
+    if (a === b) continue
+    const numericA = /^\d+$/.test(a), numericB = /^\d+$/.test(b)
+    if (numericA && numericB) return BigInt(b) > BigInt(a)
+    if (numericA !== numericB) return numericA
+    return b > a
+  }
+  return right.length > left.length
+}
+
+async function inspectRtk(enabled: boolean): Promise<{ status: RtkStatus; path?: string; target?: string }> {
   const path = await executable('rtk')
   if (!path) return { status: { enabled } }
   const target = await realpath(path)
@@ -47,9 +67,9 @@ async function inspectRtk(enabled: boolean): Promise<{ status: RtkStatus; target
   try {
     const { stdout } = await exec(target, ['--version'], options)
     const version = /^rtk\s+(\d+\.\d+\.\d+[^\s]*)$/i.exec(stdout.trim())?.[1]
-    if (version) return { target, status: { enabled, channel, version } }
+    if (version) return { path, target, status: { enabled, channel, version } }
   } catch { /* The settings page can still disable RTK or repair a known installation. */ }
-  return { target, status: { enabled, channel, problem: '无法读取 RTK 版本。请检查本机安装。' } }
+  return { path, target, status: { enabled, channel, problem: '无法读取 RTK 版本。请检查本机安装。' } }
 }
 
 export async function detectRtk(enabled: boolean) {
@@ -108,16 +128,12 @@ export async function changeRtk(store: RtkPreferences, action: unknown) {
   }
   changing = applyRtkChange(store, action)
   try { return await changing }
-  catch (err) {
-    if (err instanceof HttpError) throw err
-    const detail = (err as Error & { stderr?: string }).stderr?.trim() || (err as Error).message
-    throw new HttpError(502, detail.slice(-1000))
-  } finally { changing = undefined }
+  finally { changing = undefined }
 }
 
 async function applyRtkChange(store: RtkPreferences, action: 'enable' | 'disable' | 'install' | 'update') {
   if (action === 'disable') store.setRtkEnabled(false)
-  const { status, target } = await inspectRtk(store.rtkEnabled)
+  const { status, path, target } = await inspectRtk(store.rtkEnabled)
   if (action === 'disable') return status
   if (action === 'enable') {
     if (!status.version) throw new HttpError(409, status.problem || '请先安装 RTK。')
@@ -129,7 +145,18 @@ async function applyRtkChange(store: RtkPreferences, action: 'enable' | 'disable
     return status
   }
   if (action === 'update' && !status.channel) throw new HttpError(409, '请通过 RTK 的原安装渠道更新。')
-  await installPackage(status.channel ?? (windows ? 'WinGet' : undefined), target)
+  try {
+    await installPackage(status.channel ?? (windows ? 'WinGet' : undefined), target)
+  } catch (err) {
+    if (err instanceof HttpError) throw err
+    // Package-manager cleanup can fail after the new binary is already in place.
+    if (action === 'update' && status.version) {
+      const current = await inspectRtk(store.rtkEnabled).catch(() => undefined)
+      if (current?.status.version && current.path === path && current.status.channel === status.channel
+        && newerRelease(status.version, current.status.version)) return current.status
+    }
+    throw new HttpError(502, action === 'update' ? 'RTK 更新失败，请重试。' : 'RTK 安装失败，请重试。')
+  }
   const result = await detectRtk(store.rtkEnabled)
   if (!result.version) throw new HttpError(409, result.problem || '安装结束，但未检测到 RTK。')
   return result
