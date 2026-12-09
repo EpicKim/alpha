@@ -8,6 +8,7 @@ import { seedWorkflows } from '../shared/seed'
 import { resolveManagerChoice, type ManagerChoice } from '../shared/manager-models'
 import { egoInstallChat, egoInstallRequest } from '../shared/ego-dependency'
 import { dependencyPlanner, detectEgo, installingEgo } from './ego-dependency'
+import { changeRtk, configureRtk, readRtkStatus } from './rtk'
 import { managerModels, managerTurnChoice } from './manager-models'
 import { A2AServer } from './a2a-server'
 import { configurePi, discoverAgents, executeAgent, managerSkills, saveStartupImportMessage } from './agents'
@@ -73,6 +74,7 @@ async function openRuntime() {
     startupImport = undefined
     await autoImportProviders()
     attachAccessGrantStore(store)
+    configureRtk(() => store.rtkEnabled)
     configureWindowsTerminal(() => store.windowsHostTerminal)
     runner = new Runner(store, executeAgent, workflowSupervisor)
     manager = new Manager(store, runner, dependencyPlanner)
@@ -106,6 +108,11 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
     const chat = url.searchParams.get('chat')
     const workspace = chat ? manager.workspaceFor(manager.get(chat)) : undefined
     return mediaRequest(req, res, url, workspace, projectRoot)
+  }
+  if (pathname === '/api/manager/dependencies/rtk') {
+    if (method === 'GET') return json(res, 200, await readRtkStatus(store))
+    if (method === 'POST') return json(res, 200, await changeRtk(store, (await readObject(req)).action))
+    throw new HttpError(405, '不支持此请求方法。')
   }
   if (pathname === '/api/manager/dependencies/ego-lite' && method === 'GET') return json(res, 200, await detectEgo())
   if (pathname === '/api/manager/models' && method === 'GET') {

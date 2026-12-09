@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import type { PromptTool } from './tool-prompt'
 import { Type } from '@mariozechner/pi-ai'
 import { authorizeTerminal, terminalChat } from './file-access'
+import { rtkCommand, rtkEnabled } from './rtk'
 import { startCommand } from './terminal-jobs'
 
 export const terminalModel = new AsyncLocalStorage<() => { id: string; provider: string }>()
@@ -34,9 +35,10 @@ export function managerTerminal(cwd: string): PromptTool<typeof parameters> {
         throw new Error('请输入有效的终端命令。')
       }
       if (escalated && !justification) throw new Error('申请沙箱升级时请填写 justification。')
-      const mode = await authorizeTerminal(cwd, command, signal, background, escalated ? { justification } : undefined)
+      const actual = !background && rtkEnabled() ? await rtkCommand(command, signal) : command
+      const mode = await authorizeTerminal(cwd, actual, signal, background, escalated ? { justification } : undefined)
       const dangerFullAccess = mode === 'yolo' || escalated
-      const run = await startCommand(terminalChat(), cwd, command, background, { dangerFullAccess, model: terminalModel.getStore()?.() }, signal)
+      const run = await startCommand(terminalChat(), cwd, actual, background, { dangerFullAccess, model: terminalModel.getStore()?.() }, signal)
       if (background) return result(JSON.stringify(run.info), '后台任务已启动')
       const timeout = AbortSignal.timeout(300_000)
       const execution = signal ? AbortSignal.any([signal, timeout]) : timeout

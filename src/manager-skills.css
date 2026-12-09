@@ -151,7 +151,8 @@
 }
 .permission-notes, .grant-list { padding: 16px 20px; }
 .permission-notes { display: grid; gap: 8px; border-bottom: 1px solid var(--line); }
-.computer-use-settings { margin-top: 16px; }
+.computer-use-settings, .rtk-settings { margin-top: 16px; }
+.rtk-settings > p { margin: 0 20px 14px; }
 .computer-use-list { padding: 4px 20px 12px; }
 .computer-use-list .commit-option { margin-inline: 0; }
 .computer-use-settings .form-error { padding: 0 20px 14px; }

@@ -380,6 +380,15 @@ export class Store {
     return this.db.prepare("SELECT key FROM settings WHERE key = 'manager-yolo'").get() ? 'yolo' : 'ask'
   }
 
+  get rtkEnabled(): boolean {
+    return !!this.db.prepare("SELECT key FROM settings WHERE key = 'rtk-enabled'").get()
+  }
+
+  setRtkEnabled(enabled: boolean) {
+    if (enabled) this.db.prepare("INSERT OR IGNORE INTO settings (key) VALUES ('rtk-enabled')").run()
+    else this.db.prepare("DELETE FROM settings WHERE key = 'rtk-enabled'").run()
+  }
+
   get windowsHostTerminal(): boolean {
     return !!this.db.prepare("SELECT key FROM settings WHERE key = 'windows-host-terminal'").get()
   }

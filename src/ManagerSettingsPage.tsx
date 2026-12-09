@@ -3,6 +3,7 @@ import { getPreference, setPreference, subscribePreferences } from './client-pre
 import { getLanguage, setLanguage, t } from './locale'
 import { Languages, Cable, GitCommitHorizontal, ShieldCheck } from 'lucide-react'
 import type { ComputerUsePermissions, ComputerUseSettingsTarget, ManagerPermissions } from '../shared/file-access'
+import { RtkSettings } from './RtkSettings'
 import { McpSettings } from './McpSettings'
 import { api } from './workspace'
 import { GrantedAccess } from './GrantedAccess'
@@ -196,6 +197,6 @@ export function ManagerSettingsPage({ initialSection, workspace }: { initialSect
     {section === 'mcp' && <div id="mcp-settings"><McpSettings /></div>}
     {section === 'language' && <LanguageSettings workspace={workspace} />}
     {section === 'permissions' && <div id="permission-settings"><PermissionSettings /></div>}
-    <div id="commit-settings" hidden={section !== 'commit'}><CommitSettings /></div>
+    <div id="commit-settings" hidden={section !== 'commit'}><CommitSettings />{section === 'commit' && <RtkSettings />}</div>
   </section>
 }
