@@ -231,18 +231,55 @@ function editArguments(input: unknown) {
   return { path: input.path, edits: edits.map(({ oldText, newText }) => ({ oldText, newText })) }
 }
 
+function preserveLineEndings(content: string, start: number, end: number, replacement: string) {
+  if (!replacement.includes('\n')) return replacement
+  let nearby = content.indexOf('\n', start)
+  if (nearby < 0) nearby = content.lastIndexOf('\n', start)
+  if (nearby < 0) return replacement
+  const localEnding = content[nearby - 1] === '\r' ? '\r\n' : '\n'
+  const original = content.slice(start, end).split(/(\r?\n)/)
+  const updated = replacement.split(/(\r?\n)/)
+  // Odd indices hold the terminators. Anchor shared trailing lines before assigning
+  // endings by position so inserting or deleting lines does not shift their style.
+  let oldEnding = original.length - 2
+  let newEnding = updated.length - 2
+  while (oldEnding > 0 && newEnding > 0 && original[oldEnding - 1] === updated[newEnding - 1]) {
+    updated[newEnding] = original[oldEnding]
+    oldEnding -= 2
+    newEnding -= 2
+  }
+  const fallback = original[oldEnding] ?? localEnding
+  for (let i = 1; i <= newEnding; i += 2) updated[i] = i <= oldEnding ? original[i] : fallback
+  return updated.join('')
+}
+
 function applyEdits(content: string, edits: Replacement[]) {
+  const searchable = content.replaceAll('\r\n', '\n')
   const matches = edits.map(({ oldText, newText }, index) => {
-    const start = content.indexOf(oldText)
+    const needle = oldText.replaceAll('\r\n', '\n')
+    const start = searchable.indexOf(needle)
     if (start < 0) throw new Error(`第 ${index + 1} 项没有找到原文，请重新读取文件。`)
-    if (content.indexOf(oldText, start + 1) !== -1) throw new Error(`第 ${index + 1} 项原文匹配多处，请提供更多上下文。`)
-    return { start, end: start + oldText.length, newText }
+    if (searchable.indexOf(needle, start + 1) !== -1) throw new Error(`第 ${index + 1} 项原文匹配多处，请提供更多上下文。`)
+    return { start, end: start + needle.length, newText }
   }).sort((a, b) => a.start - b.start)
+
+  // Translate the sorted match boundaries back to offsets in the original text.
+  let removed = 0
+  let nextCRLF = content.indexOf('\r\n')
+  function originalOffset(offset: number) {
+    while (nextCRLF >= 0 && nextCRLF < offset + removed) {
+      removed++
+      nextCRLF = content.indexOf('\r\n', nextCRLF + 2)
+    }
+    return offset + removed
+  }
   const parts: string[] = []
   let cursor = 0
-  for (const { start, end, newText } of matches) {
-    if (start < cursor) throw new Error('替换范围重叠，请合并为一项替换。')
-    parts.push(content.slice(cursor, start), newText)
+  for (const [index, match] of matches.entries()) {
+    if (index && match.start < matches[index - 1].end) throw new Error('替换范围重叠，请合并为一项替换。')
+    const start = originalOffset(match.start)
+    const end = originalOffset(match.end)
+    parts.push(content.slice(cursor, start), preserveLineEndings(content, start, end, match.newText))
     cursor = end
   }
   parts.push(content.slice(cursor))

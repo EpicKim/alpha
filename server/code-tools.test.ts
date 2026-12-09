@@ -73,3 +73,55 @@ test('batch edits are matched against one original and written only when every r
   assert.deepEqual([result.details.diff.added, result.details.diff.deleted], [2, 2])
   assert.equal(await readFile(file, 'utf8'), '\uFEFFgamma\r\nbeta repeat repeat\r\n')
 })
+
+test('edit matches LF and CRLF interchangeably and writes the original line endings', async t => {
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), 'alpha-edit-eol-')))
+  t.after(() => rm(cwd, { recursive: true, force: true }))
+  const path = 'sample.txt'
+  const file = join(cwd, path)
+  const edit = workspaceTools(cwd).find(tool => tool.name === 'edit')!
+  for (const [original, input] of [['\r\n', '\n'], ['\n', '\r\n']]) {
+    await writeFile(file, ['\uFEFF头', 'a', 'b', 'tail'].join(original))
+    await edit.execute('eol', { path, edits: [
+      { oldText: 'tail', newText: `last${input}line` },
+      { oldText: `a${input}b`, newText: `x${input}y${input}z` },
+    ] })
+    assert.equal(await readFile(file, 'utf8'), ['\uFEFF头', 'x', 'y', 'z', 'last', 'line'].join(original))
+  }
+  const mixed = 'head\r\na\nb\r\nc\nuntouched\r\nend'
+  await writeFile(file, mixed)
+  await edit.execute('mixed', { path, edits: [{ oldText: 'a\r\nb\nc', newText: 'x\ny\nz' }] })
+  assert.equal(await readFile(file, 'utf8'), 'head\r\nx\ny\r\nz\nuntouched\r\nend')
+})
+
+test('edit preserves mixed line endings on context lines shifted by an insertion or deletion', async t => {
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), 'alpha-edit-eol-')))
+  t.after(() => rm(cwd, { recursive: true, force: true }))
+  const path = 'mixed.txt'
+  const file = join(cwd, path)
+  const edit = workspaceTools(cwd).find(tool => tool.name === 'edit')!
+  const original = 'head\na\r\nb\nc\r\nend'
+  await writeFile(file, original)
+  await edit.execute('insert', { path, edits: [{ oldText: 'a\nb\nc', newText: 'extra\na\nb\nc' }] })
+  assert.equal(await readFile(file, 'utf8'), 'head\nextra\r\na\r\nb\nc\r\nend')
+  await edit.execute('delete', { path, edits: [{ oldText: 'extra\na\nb\nc', newText: 'a\nb\nc' }] })
+  assert.equal(await readFile(file, 'utf8'), original)
+})
+
+test('edit rejects ambiguous or overlapping matches across newline styles before writing', async t => {
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), 'alpha-edit-eol-')))
+  t.after(() => rm(cwd, { recursive: true, force: true }))
+  const path = 'sample.txt'
+  const file = join(cwd, path)
+  const original = 'start\r\na\nb\r\na\r\nb\nend'
+  await writeFile(file, original)
+  const edit = workspaceTools(cwd).find(tool => tool.name === 'edit')!
+  for (const [targets, error] of [
+    [['start', 'a\nb'], /匹配多处/],
+    [['start\na', 'a\r\nb\na'], /重叠/],
+    [['start \na'], /没有找到/],
+  ] as const) {
+    await assert.rejects(edit.execute('invalid', { path, edits: targets.map(oldText => ({ oldText, newText: 'x' })) }), error)
+    assert.equal(await readFile(file, 'utf8'), original)
+  }
+})
