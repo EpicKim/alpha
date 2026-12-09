@@ -75,7 +75,7 @@ test('shared capability settings reject role-scoped writes and ignore unlisted s
   const dir = await fixtureDir(t)
   setEnv(t, { ALPHA_DATA_DIR: dir })
   new Store(dir, []).close()
-  setSettingEnabled('disabled-tool:', 'read_file', false)
+  setSettingEnabled('disabled-tool:', 'read', false)
   const saved = updateCapability({ id: 'browser_use', enabled: false })
   assert.deepEqual(saved.disabled, ['browser_use'])
   for (const role of ['alpha', 'subagent']) {
@@ -125,16 +125,16 @@ test('Pi executes a real SDK tool loop using imported settings after the source 
       const hasToolOutput = JSON.parse(body).input.some((item: { type?: string }) => item.type === 'function_call_output')
       const mockDesktop = body.includes('桌面隔离测试') && !hasToolOutput
       const item =
-        body.includes('auto-review-fixture') && !hasToolOutput ? { type: 'function_call', id: 'fc_bad', call_id: 'bad', name: 'write_file', arguments: JSON.stringify({ path: 'add.js', content: 'export const add = (a,b) => a-b' }) } :
-        body.includes('auto-review-fixture') && body.includes('变动路径') && !JSON.parse(body).input.some((item: { call_id?: string }) => item.call_id === 'fix') ? { type: 'function_call', id: 'fc_fix', call_id: 'fix', name: 'write_file', arguments: JSON.stringify({ path: 'add.js', content: 'export const add = (a,b) => a+b' }) } :
-        body.includes('读取本地测试图片') && !hasToolOutput ? { type: 'function_call', id: 'fc_image', call_id: 'call_image', name: 'read_file', arguments: '{"path":"pixel.png"}' } :
+        body.includes('auto-review-fixture') && !hasToolOutput ? { type: 'function_call', id: 'fc_bad', call_id: 'bad', name: 'write', arguments: JSON.stringify({ path: 'add.js', content: 'export const add = (a,b) => a-b' }) } :
+        body.includes('auto-review-fixture') && body.includes('变动路径') && !JSON.parse(body).input.some((item: { call_id?: string }) => item.call_id === 'fix') ? { type: 'function_call', id: 'fc_fix', call_id: 'fix', name: 'write', arguments: JSON.stringify({ path: 'add.js', content: 'export const add = (a,b) => a+b' }) } :
+        body.includes('读取本地测试图片') && !hasToolOutput ? { type: 'function_call', id: 'fc_image', call_id: 'call_image', name: 'read', arguments: '{"path":"pixel.png"}' } :
         mockDesktop ? { type: 'function_call', id: 'fc_screen', call_id: 'call_screen', name: 'fixture_window', arguments: '{}' } :
         requests.length === 1 || (body.includes('切换来源测试') && !hasToolOutput)
           ? {
               type: 'function_call',
               id: 'fc_1',
               call_id: 'call_1',
-              name: body.includes('切换来源测试') ? 'read_file' : 'write_file',
+              name: body.includes('切换来源测试') ? 'read' : 'write',
               arguments: body.includes('切换来源测试') ? JSON.stringify({ path: 'draft.txt' }) : JSON.stringify({ path: 'draft.txt', content: 'workflow artifact' }),
             }
           : {
@@ -212,11 +212,11 @@ experimental_bearer_token="${key}"`
     if (call) calls.push(call)
   } }), '任务完成')
   assert.equal(activities[0], '正在请求模型')
-  assert.ok(activities.includes('正在write_file draft.txt'))
-  assert.ok(activities.includes('write_file draft.txt（已完成）'))
+  assert.ok(activities.includes('正在write draft.txt'))
+  assert.ok(activities.includes('write draft.txt（已完成）'))
   assert.doesNotMatch(activities.join('\n'), /workflow artifact|rotated-key|任务完成/)
   assert.deepEqual(calls.map(call => [call.state, call.label, call.target]), [
-    ['running', 'write_file', 'draft.txt'], ['succeeded', 'write_file', 'draft.txt'],
+    ['running', 'write', 'draft.txt'], ['succeeded', 'write', 'draft.txt'],
   ])
   assert.equal(calls[0].id, calls[1].id)
   assert.deepEqual(JSON.parse(calls[0].argumentPreview!), { path: 'draft.txt', content: 'workflow artifact' })
@@ -268,7 +268,7 @@ experimental_bearer_token="${key}"`
   assert.deepEqual(liveText, [])
   const live: LiveManager = { choice: { agent: 'pi', model: 'same-name', source: 'codex' } }
   const result = await liveManager.run(live, () => askPlanner('pi', 'Respond directly.', '切换来源测试', request.signal, cwd, message => {
-    if (message.startsWith('正在read_file')) live.choice = { agent: 'pi', model: 'same-name', source: 'claude' }
+    if (message.startsWith('正在read')) live.choice = { agent: 'pi', model: 'same-name', source: 'claude' }
   }, []))
   assert.equal(result, 'Claude 回复')
   assert.deepEqual(requests.slice(-2).map(({ url, auth, model }) => [url, auth, model]), [
@@ -288,7 +288,7 @@ experimental_bearer_token="${key}"`
     chatId: 'switch', browserTools: [],
     desktopFactory: () => [{ name: 'fixture_window', label: '模拟窗口', parameters: Type.Object({}), description: 'Registration only',
       async execute() { throw new Error('unexpected call') } }],
-    onActivity(label) { if (label.startsWith('正在read_file')) nonvisual.choice = { agent: 'pi', model: 'same-name', source: 'claude' } },
+    onActivity(label) { if (label.startsWith('正在read')) nonvisual.choice = { agent: 'pi', model: 'same-name', source: 'claude' } },
   }))
   assert.equal(switched, 'Claude 回复')
   assert.match(requests.at(-2)!.body, /fixture_window/)
@@ -418,7 +418,7 @@ Body of ${id}`)
     const output = payload.input.some((item: { type?: string }) => item.type === 'function_call_output')
     const call = (name: string, args: object, n = 1) => ({ type: 'function_call', id: 'fc_' + n, call_id: 'call_' + n, name, arguments: JSON.stringify(args) })
     const say = (text: string) => ({ type: 'message', role: 'assistant', id: 'msg', content: [{ type: 'output_text', text }] })
-    const items: (ReturnType<typeof say> | ReturnType<typeof call>)[] = child ? output ? [say(input.includes('workspace-proof') ? tag + ':read' : 'missing file')] : [call('read_file', { path: 'proof.txt' })]
+    const items: (ReturnType<typeof say> | ReturnType<typeof call>)[] = child ? output ? [say(input.includes('workspace-proof') ? tag + ':read' : 'missing file')] : [call('read', { path: 'proof.txt' })]
       : output ? [say(input.includes(tag + ':read') ? 'received ' + tag + ':read' : 'Waiting for the report.')]
       : [call('spawn_agent', { task: tag + ' read proof.txt' })]
     if (child && !output && tools.includes('read_skill')) {
@@ -479,11 +479,11 @@ Body of ${id}`)
     assert.equal(record.output, 'case-' + role + ':read')
     assert.equal(record.status, 'succeeded')
     assert.deepEqual(new Set(parentCalls), new Set([record.parentToolCallId]))
-    assert.ok(record.activities?.some(entry => entry.tool?.name === 'read_file' && entry.tool.state === 'succeeded'))
+    assert.ok(record.activities?.some(entry => entry.tool?.name === 'read' && entry.tool.state === 'succeeded'))
     for (const req of requests.filter(item => item.input.includes('case-' + role))) {
       assert.match(req.instructions, /project-rule-from-workspace/)
       assert.ok(!req.instructions.includes('<tools>'))
-      assert.ok(req.tools.includes('read_file'))
+      assert.ok(req.tools.includes('read'))
       assert.equal(req.tools.includes('generate_image'), imageEnabled, `${role}, helper=${req.child}`)
       if (imageEnabled) {
         assert.ok(req.image)
@@ -510,8 +510,8 @@ Body of ${id}`)
       assert.deepEqual(tools.toSorted(), requests.find(req => !req.child && req.input.includes('case-' + role))!.tools.toSorted())
       assert.ok(input.includes('current-turn-context'))
       assert.ok(tools.includes('spawn_agent'))
-      assert.ok(tools.includes('run_terminal'))
-      assert.ok(tools.includes('write_file'))
+      assert.ok(tools.includes('shell'))
+      assert.ok(tools.includes('write'))
     }
   }))
   assert.equal(ids.size, 3)
@@ -519,21 +519,21 @@ Body of ${id}`)
 
   // Inspect the tool schemas actually sent to Pi, including inherited helper tools.
   for (const id of Object.keys(capabilities)) updateCapability({ id, enabled: false })
-  assert.throws(() => updateCapability({ id: 'read_file', enabled: false }))
+  assert.throws(() => updateCapability({ id: 'read', enabled: false }))
   assert.deepEqual(capabilitySettings().disabled.toSorted(), Object.keys(capabilities).toSorted())
   const signal = AbortSignal.timeout(15000)
   const onSubagent = () => () => {}
   const checkFrom = requests.length
   await executeAgent({ agent: 'pi', prompt: 'case-specialist1', cwd, signal, onSubagent })
   for (const { tools, instructions } of requests.slice(checkFrom)) {
-    assert.deepEqual(tools.toSorted(), ['edit_file', 'read_file', 'run_terminal', 'write_file'])
+    assert.deepEqual(tools.toSorted(), ['edit', 'read', 'shell', 'write'])
     assert.doesNotMatch(instructions, /MEMORY\.md|<available_skills>/)
   }
   const alphaStart = requests.length
   await executeManagerTask('pi', 'case-manager', cwd, signal, { chatId: 'caps', browserTools: [], onSubagent,
     workspacePath: cwd, controlTool: alphaControlTool(controlStore, cwd, cwd, () => { throw new Error('disabled project tool ran') }) })
   for (const { tools } of requests.slice(alphaStart)) {
-    assert.deepEqual(tools.toSorted(), ['edit_file', 'read_file', 'run_terminal', 'write_file'])
+    assert.deepEqual(tools.toSorted(), ['edit', 'read', 'shell', 'write'])
   }
   updateCapability({ id: 'computer_use', enabled: true })
   assert.ok(!capabilitySettings().disabled.includes('computer_use'))
@@ -790,8 +790,8 @@ test('Pi planner tools expose read-only workspace access', async t => {
   await mkdir(project)
   await writeFile(join(project, 'README.md'), '内部资料')
   const planningTools = workspaceTools(project, { readOnly: true })
-  assert.deepEqual(planningTools.map((tool) => tool.name), ['read_file'])
-  const read = planningTools.find((tool) => tool.name === 'read_file')!
+  assert.deepEqual(planningTools.map((tool) => tool.name), ['read'])
+  const read = planningTools.find((tool) => tool.name === 'read')!
   const result = await read.execute('id', { path: 'README.md' })
   assert.deepEqual(result.content, [{ type: 'text', text: '内部资料' }])
   assert.deepEqual(result.details, { resultSummary: '已读取 12 字节' })
@@ -1045,7 +1045,7 @@ for (const workspaceBound of [false, true]) test(`new project handoff from ${wor
     const output = payload.input.some((item: { type: string }) => item.type === 'function_call_output')
     const item = output
       ? { type: 'message', role: 'assistant', id: 'msg', content: [{ type: 'output_text', text: parent ? '星笺 agent已经初始化，已开始工作。' : 'ALPHA_ASK_USER\n已写入项目首页。要查看改动吗？' }] }
-      : { type: 'function_call', id: 'fc', call_id: 'call', name: parent ? 'alpha_control' : 'write_file',
+      : { type: 'function_call', id: 'fc', call_id: 'call', name: parent ? 'alpha_control' : 'write',
           arguments: JSON.stringify(parent ? { action: 'workspace.create', name: '星笺', task: '创建笔记应用首页；不要保存凭据 fixture-project-key。' }
             : { path: 'index.html', content: '<main>星笺笔记</main>' }) }
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })

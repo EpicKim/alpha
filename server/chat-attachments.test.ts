@@ -57,7 +57,7 @@ test('validates attachments and retains only scoped references in messages acros
 
   const workspace = join(directory, 'workspace')
   await mkdir(workspace)
-  const read = workspaceTools(workspace).find(tool => tool.name === 'read_file')!
+  const read = workspaceTools(workspace).find(tool => tool.name === 'read')!
   const readResult = await withFileAccess('chat', 'read-attachment', () =>
     read.execute('read', { path: textPath }, new AbortController().signal), () => 'ask')
   assert.match(JSON.stringify(readResult.content), /珊瑚/)
@@ -196,16 +196,16 @@ test('normal alpha answers or uses tools in one Pi session, and selected workflo
   const textAttachmentPath = store.attachmentPath(firstAttachment.find(item => item.type === 'text/plain')!.id)
   assert.equal(requests.length, 1)
   assert.doesNotMatch(requests[0], /只返回一个 JSON/)
-  assert.ok(JSON.parse(requests[0]).tools.some((tool: { function: { name: string } }) => tool.function.name === 'edit_file'))
+  assert.ok(JSON.parse(requests[0]).tools.some((tool: { function: { name: string } }) => tool.function.name === 'edit'))
 
   await writeFile(join(workspace, 'answer.txt'), '来自工具的答案')
-  replies.push({ name: 'read_file', args: { path: 'answer.txt' } }, '读到了文件。')
+  replies.push({ name: 'read', args: { path: 'answer.txt' } }, '读到了文件。')
   manager.send('chat', 'two', '再读一下 answer.txt', workspace, undefined, true)
   assert.equal((await ready()).messages.at(-1)?.text, '读到了文件。')
   assert.equal(requests.length, 3)
   const afterRead = JSON.parse(requests[2]).messages
   assert.match(requests[1], /附件里写的是珊瑚/)
-  assert.equal(afterRead.at(-2).tool_calls[0].function.name, 'read_file')
+  assert.equal(afterRead.at(-2).tool_calls[0].function.name, 'read')
   assert.equal(afterRead.at(-1).tool_call_id, afterRead.at(-2).tool_calls[0].id)
   assert.match(afterRead.at(-1).content, /来自工具的答案/)
 
@@ -337,7 +337,7 @@ test('normal alpha answers or uses tools in one Pi session, and selected workflo
   replies.push('保留的回复')
   manager.send('edit-wire', 'keep', '保留的要求', workspace, undefined, true)
   await ready(manager, 'edit-wire')
-  replies.push({ name: 'read_file', args: { path: 'answer.txt' } }, '过时的回复', '按新要求回答')
+  replies.push({ name: 'read', args: { path: 'answer.txt' } }, '过时的回复', '按新要求回答')
   onRequest = () => {
     if (!requests.at(-1)!.includes('来自工具的答案')) return
     onRequest = undefined
@@ -358,7 +358,7 @@ test('normal alpha answers or uses tools in one Pi session, and selected workflo
 
   // A chat without a selected workspace gets Alpha's private workspace and can
   // still read a text attachment from its stored local path.
-  replies.push({ name: 'read_file', args: { path: textAttachmentPath } }, '无工作区读取成功')
+  replies.push({ name: 'read', args: { path: textAttachmentPath } }, '无工作区读取成功')
   manager.send('no-workspace', 'attachment', '', undefined, undefined, true, false, [text])
   await ready(manager, 'no-workspace')
   assert.match(requests.at(-1)!, /附件里的单词：珊瑚/)

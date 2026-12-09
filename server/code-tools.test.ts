@@ -15,7 +15,7 @@ test('specialists make exact concurrent edits without rewriting other changes', 
   const file = join(cwd, path)
   await writeFile(file, '\uFEFFone\r\ntwo\r\nrepeat repeat\r\n')
   const tools = workspaceTools(cwd)
-  const edit = tools.find(tool => tool.name === 'edit_file')!
+  const edit = tools.find(tool => tool.name === 'edit')!
   await assert.rejects(edit.execute('id', { path, oldText: 'repeat', newText: 'oops' }), /匹配多处/)
   await assert.rejects(edit.execute('id', { path, oldText: 'three', newText: 'oops' }), /没有找到/)
   const edits = await Promise.all(['one', 'two'].map(oldText => edit.execute('id', { path, oldText, newText: oldText.toUpperCase() })))
@@ -26,7 +26,7 @@ test('specialists make exact concurrent edits without rewriting other changes', 
     assert.match(patch, new RegExp('^-\\uFEFF?' + word + '\\r?$', 'm'))
     assert.match(patch, new RegExp('^\\+\\uFEFF?' + word.toUpperCase() + '\\r?$', 'm'))
   }
-  const write = tools.find(tool => tool.name === 'write_file')!
+  const write = tools.find(tool => tool.name === 'write')!
   const args = { path: 'new.txt', content: 'first\nsecond' }
   const created = (await write.execute('new', args)).details.diff
   assert.deepEqual([created.added, created.deleted], [2, 0])
@@ -49,7 +49,7 @@ test('batch edits are matched against one original and written only when every r
   const file = join(cwd, path)
   const original = '\uFEFFalpha beta\r\ngamma repeat repeat\r\n'
   await writeFile(file, original)
-  const edit = workspaceTools(cwd).find(item => item.name === 'edit_file')!
+  const edit = workspaceTools(cwd).find(item => item.name === 'edit')!
   const replace = (oldText: string, newText = '') => ({ oldText, newText })
   const legacy = edit.prepareArguments!({ path, ...replace('alpha', 'gamma') })
   assert.deepEqual(legacy, { path, edits: [replace('alpha', 'gamma')] })

@@ -42,7 +42,7 @@ export const dependencyPlanner: typeof planTurn = async request => {
     request.onActivity?.('已读取官方指南，正在准备本机安装步骤')
     return { kind: 'direct', agent: 'pi', text: '按官方指南安装 Ego Lite。', input: [
       egoInstallRequest, `平台 ${process.platform}，架构 ${process.arch}。`,
-      '以下是服务端从指定仓库读取的安装指南。根据本机平台选择安装步骤，使用 run_terminal 执行适用的安装命令。仅执行本次安装所需步骤。需要桌面授权、首次设置、替换占位符或指南中缺少适用命令时，说明具体待办。最后通过可用工具检查安装状态，用中文报告结果。',
+      '以下是服务端从指定仓库读取的安装指南。根据本机平台选择安装步骤，使用 shell 执行适用的安装命令。仅执行本次安装所需步骤。需要桌面授权、首次设置、替换占位符或指南中缺少适用命令时，说明具体待办。最后通过可用工具检查安装状态，用中文报告结果。',
       guide,
     ].join('\n\n') }
   } catch (error) {

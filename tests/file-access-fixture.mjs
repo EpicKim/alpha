@@ -25,7 +25,7 @@ const provider = createServer(async (req, res) => {
   const text = output && JSON.stringify(output.output)
   const inside = JSON.stringify(turn[0])?.includes('当前目录')
   const item = text ? { type: 'message', role: 'assistant', id: 'msg_' + id, content: [{ type: 'output_text', text }] } : {
-    type: 'function_call', id: 'fc_' + id, call_id: 'call_' + id, name: 'read_file', arguments: JSON.stringify({ path: inside ? 'inside-marker' : join(target, 'outside-marker') }),
+    type: 'function_call', id: 'fc_' + id, call_id: 'call_' + id, name: 'read', arguments: JSON.stringify({ path: inside ? 'inside-marker' : join(target, 'outside-marker') }),
   }
   res.writeHead(200, { 'Content-Type': 'text/event-stream' })
   function event(type, fields) { res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}\n\n`) }

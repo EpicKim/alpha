@@ -187,7 +187,7 @@ test('package CLI emits contract JSON, readable output and nonzero errors', asyn
 test('tool follows project → session → ordered calls for the latest user turn across replies', async t => {
   const { store, chat } = await fixture(t)
   const activities = Array.from({ length: 26 }, (_, i) => ({ at: String(i).padStart(2, '0'), message: '',
-    tool: { id: String(i), name: 'run_terminal', state: 'succeeded' as const, resultSummary: '退出码 0' } }))
+    tool: { id: String(i), name: 'shell', state: 'succeeded' as const, resultSummary: '退出码 0' } }))
   store.saveChat({ ...chat, id: 'new-chat', updatedAt: '2026-01-04', messages: [
     { ...chat.messages[0], activities }, { id: 'ask', role: 'user', text: '检查顺序', createdAt: '2026-01-04' },
     { ...chat.messages[0], id: 'work', activities: activities.slice(0, 20) },
@@ -215,8 +215,8 @@ test('session pages retain all calls after the live activity window rolls over',
   const { store, chat } = await fixture(t)
   const reply = chat.messages[0]
   const emit = toolReporter(label => appendManagerActivity(reply, label), 'test')
-  for (let i = 0; i < 65; i++) emit(String(i), 'read_file', 'running', 'start')
-  for (let i = 64; i >= 0; i--) emit(String(i), 'read_file', 'succeeded', 'done', { resultSummary: String(i) })
+  for (let i = 0; i < 65; i++) emit(String(i), 'read', 'running', 'start')
+  for (let i = 64; i >= 0; i--) emit(String(i), 'read', 'succeeded', 'done', { resultSummary: String(i) })
   assert.equal(reply.activities?.length, 60)
   store.saveChat({ ...chat, messages: [{ id: 'ask', role: 'user', text: 'inspect', createdAt: chat.updatedAt }, reply] })
   const tool = projectAgentTool(store)
@@ -241,7 +241,7 @@ test('session query distinguishes live, transferred and interrupted calls', asyn
   const reply = chat.messages[0]
   const emit = toolReporter(label => appendManagerActivity(reply, label), 'transfer')
   emit('move', 'alpha_control', 'running', 'start')
-  emit('read', 'read_file', 'running', 'start')
+  emit('read', 'read', 'running', 'start')
   const tool = projectAgentTool(store)
   const lookup = async () => {
     const result = await tool.execute('lookup', { id: chat.id, chatId: chat.id })

@@ -258,7 +258,7 @@ export function workspaceTools(cwd: string, { readOnly = false } = {}): PromptTo
     limit: Type.Optional(Type.Integer({ minimum: 1, description: 'Maximum number of lines to return.' })),
   })
   const read: PromptTool<typeof readSchema> = {
-    name: 'read_file', label: '读取文件', description: 'Read UTF-8 text in pages of up to 2000 lines or 50 KiB. Continue with the returned offset to read more. A line longer than one page is returned truncated, with the run_terminal command to continue it. For vision models, attach a PNG, JPEG, GIF, WebP or BMP image (up to 32 MiB and 32 megapixels), resized when needed.', parameters: readSchema,
+    name: 'read', label: '读取文件', description: 'Read UTF-8 text in pages of up to 2000 lines or 50 KiB. Continue with the returned offset to read more. A line longer than one page is returned truncated, with the shell command to continue it. For vision models, attach a PNG, JPEG, GIF, WebP or BMP image (up to 32 MiB and 32 megapixels), resized when needed.', parameters: readSchema,
     async execute(_id, { path, offset, limit }, signal) {
       const target = await workspacePath(cwd, path, 'read_file', signal)
       const { handle, info } = await openWorkspaceFile(target)
@@ -269,7 +269,7 @@ export function workspaceTools(cwd: string, { readOnly = false } = {}): PromptTo
   }
   if (readOnly) return [read]
   const write: PromptTool<typeof writeSchema> = {
-    name: 'write_file', label: '写入文件', description: 'Create or replace a UTF-8 text file.', parameters: writeSchema,
+    name: 'write', label: '写入文件', description: 'Create or replace a UTF-8 text file.', parameters: writeSchema,
     async execute(_id, { path, content }, signal) {
       const target = await workspacePath(cwd, path, 'write_file', signal)
       if (target === resolve(cwd)) throw new Error('Provide a file name.')
@@ -284,7 +284,7 @@ export function workspaceTools(cwd: string, { readOnly = false } = {}): PromptTo
     edits: Type.Array(Type.Object({ oldText: Type.String({ minLength: 1 }), newText: Type.String() }), { minItems: 1 }),
   })
   const edit: PromptTool<typeof editSchema> = {
-    name: 'edit_file', label: '编辑', description: 'Batch exact replacements in one UTF-8 file. Each oldText must match one unique, non-overlapping region of the original file. All replacements are saved together.', parameters: editSchema,
+    name: 'edit', label: '编辑', description: 'Batch exact replacements in one UTF-8 file. Each oldText must match one unique, non-overlapping region of the original file. All replacements are saved together.', parameters: editSchema,
     prepareArguments: editArguments,
     async execute(_id, input, signal) {
       const { path, edits } = editArguments(input)

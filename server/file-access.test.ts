@@ -88,7 +88,7 @@ test('remembered directory grants survive a service restart and can be revoked',
   await mkdir(cwd)
   const target = join(directory, 'outside', 'file.txt')
   const pending = withFileAccess('persisted-chat', 'turn', () => {
-    const write = workspaceTools(cwd).find(tool => tool.name === 'write_file')!
+    const write = workspaceTools(cwd).find(tool => tool.name === 'write')!
     return write.execute('id', { path: target, content: 'saved' })
   })
   for (let i = 0; i < 200 && fileQuestions('persisted-chat').length !== 1; i++) await delay(5)

@@ -1134,7 +1134,7 @@ test('chat.create transfers only the latest request and attachments, inherits ch
         const emit = toolReporter(options.onActivity, 'scope')
         emit('transfer', 'alpha_control', 'running', '管理 Alpha')
         options.onSubagent?.({ subagentId: 'helper', parentToolCallId: 'scope:spawn', task: 'task', status: 'running', startedAt: new Date().toISOString(),
-          activities: [{ at: new Date().toISOString(), message: '读取', tool: { id: 'helper:read', name: 'read_file', state: 'running' } }] })
+          activities: [{ at: new Date().toISOString(), message: '读取', tool: { id: 'helper:read', name: 'read', state: 'running' } }] })
         const result = await tool.execute('transfer', { action: 'chat.create' })
         target = (result.details as { chatId: string }).chatId
         sourceAborted = signal.aborted

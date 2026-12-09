@@ -6,14 +6,14 @@ import { forkContext, reportUpdateText } from './team-context'
 
 const user = (content: string): UserMessage => ({ role: 'user', content, timestamp: 0 })
 const text = (value: string) => ({ type: 'text' as const, text: value })
-const call = (id: string) => ({ type: 'toolCall' as const, id, name: 'read_file', arguments: {} })
+const call = (id: string) => ({ type: 'toolCall' as const, id, name: 'read', arguments: {} })
 const assistant = (...content: AssistantMessage['content']): AssistantMessage => ({
   role: 'assistant', content, timestamp: 1, model: 'test', api: 'openai-completions', provider: 'openai',
   stopReason: content.some(part => part.type === 'toolCall') ? 'toolUse' : 'stop',
   usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
 })
-const result = (toolCallId: string, toolName = 'read_file'): ToolResultMessage => ({
+const result = (toolCallId: string, toolName = 'read'): ToolResultMessage => ({
   role: 'toolResult', toolCallId, toolName, timestamp: 2, content: [text('ok')], isError: false,
 })
 

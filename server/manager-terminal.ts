@@ -20,7 +20,7 @@ function result(text: string, resultSummary: string) {
 
 export function managerTerminal(cwd: string): PromptTool<typeof parameters> {
   return {
-    name: 'run_terminal', label: '执行终端命令', executionMode: 'sequential', parameters,
+    name: 'shell', label: '执行终端命令', executionMode: 'sequential', parameters,
     description: (process.platform === 'win32'
       ? 'Run a command directly in the host Windows PowerShell 5.1 as the current user, from the selected workspace. '
       : 'Run a shell command outside the sandbox in YOLO mode or inside the workspace sandbox by default in Ask mode. ') +

@@ -8,7 +8,7 @@ export const readImageSupport = new AsyncLocalStorage<() => boolean | undefined>
 const pageBytes = 50 * 1024
 const pageLines = 2000
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
-const notText = '这不是 UTF-8 文本。二进制或其它编码请用 run_terminal 处理，例如 file、iconv。'
+const notText = '这不是 UTF-8 文本。二进制或其它编码请用 shell 处理，例如 file、iconv。'
 
 const shellPath = (path: string) => `"${path.replace(/["\\$`]/g, '\\$&')}"`
 
@@ -46,7 +46,7 @@ async function findLineStart(handle: FileHandle, size: number, offset: number, p
     }
     start += chunk.length
   }
-  if (line < offset) throw new Error(`offset=${offset} 超过文件末尾（共 ${line} 行）。如需末尾内容，用 run_terminal 执行 tail -n 50 ${shellPath(path)}。`)
+  if (line < offset) throw new Error(`offset=${offset} 超过文件末尾（共 ${line} 行）。如需末尾内容，用 shell 执行 tail -n 50 ${shellPath(path)}。`)
   return start
 }
 
@@ -105,7 +105,7 @@ export async function readWorkspaceFile(handle: FileHandle, size: number, path: 
     if (visible.includes(0)) throw new Error()
     content = utf8.decode(visible)
   } catch { throw new Error(notText) }
-  if (clipped) content += `\n\n[第 ${offset} 行超出单页 50 KiB，只返回开头 ${visible.length} 字节。续读该行：run_terminal 执行 tail -c +${start + visible.length + 1} ${shellPath(path)}；或用 offset=${offset + 1} 跳过。]`
+  if (clipped) content += `\n\n[第 ${offset} 行超出单页 50 KiB，只返回开头 ${visible.length} 字节。续读该行：shell 执行 tail -c +${start + visible.length + 1} ${shellPath(path)}；或用 offset=${offset + 1} 跳过。]`
   else if (more) content += `\n\n[显示第 ${offset}–${offset + lines - 1} 行。使用 offset=${offset + lines} 继续读取。]`
   return { content: [{ type: 'text' as const, text: content }], details: { resultSummary: `已读取 ${visible.length} 字节` } }
 }

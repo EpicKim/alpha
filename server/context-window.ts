@@ -46,7 +46,7 @@ export function describeContext(context: Context, model: string, capacity: numbe
     const result = message.role === 'toolResult'
     const name = result ? message.toolName : '第 ' + Math.max(turn, 1) + ' 轮'
     let kind: ContextKind = result ? 'results' : 'chat'
-    if (result && name === 'read_file') kind = 'files'
+    if (result && (name === 'read' || name === 'read_file')) kind = 'files'
     if (result && name === 'read_skill') kind = 'skills'
     if (result && name === 'memory') kind = 'memory'
     let tokens = 4

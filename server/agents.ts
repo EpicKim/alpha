@@ -316,7 +316,7 @@ async function promptPi(prompt: string | (() => string), signal: AbortSignal, sy
   if (options.autoReview && options.cwd) {
     const cwd = options.cwd
     tools = tools.map(tool => ({ ...tool, async execute(id, args, abort, update) {
-      if (['write_file', 'edit_file', 'run_terminal'].includes(tool.name)) {
+      if (['write', 'edit', 'shell'].includes(tool.name)) {
         baseline ??= codeSnapshot(cwd, signal).catch(() => undefined)
         await baseline
         signal.throwIfAborted()
@@ -608,7 +608,7 @@ async function runInstance(instance: Agent, prompt: string, signal: AbortSignal,
     if (event.type === 'tool_execution_start') {
       const tool = tools.find(item => item.name === event.toolName)
       const label = event.toolName
-      let target = tool && ['read_file', 'write_file', 'edit_file'].includes(tool.name)
+      let target = tool && ['read', 'write', 'edit'].includes(tool.name)
         ? displayTarget(event.args?.path, keys) : undefined
       if (tool?.name === 'browser_use') target = /^p[1-9]\d*$/.test(event.args?.page) ? event.args.page : 'p1'
       const action = target ? label + ' ' + target : label
@@ -616,7 +616,7 @@ async function runInstance(instance: Agent, prompt: string, signal: AbortSignal,
       activeTools.set(event.toolCallId, { target, argumentPreview, startedAt: performance.now() })
       emit(event.toolCallId, event.toolName, 'running', '正在' + action, { label, target, argumentPreview })
     }
-    if (event.type === 'tool_execution_update' && event.toolName === 'run_terminal') {
+    if (event.type === 'tool_execution_update' && event.toolName === 'shell') {
       const call = activeTools.get(event.toolCallId)
       const command = event.partialResult?.details?.command
       if (call && typeof command === 'string') {

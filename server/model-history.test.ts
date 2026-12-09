@@ -6,6 +6,7 @@ import test from 'node:test'
 import { getModel, type AssistantMessage, type ToolResultMessage } from '@mariozechner/pi-ai'
 import type { ManagerChat, ManagerMessage } from '../shared/manager'
 import { normalModelHistory, subagentHistory } from './model-history'
+import { describeContext } from './context-window'
 import { forkContext } from './team-context'
 import { Store } from './store'
 
@@ -36,6 +37,8 @@ test('model history reopens complete scoped tool batches and fits the current re
   const archived = normalModelHistory(store, 'chat', '/work', [], () => 'two', ['one']).replay('recipient', model, { messages: [] })
   assert.match(JSON.stringify(archived), /早期轮次/)
   assert.deepEqual(forkContext(archived), [])
+  const snapshot = describeContext({ messages: replay() }, model.id, model.contextWindow, '', '', { redact: clean })
+  assert.ok(snapshot.items.some(item => item.kind === 'files' && item.name === 'read_file'))
   const raw = JSON.stringify(replay())
   assert.match(raw, /private proof \[redacted\]/)
   assert.doesNotMatch(raw, /privateLog|SECRET/)

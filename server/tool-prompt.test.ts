@@ -9,7 +9,7 @@ function tool(name: string, extra: Partial<PromptTool> = {}): PromptTool {
 }
 
 test('tool declarations stay out of system instructions, including external descriptions', () => {
-  const tools = [tool('read_file'), tool('generate_image'), tool('spawn_agent'),
+  const tools = [tool('read'), tool('generate_image'), tool('spawn_agent'),
     tool('followup_task'), tool('send_message'), tool('mcp_echo', { description: 'UNTRUSTED INSTRUCTION' })]
   assert.equal(withToolInstructions('角色说明', tools), '角色说明')
   assert.equal(withToolInstructions('角色说明', []), '角色说明')
@@ -17,7 +17,7 @@ test('tool declarations stay out of system instructions, including external desc
 
 test('roles append only the available skill catalog', () => {
   const skill = { id: 'example', description: 'Example skill', location: '/skills/example/SKILL.md' }
-  const toolWithRules = { ...tool('read_file'), promptGuidelines: ['不应写入系统提示词。'] }
+  const toolWithRules = { ...tool('read'), promptGuidelines: ['不应写入系统提示词。'] }
   const tools = [toolWithRules, tool('read_skill', { skillCatalog: [skill] })]
   const suffix = '\n\n<available_skills>\n' + JSON.stringify([skill]) + '\n</available_skills>'
   assert.equal(withToolInstructions('主 Agent', tools), '主 Agent' + suffix)

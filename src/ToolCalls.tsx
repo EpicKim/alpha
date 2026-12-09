@@ -6,10 +6,17 @@ import type { RunStatus } from '../shared/types'
 import { DiffPatch } from './DiffPatch'
 import { MediaBlock } from './Media'
 
+const fileTools = {
+  read: { icon: FileText, get title() { return t('读取文件', 'Read file') } },
+  write: { icon: FilePenLine, get title() { return t('写入文件', 'Write file') } },
+  edit: { icon: FilePenLine, get title() { return t('编辑', 'Edit') } },
+}
 const tools = {
-  read_file: { icon: FileText, get title() { return t('读取文件', 'Read file') } },
-  write_file: { icon: FilePenLine, get title() { return t('写入文件', 'Write file') } },
-  edit_file: { icon: FilePenLine, get title() { return t('编辑', 'Edit') } },
+  ...fileTools,
+  // Transcripts store the name used at execution time.
+  read_file: fileTools.read,
+  write_file: fileTools.write,
+  edit_file: fileTools.edit,
   generate_image: { icon: ImageIcon, get title() { return t('生成图片', 'Generate image') } },
   send_message: { icon: Send, get title() { return t('发送消息', 'Send message') } },
 }

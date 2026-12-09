@@ -50,10 +50,10 @@ test('normal alpha retries a rejected model step without replaying previous hist
       record: (_recipient, _message, results) => recorded.push(...results.map(result => result.toolName)),
     },
   }))
-  responses = [() => call('read_file', { path: 'current.txt' }), error, () => call('write_file', { path: 'result.txt', content: 'done' }), () => sse(chunk({ content: 'OK' }, 'stop') +
+  responses = [() => call('read', { path: 'current.txt' }), error, () => call('write', { path: 'result.txt', content: 'done' }), () => sse(chunk({ content: 'OK' }, 'stop') +
     'data: ' + JSON.stringify({ choices: [], usage: { prompt_tokens: 512, completion_tokens: 2, prompt_tokens_details: { cached_tokens: 128 } } }) + '\n\n')]
   assert.equal(await run(), 'OK')
-  assert.deepEqual(recorded, ['read_file', 'write_file'])
+  assert.deepEqual(recorded, ['read', 'write'])
   assert.deepEqual(requests.map(request => request.model), Array(4).fill(id))
   for (const [index, request] of requests.entries()) {
     const data = JSON.stringify(request.messages)
@@ -70,13 +70,13 @@ test('normal alpha retries a rejected model step without replaying previous hist
   assert.equal(latest.cacheRead, 128)
   assert.equal(latest.capacity, 8192)
   assert.equal(latest.items.reduce((sum, item) => sum + item.tokens, 0), latest.used)
-  assert.ok(latest.items.some(item => item.kind === 'files' && item.name === 'read_file'))
+  assert.ok(latest.items.some(item => item.kind === 'files' && item.name === 'read'))
   assert.doesNotMatch(JSON.stringify(snapshots), /optional-private-previous-material|current-tool-result|fixture-key/)
 
   snapshots.length = 0
   responses = [() => {
     live.choice = { agent: 'pi', source: 'codex', model: 'second-model' }
-    return call('write_file', { path: 'result.txt', content: 'done' })
+    return call('write', { path: 'result.txt', content: 'done' })
   }, () => sse(chunk({ content: '切换完成' }, 'stop'))]
   assert.equal(await run(), '切换完成')
   assert.deepEqual(snapshots.filter(s => !s.measured).map(s => [s.model, s.capacity]), [[id, 8192], ['second-model', 32768]])

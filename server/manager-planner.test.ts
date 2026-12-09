@@ -198,7 +198,7 @@ experimental_bearer_token="test-planner-fixture-key"`,
   const planningTools = requests[0].tools?.map(tool => tool.function.name) ?? []
   assert.ok(planningTools.includes('memory'))
   assert.ok(planningTools.includes('create_workflow'))
-  for (const name of ['read_file', 'write_file', 'run_terminal', 'spawn_agent', 'followup_task', 'send_message', 'browser_use']) {
+  for (const name of ['read', 'write', 'shell', 'spawn_agent', 'followup_task', 'send_message', 'browser_use']) {
     assert.ok(planningTools.includes(name), name)
   }
   const schema = (name: string) => requests[0].tools!.find(tool => tool.function.name === name)!.function.parameters
@@ -310,7 +310,7 @@ experimental_bearer_token="test-planner-fixture-key"`,
     assert.doesNotMatch(JSON.stringify(requests.at(-1)?.messages[0].content), /工作区 Agent，名称为/)
     assert.deepEqual(requests.at(-1)?.tools, selectedTools)
 
-    responses.push({ name: 'write_file', tool: { path: 'coordination.txt', content: 'subagent 进度' } }, { ...reply, replyPurpose: 'discussion' })
+    responses.push({ name: 'write', tool: { path: 'coordination.txt', content: 'subagent 进度' } }, { ...reply, replyPurpose: 'discussion' })
     assert.deepEqual(await planTurn({ ...selected, messages: [...messages, message('user', '请记录subagent 进度')] }), reply)
     assert.equal(await readFile(join(dir, 'coordination.txt'), 'utf8'), 'subagent 进度')
     responses.push({ tool: proposal }, reuse)
@@ -415,7 +415,7 @@ experimental_bearer_token="test-planner-fixture-key"`,
     const started = new Promise<void>(resolve => { ready = resolve })
     const gate = new Promise<void>(resolve => { release = resolve })
     beforeResponse = () => { ready(); return gate }
-    responses.push({ name: 'write_file', tool: { path: 'outdated.txt', content: '过时写入' } }, '已按新要求停止')
+    responses.push({ name: 'write', tool: { path: 'outdated.txt', content: '过时写入' } }, '已按新要求停止')
     try {
       const run = runner.start({ ...result.workflow, edges: [], subagents: [result.workflow.subagents[0]] }, '等候校对', undefined, undefined, undefined, dir)
       const [tool] = workflowNotificationTools([run.id], runner, () => 'message')
@@ -451,7 +451,7 @@ experimental_bearer_token="test-planner-fixture-key"`,
 
   await t.test('a format correction keeps the tool receipt and cannot repeat a completed edit', async () => {
     const saved = result.workflow
-    const edit = { name: 'edit_file', tool: { path: 'progress.txt', edits: [{ oldText: 'END', newText: '进度记录\nEND' }] } }
+    const edit = { name: 'edit', tool: { path: 'progress.txt', edits: [{ oldText: 'END', newText: '进度记录\nEND' }] } }
     await writeFile(join(dir, 'progress.txt'), 'END')
     const start = requests.length
     // The provider attempts the same edit again even though the repair request omits it.
@@ -461,7 +461,7 @@ experimental_bearer_token="test-planner-fixture-key"`,
     assert.deepEqual(decision, { kind: 'reply', text: '已记录。' })
     const repair = requests[start + 2]
     assert.ok(repair.messages.some(item => item.role === 'tool' && JSON.stringify(item.content).includes('Edited progress.txt')))
-    assert.ok(!repair.tools?.some(tool => tool.function.name === 'edit_file'))
+    assert.ok(!repair.tools?.some(tool => tool.function.name === 'edit'))
     assert.equal(await readFile(join(dir, 'progress.txt'), 'utf8'), '进度记录\nEND')
   })
 
@@ -477,7 +477,7 @@ experimental_bearer_token="test-planner-fixture-key"`,
     beforeResponse = () => { acknowledge(); return release }
     const correction = '取消写入，这次只给方案。'
     try {
-      responses.push({ name: 'write_file', tool: { path: 'cancelled.txt', content: '过时的操作' } },
+      responses.push({ name: 'write', tool: { path: 'cancelled.txt', content: '过时的操作' } },
         { kind: 'reuse', workflowId: saved.id, text: '执行' })
       manager.send('coordination', 'first', '记录进度后启动流程', dir, saved.id)
       await received

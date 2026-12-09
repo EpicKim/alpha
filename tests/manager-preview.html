@@ -18,10 +18,14 @@ const reply = { id: 'reply', role: 'assistant', text: '', createdAt: now(), acti
 const chat = { id: 'fixture', workspacePath, title: '预览回归', updatedAt: now(), status: 'pending', activeRequestId: 'request', activeAssistantId: 'reply', messages: [
   { id: 'request', role: 'user', text: '浏览器预览检查', createdAt: now() }, reply,
 ] }
+const preferences = {}
 const fetchOriginal = window.fetch.bind(window)
 window.fetch = (url, options) => {
   if (url === '/api/workspaces/history') return Promise.resolve(Response.json({ revision: 1, history: { current: workspacePath, paths: [workspacePath] } }))
-  if (url === '/api/client-preferences') return Promise.resolve(Response.json({}))
+  if (url === '/api/client-preferences') {
+    if (options?.body) Object.assign(preferences, JSON.parse(options.body).values)
+    return Promise.resolve(Response.json(preferences))
+  }
   if (url === '/api/manager/dependencies/ego-lite') return Promise.resolve(Response.json({ state: 'ready' }))
   if (url === '/api/workspaces/git-changes') return Promise.resolve(Response.json({ branch: 'main', entries: gitEntries }))
   if (options?.method && options.method !== 'GET') return Promise.resolve(Response.json({}))
@@ -73,7 +77,7 @@ try {
   const rect = selector => $(selector).getBoundingClientRect()
   const browser = '.mgr-preview > button'
   const context = '.mgr-context > button'
-  check($(browser) && $(context) && rect(context).top >= rect(browser).bottom, '两个悬浮球常驻，浏览器在上')
+  check($(browser) && $(context) && rect(browser).top >= rect(context).bottom, '两个悬浮球常驻，上下文在上')
   $(context).click()
   await until(() => $('.ctx-summary')?.textContent.includes('暂无上下文记录'))
   $('.ctx-summary-foot button').click()
@@ -84,12 +88,12 @@ try {
   const first = operation('running')
   reply.contextWindow = {
     latest: { detailId: 'sample', model: '测试模型', capacity: 64000, used: 16000, measured: true, cacheRead: 12000,
-      items: [{ kind: 'results', name: 'run_terminal', count: 5, tokens: 4800 },
+      items: [{ kind: 'results', name: 'shell', count: 5, tokens: 4800 },
         { kind: 'chat', name: '第 2 轮', count: 2, tokens: 3000 },
-        { kind: 'tools', name: 'read_file', count: 1, tokens: 2500 },
+        { kind: 'tools', name: 'read', count: 1, tokens: 2500 },
         { kind: 'system', name: 'Agent 提示词', count: 1, tokens: 2200 },
         { kind: 'skills', name: '技能目录', count: 1, tokens: 1500 },
-        { kind: 'files', name: 'read_file', count: 2, tokens: 1150 },
+        { kind: 'files', name: 'read', count: 2, tokens: 1150 },
         { kind: 'chat', name: '第 1 轮', count: 1, tokens: 650 },
         { kind: 'memory', name: '长期记忆', count: 1, tokens: 200 }] },
     requests: 5, trend: [5000, 7300, 9800, 11200, 16000],
@@ -135,7 +139,7 @@ try {
     }
   }
   check($('.ctx-details').textContent.includes('75.00%') && $('.ctx-trend').textContent.includes('5 次请求'), '显示缓存和会话用量')
-  check($('dialog .ctx-map').textContent.includes('run_terminal ×5'), '分区图显示具体工具和次数')
+  check($('dialog .ctx-map').textContent.includes('shell ×5'), '分区图显示具体工具和次数')
   const inspectText = async (selector, expected) => {
     $(selector).click()
     await until(() => $('.ctx-item-text')?.textContent.includes(expected))
@@ -143,14 +147,14 @@ try {
     $('.ctx-item-details').closest('dialog').querySelector('[aria-label="关闭"]').click()
     await until(() => !$('.ctx-item-details'))
   }
-  await inspectText('dialog .ctx-tile[data-kind=results]', 'results/run_terminal 的原文')
+  await inspectText('dialog .ctx-tile[data-kind=results]', 'results/shell 的原文')
   $('.ctx-map-footer button[aria-label="网格图"]').click()
   await until(() => document.querySelectorAll('.ctx-grid > *').length === 400)
-  await inspectText('.ctx-grid button[data-kind=tools]', 'tools/read_file 的原文')
+  await inspectText('.ctx-grid button[data-kind=tools]', 'tools/read 的原文')
   Array.from(document.querySelectorAll('.ctx-list button')).find(button => button.textContent === '工具').click()
   await until(() => document.querySelectorAll('.ctx-list li').length === 1)
-  check($('.ctx-list li').textContent.includes('read_file'), '按分类筛选内容')
-  await inspectText('.ctx-list li button', 'tools/read_file 的原文')
+  check($('.ctx-list li').textContent.includes('read'), '按分类筛选内容')
+  await inspectText('.ctx-list li button', 'tools/read 的原文')
   const original = reply.contextWindow.latest
   reply.contextWindow.latest = { ...original, cacheRead: 0, items: [{kind: 'chat', name: '第 3 轮', count: 1, tokens: original.used}] }
   await until(() => $('.ctx-metrics').textContent.includes('0.00%') && $('.ctx-list li')?.textContent.includes('第 3 轮'))
@@ -179,7 +183,7 @@ try {
   $('dialog button[aria-label="关闭"]').click()
   await until(() => !$('dialog'))
   check($('.ctx-summary-foot').textContent.includes('上次请求命中 0.00%'), '暂停后摘要保留快照和缓存来源')
-  await inspectText('.ctx-map.mini button[data-kind=files]', 'files/read_file 的原文')
+  await inspectText('.ctx-map.mini button[data-kind=files]', 'files/read 的原文')
   $('.ctx-summary-foot button').click()
   await until(() => $('dialog:modal .ctx-previous-cache'))
   check($('.ctx-metrics').textContent.includes('33K'), '重新打开详情仍显示暂停时的用量')

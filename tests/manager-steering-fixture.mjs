@@ -55,7 +55,7 @@ const provider = createServer(async (req, res) => {
     } else {
       text = helperTag + ':reading'
       if (helperTag.endsWith('slow')) gate = helperTag
-      call = { name: 'write_file', arguments: JSON.stringify({ path: 'notes.txt', content: 'fixture' }) }
+      call = { name: 'write', arguments: JSON.stringify({ path: 'notes.txt', content: 'fixture' }) }
     }
   } else if (helpers) {
     kind = 'delegate'
@@ -84,7 +84,7 @@ const provider = createServer(async (req, res) => {
     else if (input.includes('补充一')) text = '第一条补充已单独处理'
     else {
       text = '原任务正在写笔记'
-      call = { name: 'write_file', arguments: JSON.stringify({ path: 'notes.txt', content: 'fixture' }) }
+      call = { name: 'write', arguments: JSON.stringify({ path: 'notes.txt', content: 'fixture' }) }
       gate = 'direct'
     }
   }

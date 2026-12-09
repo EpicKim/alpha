@@ -54,7 +54,7 @@ await scenario('manager steering', async page => {
       assert.ok(articles[index].text.includes(value), '错误的消息顺序：' + value)
       assert.equal(articles.filter(article => article.text.includes(value)).length, 1)
     }
-    assert.ok(articles[1].text.indexOf('write_file') > articles[1].text.indexOf('原任务正在写笔记'))
+    assert.ok(articles[1].text.indexOf('write') > articles[1].text.indexOf('原任务正在写笔记'))
   }
   await checkOrder()
   await page.reload()
