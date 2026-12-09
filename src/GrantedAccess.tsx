@@ -4,16 +4,28 @@ import type { AccessGrant } from '../shared/file-access'
 import { api } from './workspace'
 import { permissionText } from './permission-text'
 
-type Grant = AccessGrant & { chatTitle: string }
+type ListedGrant = Pick<AccessGrant, 'id' | 'operation' | 'directory' | 'command' | 'background' | 'sandboxPermissions'>
 const endpoint = '/manager/settings/permissions/grants'
+
+function permissionLabel(grant: ListedGrant) {
+  switch (grant.operation) {
+    case 'desktop_access': return t('桌面应用 · 所有对话', 'Desktop app · All chats')
+    case 'read_file': return t('读取目录', 'Read directory')
+    case 'write_file': return t('写入目录', 'Write to directory')
+    case 'run_terminal':
+      if (grant.sandboxPermissions) return t('沙箱外命令', 'Command outside sandbox')
+      return grant.background ? t('后台命令', 'Background command') : t('终端命令', 'Terminal command')
+  }
+}
+
 export function GrantedAccess() {
-  const [items, setItems] = useState<Grant[]>()
+  const [items, setItems] = useState<ListedGrant[]>()
   const [error, setError] = useState('')
   const [refresh, setRefresh] = useState(0)
   const [busy, setBusy] = useState(true)
   useEffect(() => {
     let active = true
-    void api<Grant[]>(endpoint).then(grants => {
+    void api<ListedGrant[]>(endpoint).then(grants => {
       if (active) { setItems(grants); setError('') }
     }).catch(err => { if (active) setError(err.message) }).finally(() => { if (active) setBusy(false) })
     return () => { active = false }
@@ -33,8 +45,11 @@ export function GrantedAccess() {
     <div className="grant-list">
       {error && <p className="form-error" role="alert">{error}</p>}
       {items?.length ? items.map(grant => <div className="grant-row" key={grant.id}>
-        <div><strong>{grant.chatTitle}</strong><small>{grant.operation === 'desktop_access' ? t('桌面应用 · 所有对话', 'Desktop app · All chats') : grant.operation === 'read_file' ? t('读取目录', 'Read directory') : grant.operation === 'write_file' ? t('写入目录', 'Write to directory') : grant.sandboxPermissions ? t('沙箱外命令', 'Command outside sandbox') : grant.background ? t('后台命令', 'Background command') : t('终端命令', 'Terminal command')}</small>
-          <code dir="ltr">{permissionText(grant.directory)}</code>{grant.command && <code dir="ltr">{permissionText(grant.command)}</code>}</div>
+        <div>
+          <strong dir="ltr" style={{ whiteSpace: 'pre-wrap' }}>{permissionText(grant.directory)}</strong>
+          <small>{permissionLabel(grant)}</small>
+          {grant.command && <code dir="ltr">{permissionText(grant.command)}</code>}
+        </div>
         <button className="btn compact" disabled={busy} onClick={() => void revoke(grant.id)}>{t('撤销', 'Revoke')}</button>
       </div>) : !error && <small>{items ? t('暂无授权', 'No saved permissions') : t('正在读取…', 'Loading…')}</small>}
     </div>

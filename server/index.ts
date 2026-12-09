@@ -192,8 +192,10 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
   }
   if (pathname === '/api/manager/settings/permissions/grants') {
     if (method === 'GET') {
-      const titles = new Map(manager.list().map(chat => [chat.id, chat.title]))
-      return json(res, 200, accessGrants().map(grant => ({ ...grant, chatTitle: titles.get(grant.chat) ?? grant.chat })))
+      const grants = accessGrants().map(({ id, operation, directory, command, background, sandboxPermissions }) => ({
+        id, operation, directory, command, background, sandboxPermissions,
+      }))
+      return json(res, 200, grants)
     }
     if (method === 'DELETE') {
       revokeAccessGrant(stringField((await readObject(req)).id, '授权 ID', 128))
