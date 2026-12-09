@@ -33,7 +33,7 @@ export function ToolRow({ tool, message, at, active, status }: {
   // Older runs kept the action and path together in the activity label.
   const action = message.replace(/^正在/, '').replace(/（(?:已完成|失败|已取消)）$/, '')
   const target = tool.target || (action.startsWith(title + ' ') ? action.slice(title.length + 1) : '')
-  const preview = tool.argumentPreview ?? tool.command ?? target
+  const preview = tool.command ?? tool.argumentPreview ?? target
   const date = new Date(at)
   const duration = tool.durationMs
   return <details className="agent-tool" data-state={state} onToggle={event => setOpen(event.currentTarget.open)}>
@@ -54,7 +54,7 @@ export function ToolRow({ tool, message, at, active, status }: {
       {state === 'failed' && <><dt>{t('错误详情', 'Error details')}</dt><dd className="agent-error-detail">{tool.errorDetail || t('这次调用没有记录错误详情。', 'No error details were recorded for this call.')}</dd></>}
       <dt>{t('工具', 'Tool')}</dt><dd><code>{tool.name}</code></dd>
       {tool.argumentPreview && <><dt>{t('参数', 'Arguments')}</dt><dd><pre className="agent-tool-payload">{tool.argumentPreview}</pre></dd></>}
-      {!tool.argumentPreview && tool.command && <><dt>{t('命令', 'Command')}</dt><dd><code className="agent-command">{tool.command}</code></dd></>}
+      {tool.command && <><dt>{t('命令', 'Command')}</dt><dd><code className="agent-command">{tool.command}</code></dd></>}
       {!tool.argumentPreview && target && <><dt>{t('路径', 'Path')}</dt><dd><code>{target}</code></dd></>}
       {!target && action && action !== title && <><dt>{t('记录', 'Log')}</dt><dd>{action}</dd></>}
       {Number.isFinite(date.getTime()) && <><dt>{t('开始', 'Started')}</dt><dd><time dateTime={at}>{date.toLocaleTimeString(getLanguage(), { hour12: false })}</time></dd></>}

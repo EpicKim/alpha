@@ -4,7 +4,8 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { AgentProgress } from '../shared/types'
 import { AgentTranscript } from '../src/AgentTranscript'
-import { appendActivity } from './agent-progress'
+import type { ManagerMessage } from '../shared/manager'
+import { appendActivity, appendManagerActivity } from './agent-progress'
 import { toolArgumentPreview, toolContentPreview } from './error-detail'
 import { toolReporter } from './tool-activity'
 
@@ -29,6 +30,23 @@ test('same-name parallel calls remain visible across folded activity history and
   assert.deepEqual(progress.activities?.flatMap(entry => entry.tool ? [entry.tool.state] : []), ['succeeded', 'failed', 'running'])
   assert.match(html(false), /data-state="cancelled"/)
   assert.doesNotMatch(html(false), /运行中/)
+})
+
+test('RTK command is visible in the same live and finished row with original arguments', () => {
+  const reply: ManagerMessage = { id: 'test', role: 'assistant', text: '', createdAt: new Date().toISOString() }
+  const emit = toolReporter(message => appendManagerActivity(reply, message))
+  const args = { argumentPreview: JSON.stringify({ command: 'cat a.txt' }) }
+  const rewritten = { ...args, command: 'rtk read a.txt' }
+  emit('cmd', 'run_terminal', 'running', '正在run_terminal', args)
+  for (const state of ['running', 'failed'] as const) {
+    emit('cmd', 'run_terminal', state, 'run_terminal', rewritten)
+    const html = renderToStaticMarkup(createElement(AgentTranscript, { ...reply, label: 'alpha', active: true }))
+    assert.match(html, /class="agent-target">rtk read a\.txt<\/code>/)
+    assert.match(html, /cat a\.txt/)
+    assert.equal(reply.activities?.length, 1)
+    assert.equal(reply.toolCalls?.length, 1)
+    assert.equal(reply.toolCalls?.[0].argumentsPreview, rewritten.command)
+  }
 })
 
 test('a completed turn folds its interleaved process while keeping the Markdown answer outside it', () => {

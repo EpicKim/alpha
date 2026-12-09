@@ -27,7 +27,8 @@ export function appendActivity(progress: AgentProgress, message: string) {
   const tool = currentTool.getStore()
   const entry = tool && history.find(item => item.tool?.id === tool.id)
   if (tool && entry) {
-    if (entry.tool?.state !== 'running' || tool.state === 'running') return false
+    if (entry.tool?.state !== 'running') return false
+    if (tool.state === 'running' && (!tool.command || tool.command === entry.tool.command)) return false
     entry.tool = tool
     entry.message = message
   } else {
@@ -59,7 +60,7 @@ export function appendManagerActivity(reply: ManagerMessage, label: string) {
   // A terminal event can evict its own activity when many calls are in flight.
   const calls = reply.toolCalls ??= []
   const index = calls.findLastIndex(call => call.id === tool.id)
-  if (index >= 0 && (calls[index].state !== 'running' || tool.state === 'running')) return false
+  if (index >= 0 && calls[index].state !== 'running') return false
   const at = index < 0 ? new Date().toISOString() : calls[index].at
   if (!appendActivity(reply, label)) return false
   const preview = managerCallPreview(at, tool)

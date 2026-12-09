@@ -4,8 +4,40 @@ import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { changeRtk, detectRtk, readRtkStatus, rtkCommand } from './rtk'
+import { changeRtk, configureRtk, detectRtk, readRtkStatus, rtkCommand } from './rtk'
+import { managerTerminal } from './manager-terminal'
+import { withFileAccess } from './file-access'
+import { activeTerminalDirectories } from './terminal-jobs'
 import { Store } from './store'
+
+test('terminal reports the launched RTK command and reaps it if reporting fails', { skip: process.platform === 'win32' }, async t => {
+  const root = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'alpha-rtk-run-')))
+  const path = process.env.PATH
+  t.after(async () => {
+    process.env.PATH = path
+    configureRtk(() => false)
+    await fs.rm(root, { recursive: true, force: true })
+  })
+  await fs.writeFile(join(root, 'rtk'), `#!/bin/sh
+case "$1" in
+  rewrite) echo 'rtk read input.txt';;
+  read) /bin/cat "$2";;
+esac\n`, { mode: 0o755 })
+  process.env.PATH = root + ':' + path
+  configureRtk(() => true)
+  const command = 'cat input.txt'
+  const tool = managerTerminal(root)
+  const run = (report: (command: string) => void) => withFileAccess('rtk-test', 'turn', () =>
+    tool.execute('call', { command }, undefined, event => report(event.details.command)), () => 'yolo')
+  const commands: string[] = []
+  await assert.rejects(run(value => commands.push(value)), /退出码 1/)
+  await fs.writeFile(join(root, 'input.txt'), 'fixture text')
+  const result = await run(value => commands.push(value))
+  assert.match(JSON.stringify(result.content), /fixture text/)
+  assert.deepEqual(commands, ['rtk read input.txt', 'rtk read input.txt'])
+  await assert.rejects(run(() => { throw new Error('report failed') }), /report failed/)
+  assert.ok(!activeTerminalDirectories().includes(root))
+})
 
 test('RTK installs and updates through Homebrew independently of the saved switch', { skip: process.platform === 'win32' }, async t => {
   const root = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'alpha-rtk-test-')))
@@ -84,9 +116,9 @@ esac\n`, { mode: 0o755 })
   await fs.unlink(join(root, 'unlink-rtk'))
   await fs.symlink(join(cellar, 'rtk'), join(bin, 'rtk'))
   await fs.unlink(join(root, 'fail-cleanup'))
-  assert.equal(await rtkCommand('git status'), `'${bin}/rtk' git status`)
+  assert.deepEqual(await rtkCommand('git status'), { shell: `'${bin}/rtk' git status`, display: 'rtk git status' })
   for (const input of ['git status | wc -l', 'git status > out', 'git status && ls', 'rtk git status']) {
-    assert.equal(await rtkCommand(input), input)
+    assert.equal(await rtkCommand(input), undefined)
   }
   await fs.writeFile(join(cellar, 'version'), 'unknown')
   const damaged = await readRtkStatus(store)

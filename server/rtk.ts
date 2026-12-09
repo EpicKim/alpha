@@ -168,10 +168,10 @@ export function rtkEnabled() { return enabled() }
 
 // Rewrite only standalone commands. Pipes, redirects and shell expressions may depend on raw output.
 export async function rtkCommand(command: string, signal?: AbortSignal) {
-  if (!/^[a-z][\w-]*(?: +[\w./:@=,+-]+)*$/u.test(command) || command.startsWith('rtk ')) return command
-  if (windows && !/^(git|rg|cargo|gh|docker|kubectl|npm|pnpm|npx|dotnet) /.test(command)) return command
+  if (!/^[a-z][\w-]*(?: +[\w./:@=,+-]+)*$/u.test(command) || command.startsWith('rtk ')) return undefined
+  if (windows && !/^(git|rg|cargo|gh|docker|kubectl|npm|pnpm|npx|dotnet) /.test(command)) return undefined
   const path = await executable('rtk')
-  if (!path) return command
+  if (!path) return undefined
   let output: string
   try {
     output = (await exec(path, ['rewrite', '--', command], { ...options, signal })).stdout
@@ -179,11 +179,12 @@ export async function rtkCommand(command: string, signal?: AbortSignal) {
     signal?.throwIfAborted()
     const { code, stdout, stderr } = err as { code?: number; stdout?: string; stderr?: string }
     if (code === 2) throw new Error(stdout?.trim() || stderr?.trim() || 'RTK 拒绝了此命令。')
-    if (code !== 3 || !stdout) return command
+    if (code !== 3 || !stdout) return undefined
     output = stdout
   }
   // Only accept a single literal RTK invocation. Keep the detected binary even outside PATH.
   const args = /^rtk ((?:[\w./:@=,+-]+)(?: +[\w./:@=,+-]+)*)$/u.exec(output.trim())?.[1]
-  if (!args) return command
-  return windows ? `& '${path.replaceAll("'", "''")}' ${args}` : `'${path.replaceAll("'", "'\\''")}' ${args}`
+  if (!args) return undefined
+  const shell = windows ? `& '${path.replaceAll("'", "''")}' ${args}` : `'${path.replaceAll("'", "'\\''")}' ${args}`
+  return { shell, display: `rtk ${args}` }
 }

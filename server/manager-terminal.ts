@@ -26,7 +26,7 @@ export function managerTerminal(cwd: string): PromptTool<typeof parameters> {
       : 'Run a shell command outside the sandbox in YOLO mode or inside the workspace sandbox by default in Ask mode. ') +
       'In Ask mode, set sandbox_permissions="require_escalated" and justification when the command must write outside the workspace; the user approves it before the command runs unsandboxed. ' +
       'Foreground commands have a five-minute timeout. Use background=true for servers, watchers or longer jobs; start the actual command without shell backgrounding.',
-    async execute(_id, input, signal) {
+    async execute(_id, input, signal, update) {
       const { command } = input
       const background = 'background' in input && input.background === true
       const escalated = 'sandbox_permissions' in input && input.sandbox_permissions === 'require_escalated'
@@ -35,11 +35,19 @@ export function managerTerminal(cwd: string): PromptTool<typeof parameters> {
         throw new Error('请输入有效的终端命令。')
       }
       if (escalated && !justification) throw new Error('申请沙箱升级时请填写 justification。')
-      const actual = !background && rtkEnabled() ? await rtkCommand(command, signal) : command
+      const rewritten = !background && rtkEnabled() ? await rtkCommand(command, signal) : undefined
+      const actual = rewritten?.shell ?? command
       const mode = await authorizeTerminal(cwd, actual, signal, background, escalated ? { justification } : undefined)
       const dangerFullAccess = mode === 'yolo' || escalated
       const run = await startCommand(terminalChat(), cwd, actual, background, { dangerFullAccess, model: terminalModel.getStore()?.() }, signal)
       if (background) return result(JSON.stringify(run.info), '后台任务已启动')
+      try {
+        if (rewritten) update?.({ content: [], details: { command: rewritten.display } })
+      } catch (error) {
+        run.stop()
+        await run.finished
+        throw error
+      }
       const timeout = AbortSignal.timeout(300_000)
       const execution = signal ? AbortSignal.any([signal, timeout]) : timeout
       const cancel = () => run.stop()

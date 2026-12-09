@@ -570,7 +570,7 @@ async function runInstance(instance: Agent, prompt: string, signal: AbortSignal,
   const cancel = () => instance.abort()
   signal.throwIfAborted()
   signal.addEventListener('abort', cancel, { once: true })
-  const activeTools = new Map<string, { target?: string; argumentPreview: string; startedAt: number }>()
+  const activeTools = new Map<string, { target?: string; command?: string; argumentPreview: string; startedAt: number }>()
   const emit = toolReporter(onActivity, scope)
   const text = onText && assistantText(onText, clarify, loopReport, keys)
   let receivedChars = 0
@@ -616,6 +616,16 @@ async function runInstance(instance: Agent, prompt: string, signal: AbortSignal,
       activeTools.set(event.toolCallId, { target, argumentPreview, startedAt: performance.now() })
       emit(event.toolCallId, event.toolName, 'running', '正在' + action, { label, target, argumentPreview })
     }
+    if (event.type === 'tool_execution_update' && event.toolName === 'run_terminal') {
+      const call = activeTools.get(event.toolCallId)
+      const command = event.partialResult?.details?.command
+      if (call && typeof command === 'string') {
+        call.command = errorDetail(command, keys)
+        emit(event.toolCallId, event.toolName, 'running', '正在' + event.toolName, {
+          label: event.toolName, argumentPreview: call.argumentPreview, command: call.command,
+        })
+      }
+    }
     if (event.type === 'tool_execution_end') {
       const call = activeTools.get(event.toolCallId)
       activeTools.delete(event.toolCallId)
@@ -629,7 +639,7 @@ async function runInstance(instance: Agent, prompt: string, signal: AbortSignal,
       const diff = details?.diff
       emit(event.toolCallId, event.toolName, event.isError ? 'failed' : 'succeeded', action + (event.isError ? '（失败）' : '（已完成）'), { label, target, durationMs, resultSummary,
         errorDetail: event.isError ? resultText : undefined,
-        resultText: event.isError ? undefined : resultText ?? '', argumentPreview: call?.argumentPreview,
+        resultText: event.isError ? undefined : resultText ?? '', argumentPreview: call?.argumentPreview, command: call?.command,
         imagePath: details?.imagePath,
         diff: diff?.patch ? { ...diff, patch: redactKeys(diff.patch, keys, diff.truncated) } : diff })
     }
