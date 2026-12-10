@@ -1,4 +1,5 @@
-import { chatScope, nextOccurrence, scheduleChatPrefix } from '../shared/schedule'
+import { checkScheduleRevision } from './scheduler'
+import { chatScope, nextOccurrence, scheduleChatPrefix, type ScheduledTask } from '../shared/schedule'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { rmdirSync } from 'node:fs'
@@ -436,21 +437,40 @@ export class Manager {
     return { name: workspaceAgentName(workspacePath), workspacePath, chatId: id, taskStarted: !!task }
   }
 
+  private saveScheduledChat(task: ScheduledTask, id: string, now: number) {
+    const createdAt = new Date(now).toISOString()
+    const { modelChoice } = task
+    const workspacePath = task.workspacePath || undefined
+    const chat: ManagerChat = { id, title: task.name, updatedAt: createdAt, status: 'pending', activeRequestId: 'initial',
+      workspacePath, modelChoice, messages: [{ id: 'initial', role: 'user', text: task.prompt,
+        workspacePath, createdAt, minimalMode: true, modelChoice }] }
+    this.store.saveChat(chat)
+    return chat
+  }
+
   startScheduled(taskId: string, now: number) {
     const chat = this.store.transaction(() => {
       const current = this.store.schedule(taskId)
       if (!current?.enabled || current.nextRun == null || current.nextRun > now) return
-      const id = scheduleChatPrefix + randomUUID()
-      const createdAt = new Date(now).toISOString()
-      const { modelChoice, workspacePath } = current
-      const chat: ManagerChat = { id, title: current.name, updatedAt: createdAt, status: 'pending', activeRequestId: 'initial',
-        workspacePath: workspacePath || undefined, modelChoice, messages: [{ id: 'initial', role: 'user', text: current.prompt,
-          workspacePath: workspacePath || undefined, createdAt, minimalMode: true, modelChoice }] }
-      this.store.saveChat(chat)
       this.store.saveSchedule({ ...current, nextRun: nextOccurrence(current.timing, now) })
-      return chat
+      return this.saveScheduledChat(current, scheduleChatPrefix + randomUUID(), now)
     })
     if (chat) managerTurnChoice.run(chat.modelChoice!, () => this.startTurn(chat))
+  }
+
+  runScheduleNow(taskId: string, revision: unknown, requestId: unknown) {
+    if (typeof requestId !== 'string') throw new HttpError(400, '请提供运行请求 ID。')
+    checkId(requestId)
+    const id = scheduleChatPrefix + createHash('sha256').update(JSON.stringify([taskId, requestId])).digest('hex')
+    const { chat, created } = this.store.transaction(() => {
+      const existing = this.store.chat(id)
+      if (existing) return { chat: existing, created: false }
+      if (this.closed) throw new HttpError(503, '本机服务正在关闭。')
+      const task = checkScheduleRevision(this.store, taskId, revision)
+      return { chat: this.saveScheduledChat(task, id, Date.now()), created: true }
+    })
+    if (created) managerTurnChoice.run(chat.modelChoice!, () => this.startTurn(chat))
+    return { chat, created }
   }
 
   private startTurn(chat: ManagerChat, selected?: Workflow) {

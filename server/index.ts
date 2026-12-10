@@ -105,6 +105,11 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
   const { pathname } = url
   const method = req.method
   const [, , resource, id, action, ...rest] = pathname.split('/')
+  if (resource === 'schedules' && id && action === 'run' && !rest.length && method === 'POST') {
+    const { revision, requestId } = await readObject(req)
+    const { chat, created } = manager.runScheduleNow(id, revision, requestId)
+    return json(res, created ? 201 : 200, chat)
+  }
   if (resource === 'schedules' && id && action === 'pause' && !rest.length && method === 'POST')
     return json(res, 200, pauseSchedule(store, id, (await readObject(req)).revision))
   if (resource === 'schedules' && !action && !rest.length) {

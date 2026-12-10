@@ -302,7 +302,7 @@ const conversationSnapshots = new Map<string, ManagerChat>()
 function Conversation({ id, summary, workspacePath, onSummary, onNewChat, onSelectChat, chatHistory, onPanelWork, ...props }: ManagerProps & {
   id: string; summary?: ManagerSummary; workspacePath: string; onPanelWork: (id: string, open: boolean, animate: boolean) => void
   onSummary: (summary: Omit<ManagerSummary, 'workflowRunning'>) => void
-  onSelectChat: (id: string) => Promise<void>
+  onSelectChat: (target: string | ManagerChat) => Promise<void>
   onNewChat: () => void
   chatHistory: ReactNode
 }) {
@@ -618,7 +618,7 @@ function Conversation({ id, summary, workspacePath, onSummary, onNewChat, onSele
   const canCommit = hasManagerAgent && !sending && !resuming && !needsFirstRead && !pending && !paused && workspaceKey(workspacePath) === projectKey
   const name = workspaceAgentName(scheduled ? scheduleScope : conversationPath)
   return <FileWorkspace.Provider value={chat?.workspacePath ?? workspacePath}><MediaScope chatId={id}><SubagentView owners={[...(chat?.messages ?? []), ...linkedRuns.flatMap(run => run.subagents)]}>
-      {scheduled && <div className="mgr-workspace-panels"><ScheduleBall /></div>}
+      {scheduled && <div className="mgr-workspace-panels"><ScheduleBall openChat={onSelectChat} /></div>}
       {!scheduled && workspacePath && <div className="mgr-workspace-panels">
         <ManagerGitPanel key={workspacePath} workspacePath={workspacePath} session={{ modelChoice, available: !!canCommit }} />
         <WorkspaceDirectoryPanel workspacePath={workspacePath} />
@@ -816,14 +816,14 @@ function WorkspaceView({ history, summaries, onSummary, onDelete, ...props }: Wo
     navigationGeneration.current++
     return () => { navigationGeneration.current++ }
   }, [id])
-  const selectChat = useCallback(async (target: string) => {
+  const selectChat = useCallback(async (target: string | ManagerChat) => {
     const generation = ++navigationGeneration.current
     try {
-      const next = await api<ManagerChat>('/manager/chats/' + target)
+      const next = typeof target === 'string' ? await api<ManagerChat>('/manager/chats/' + target) : target
       if (generation !== navigationGeneration.current) return
       conversationSnapshots.set(next.id, next)
       onSummary({ id: next.id, title: next.title, preview: latestMessagePreview(next.messages), updatedAt: next.updatedAt, status: next.status, workspacePath: next.workspacePath, projectOrigin: next.projectOrigin })
-      setId(target)
+      setId(next.id)
     } catch (error) {
       if (generation === navigationGeneration.current) throw error
     }

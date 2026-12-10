@@ -22,7 +22,7 @@ export function scheduleView(task: ScheduledTask): ScheduleView {
   const revision = createHash('sha256').update(JSON.stringify(definition)).digest('hex')
   return { ...definition, nextRun, revision }
 }
-function checkRevision(store: Store, id: string, revision: unknown) {
+export function checkScheduleRevision(store: Store, id: string, revision: unknown) {
   const task = store.schedule(id)
   if (!task) throw new HttpError(404, '任务已删除。')
   if (revision !== scheduleView(task).revision) throw new HttpError(409, '任务已更改，请重新打开。')
@@ -31,7 +31,7 @@ function checkRevision(store: Store, id: string, revision: unknown) {
 export function saveSchedule(store: Store, body: Record<string, unknown>, modelChoice: ManagerChoice, id?: string) {
   const rule = timing(body.timing)
   if (typeof body.enabled !== 'boolean') throw new HttpError(400, '任务启用状态无效。')
-  const previous = id ? checkRevision(store, id, body.revision) : undefined
+  const previous = id ? checkScheduleRevision(store, id, body.revision) : undefined
   // Keep an unclaimed occurrence when only the instructions, model or name changed.
   const sameTiming = previous?.enabled && JSON.stringify(timing(previous.timing)) === JSON.stringify(rule)
   const nextRun = body.enabled ? (sameTiming ? previous.nextRun : nextOccurrence(rule, Date.now())) : null
@@ -42,13 +42,13 @@ export function saveSchedule(store: Store, body: Record<string, unknown>, modelC
   return scheduleView(task)
 }
 export function pauseSchedule(store: Store, id: string, revision: unknown) {
-  const task = checkRevision(store, id, revision)
+  const task = checkScheduleRevision(store, id, revision)
   const paused = { ...task, enabled: false, nextRun: null }
   store.saveSchedule(paused)
   return scheduleView(paused)
 }
 export function deleteSchedule(store: Store, id: string, revision: unknown) {
-  checkRevision(store, id, revision)
+  checkScheduleRevision(store, id, revision)
   store.deleteSchedule(id)
 }
 export function startScheduler(store: Store, manager: Manager) {

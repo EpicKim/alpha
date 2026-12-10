@@ -61,6 +61,49 @@ test('each due occurrence creates one independent manager conversation in the sc
   assert.equal(manager.list().length, 2)
 })
 
+test('manual runs start fresh chats for active and paused tasks and preserve the next scheduled slot', async t => {
+  const path = realpathSync(mkdtempSync(join(tmpdir(), 'schedule-now-')))
+  const store = new Store(path, [])
+  let executions = 0
+  const manager = new Manager(store, new TestRunner(store, async () => ''), undefined,
+    async () => ({ agents: [{ id: 'pi', available: true, detail: '', name: 'Test' }], sources: [], selectedSource: null }),
+    async (_agent, input) => { executions++; return 'ran ' + input })
+  t.after(async () => { await manager.shutdown(); store.close(); rmSync(path, { recursive: true }) })
+  const now = Date.now()
+  const choice = { agent: 'pi', model: 'test' } as const
+  const task = saveSchedule(store, { name: 'Manual', prompt: 'once', workspacePath: path, enabled: true,
+    timing: { kind: 'interval', hours: 1, anchor: now + 3600000 } }, choice)
+  assert.throws(() => manager.runScheduleNow(task.id, task.revision, undefined), /请求 ID/)
+  const first = manager.runScheduleNow(task.id, task.revision, 'first')
+  assert.equal(first.created, true)
+  assert.equal(store.schedule(task.id)?.nextRun, task.nextRun)
+  // An outstanding scheduled occurrence still runs once alongside the manual run.
+  manager.startScheduled(task.id, task.nextRun!)
+  manager.startScheduled(task.id, task.nextRun!)
+  assert.equal(manager.list().length, 2)
+  const paused = pauseSchedule(store, task.id, task.revision)
+  const retried = manager.runScheduleNow(task.id, task.revision, 'first')
+  assert.equal(retried.chat.id, first.chat.id)
+  assert.equal(retried.created, false)
+  assert.throws(() => manager.runScheduleNow(task.id, task.revision, 'second'), /任务已更改/)
+  const second = manager.runScheduleNow(task.id, paused.revision, 'second')
+  assert.equal(second.created, true)
+  assert.notEqual(first.chat.id, second.chat.id)
+  assert.deepEqual(scheduleView(store.schedule(task.id)!), paused)
+  for (const { id } of manager.list()) {
+    for (let retry = 0; manager.get(id).status === 'pending' && retry < 200; retry++) await wait(10)
+    const chat = manager.get(id)
+    assert.equal(chatScope(chat), scheduleScope)
+    assert.equal(chat.messages.at(-1)?.text, 'ran once')
+  }
+  const replay = manager.runScheduleNow(task.id, paused.revision, 'second')
+  assert.equal(replay.created, false)
+  assert.equal(replay.chat.id, second.chat.id)
+  assert.equal(replay.chat.status, 'ready')
+  assert.equal(manager.list().length, 3)
+  assert.equal(executions, 3)
+})
+
 test('edits preserve a due slot, stale editors cannot undo a pause, and offline tasks can be stopped', t => {
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'schedule-edit-')))
   const store = new Store(directory, [])
