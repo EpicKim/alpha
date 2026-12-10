@@ -837,7 +837,7 @@ test('reopening a database recovers abandoned runs and preserves workflow deleti
   const deadProcess = spawnSync(process.execPath, ['-e', ''], { windowsHide: true })
   assert.equal(deadProcess.status, 0)
   const db = new DatabaseSync(join(store.directory, 'workflows.sqlite'))
-  db.prepare('UPDATE runs SET owner = ?').run(deadProcess.pid)
+  db.prepare('UPDATE workflow_sessions SET owner = ?').run(deadProcess.pid)
   db.close()
   const reopened = new Store(store.directory, [workflow])
   try {

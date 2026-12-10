@@ -1,10 +1,14 @@
+import { taskResult } from './a2a-result'
+import { JsonFiles } from './json-files'
+import { runSummaryText } from '../shared/run-summary'
 import { scheduleScope, type ScheduledTask } from '../shared/schedule'
 import { capabilities } from '../shared/capabilities'
 import { replyLanguageKey } from '../shared/alpha-settings'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
-import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { isDeepStrictEqual } from 'node:util'
 import type { Message } from '@mariozechner/pi-ai'
 import { latestMessagePreview, type ManagerChat, type ManagerSummary } from '../shared/manager'
 import { workspaceKey } from '../shared/workspace'
@@ -34,6 +38,7 @@ export function isAttachmentPath(path: string) {
 }
 
 export interface A2ASubmission {
+  result?: ReturnType<typeof taskResult>
   workflowId: string
   runId: string
   contextId: string
@@ -153,6 +158,9 @@ export class Store {
   private readonly db: DatabaseSync
   private readonly attachmentDirectory: string
 
+  private readonly json = new JsonFiles()
+  private get refsPath() { return join(this.directory, 'project-workflow-references.json') }
+  private get references() { return new Map(this.json.read<[string, ProjectReference][]>(this.refsPath) ?? []) }
   private writing = false
   private readonly files = new WorkflowFiles()
   private readonly globalDirectory: string
@@ -173,17 +181,17 @@ export class Store {
       PRAGMA trusted_schema = OFF;
       PRAGMA busy_timeout = 5000;
       PRAGMA journal_mode = WAL;
-      CREATE TABLE IF NOT EXISTS scheduled_tasks (id TEXT PRIMARY KEY, next_run INTEGER, body TEXT NOT NULL);
-      CREATE INDEX IF NOT EXISTS scheduled_due ON scheduled_tasks(next_run) WHERE next_run IS NOT NULL;
       CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS manager_preferences (key TEXT PRIMARY KEY, body TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS client_preferences (key TEXT PRIMARY KEY, value TEXT);
-      CREATE TABLE IF NOT EXISTS workflows (id TEXT PRIMARY KEY, updated TEXT NOT NULL, body TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS runs (
+      CREATE TABLE IF NOT EXISTS workflow_sessions (
         id TEXT PRIMARY KEY, started TEXT NOT NULL, status TEXT NOT NULL, owner INTEGER NOT NULL,
         body TEXT NOT NULL, workflow TEXT NOT NULL
       );
-      CREATE INDEX IF NOT EXISTS runs_started ON runs(started DESC);
+      PRAGMA temp_store = MEMORY;
+      CREATE TEMP TABLE finished_sessions (id TEXT PRIMARY KEY, started TEXT, status TEXT, body TEXT, workflow TEXT, expires INTEGER);
+      CREATE TEMP VIEW current_sessions AS SELECT id,started,status,body,workflow FROM workflow_sessions
+        UNION ALL SELECT id,started,status,body,workflow FROM finished_sessions WHERE expires > unixepoch();
       CREATE TABLE IF NOT EXISTS a2a_submissions (
         workflow TEXT NOT NULL, message TEXT NOT NULL, run TEXT NOT NULL UNIQUE, body TEXT NOT NULL,
         PRIMARY KEY (workflow, message)
@@ -212,6 +220,7 @@ export class Store {
       CREATE INDEX IF NOT EXISTS manager_updated ON manager_chats(updated DESC);
     `)
     this.db.exec('BEGIN IMMEDIATE')
+    this.writing = true
     try {
       const lastChoice = this.preferredModelChoice
       const history = this.workspaceHistory.history
@@ -234,17 +243,13 @@ export class Store {
         const oldId = id === 'spawn_agent' ? 'spawn' : id
         mergeSwitch.run('disabled-tool:' + id, 'disabled-capability:alpha:' + oldId, 'disabled-capability:subagent:' + oldId)
       }
-      migrateExecutors(this.db, existing)
+      this.migrateStorage()
       restoreToolErrors(this.db)
       renameBrowserActivities(this.db)
-      if (!existing && seeds.length) {
-        this.files.edit(this.globalDirectory, saved => saved.length ? saved : seeds)
-        const register = this.db.prepare(`INSERT OR IGNORE INTO workflows VALUES (?, ?, '{"global":true}')`)
-        for (const item of this.files.read(this.globalDirectory)) register.run(item.id, item.updatedAt)
-      }
+      if (!existing && seeds.length) this.files.edit(this.globalDirectory, saved => saved.length ? saved : seeds)
       if (!existing) this.db.exec("INSERT INTO settings (key) VALUES ('seeded'), ('manager-yolo'), ('windows-host-terminal')")
       for (const row of this.db
-        .prepare("SELECT body, owner FROM runs WHERE status IN ('running', 'queued')")
+        .prepare("SELECT body, owner FROM workflow_sessions WHERE status IN ('running', 'queued')")
         .all()) {
         if (!ownerAlive(Number(row.owner)))
           this.saveRun(interrupted(decode<Run>(row), '服务已停止，运行中断。'))
@@ -264,12 +269,14 @@ export class Store {
           })
         }
       }
-      this.files.commit(() => this.db.exec('COMMIT'))
+      this.json.commit(() => this.files.commit(() => this.db.exec('COMMIT')))
     } catch (error) {
       this.db.exec('ROLLBACK')
       this.db.close()
       throw error
     } finally {
+      this.writing = false
+      this.json.clear()
       this.files.release()
     }
   }
@@ -354,7 +361,18 @@ export class Store {
   }
 
   renameWorkspace(source: string, target: string) {
-    return this.writeDefinition(() => migrateWorkspacePaths(this.db, this.workspaceHistory, source, target))
+    return this.writeDefinition(() => migrateWorkspacePaths(this.db, this.workspaceHistory, source, target, migrate => {
+      for (const task of this.schedules(true)) {
+        const path = migrate(task.workspacePath)
+        if (path !== task.workspacePath) this.saveSchedule({ ...task, workspacePath: path })
+      }
+      const refs = this.references
+      for (const ref of refs.values()) {
+        ref.project = migrate(ref.project)
+        if (ref.consumer) ref.consumer = migrate(ref.consumer)
+      }
+      if (refs.size) this.json.stage(this.refsPath, [...refs])
+    }))
   }
 
   seedWorkspaceChoice(path: string, choice?: ManagerChoice) {
@@ -439,13 +457,14 @@ export class Store {
     this.writing = true
     try {
       const result = write()
-      this.files.commit(() => this.db.exec('COMMIT'))
+      this.json.commit(() => this.files.commit(() => this.db.exec('COMMIT')))
       return result
     } catch (error) {
       this.db.exec('ROLLBACK')
       throw error
     } finally {
       this.writing = false
+      this.json.clear()
       this.files.release()
     }
   }
@@ -457,90 +476,50 @@ export class Store {
   // Selecting a checkout also discovers project definitions created on another installation.
   discoverProject(path: string) {
     this.writeDefinition(() => {
-      const insert = this.db.prepare('INSERT OR IGNORE INTO main.workflows VALUES (?, ?, ?)')
-      // Public IDs survive checkout renames, even for copied definitions whose original
-      // aliases were derived from a path. Match by the migrated reference on rediscovery.
-      const prior = this.db.prepare("SELECT id,body FROM main.workflows WHERE body ->> '$.project' = ? OR body ->> '$.consumer' = ?").all(path, path)
-      const localAliases = new Set<string>(), submoduleAliases = new Map<string, string>()
-      for (const row of prior) {
-        const ref = decode<ProjectReference>(row)
-        if (ref.consumer) submoduleAliases.set(JSON.stringify([ref.project, ref.sourceId]), String(row.id))
-        else if (ref.sourceId) localAliases.add(ref.sourceId)
-      }
-      this.db.prepare("DELETE FROM main.workflows WHERE json_extract(body, '$.consumer') = ?").run(path)
-      const globalIds = new Set(this.files.read(this.globalDirectory).map(item => item.id))
-      const occupied = this.db.prepare('SELECT 1 FROM main.workflows WHERE id=?')
-      function freeAlias(base: string) {
-        let alias = base
-        // A renamed checkout may still own the alias derived from its previous location.
-        for (let n = 2; globalIds.has(alias) || occupied.get(alias); n++) alias = base + '-' + n
-        return alias
-      }
-      for (const workflow of readProject(path, undefined, this.files)) {
-        const body = JSON.stringify({ project: path })
-        const reference: ProjectReference = { project: path, sourceId: workflow.id }
-        const alias = 'project-' + createHash('sha256').update(JSON.stringify(reference)).digest('hex')
-        if (localAliases.has(workflow.id)) continue
-        if (!globalIds.has(workflow.id) && insert.run(workflow.id, workflow.updatedAt, body).changes) continue
-        const owner = this.projectFor(workflow.id)
-        if (owner?.project === path && !owner.sourceId) continue
-        // A copied checkout can carry the same on-disk IDs as the original.
-        insert.run(freeAlias(alias), workflow.updatedAt, JSON.stringify(reference))
-      }
-      for (const project of submoduleDirectories(path)) {
+      const refs = this.references
+      const existing = new Map([...refs].filter(([, ref]) => (ref.consumer ?? ref.project) === path))
+      const prior = new Map([...existing].map(([id, ref]) => [JSON.stringify([ref.project, ref.sourceId ?? id, ref.consumer]), id]))
+      for (const id of existing.keys()) refs.delete(id)
+      const globals = new Set(this.files.read(this.globalDirectory).map(item => item.id))
+      for (const project of [path, ...submoduleDirectories(path)]) {
         for (const workflow of readProject(project, undefined, this.files)) {
-          const reference: ProjectReference = { project, sourceId: workflow.id, consumer: path }
-          const body = JSON.stringify(reference)
-          const id = submoduleAliases.get(JSON.stringify([project, workflow.id])) ?? freeAlias('submodule-' + createHash('sha256').update(body).digest('hex'))
-          insert.run(id, workflow.updatedAt, body)
+          const consumer = project === path ? undefined : path
+          const ref: ProjectReference = { project, sourceId: workflow.id, ...(consumer && { consumer }) }
+          let id = prior.get(JSON.stringify([project, workflow.id, consumer])) ?? workflow.id
+          if (globals.has(id) || refs.has(id) || (consumer && id === workflow.id)) {
+            const base = (consumer ? 'submodule-' : 'project-') + createHash('sha256').update(JSON.stringify(ref)).digest('hex')
+            id = base
+            for (let n = 2; globals.has(id) || refs.has(id); n++) id = base + '-' + n
+          }
+          refs.set(id, ref)
         }
       }
+      if (refs.size || existing.size) this.json.stage(this.refsPath, [...refs])
     })
   }
 
-  private definition(row: Row, projects = new Map<string, Map<string, Workflow>>()): Workflow | undefined {
-    const record = decode<ProjectReference>(row)
-    let definitions = projects.get(record.project)
-    if (!definitions) {
-      definitions = new Map(readProject(record.project, undefined, this.files).map(item => [item.id, item]))
-      projects.set(record.project, definitions)
-    }
-    const workflow = definitions.get(record.sourceId ?? String(row.id))
-    if (workflow && record.sourceId) return { ...workflow, id: String(row.id), workspacePath: record.consumer ?? record.project }
-    return workflow
-  }
-
-  private projectFor(id: string): ProjectReference | undefined {
-    const row = this.db.prepare("SELECT body FROM workflows WHERE id = ? AND json_type(body, '$.project') IS NOT NULL").get(id)
-    return row && decode<ProjectReference>(row)
-  }
+  private projectFor(id: string) { return this.references.get(id) }
 
   workflows(workspace?: string): Workflow[] {
-    const global = new Map(this.files.read(this.globalDirectory).map(item => [item.id, item]))
-    const rows = workspace === undefined ? this.db.prepare("SELECT id, body FROM workflows WHERE json_extract(body, '$.global') = 1 OR json_type(body, '$.project') = 'text' ORDER BY rowid").all()
-      : this.db.prepare(`SELECT id, body FROM workflows WHERE json_extract(body, '$.global') = 1 OR
-          coalesce(json_extract(body, '$.consumer'), json_extract(body, '$.project')) = ? ORDER BY rowid`).all(workspace)
+    const items = [...this.files.read(this.globalDirectory)]
     const projects = new Map<string, Map<string, Workflow>>()
-    const ordered = rows.flatMap(row => {
-      const id = String(row.id)
-      if (!decode<{ global?: boolean }>(row).global) return this.definition(row, projects) ?? []
-      const item = global.get(id)
-      global.delete(id)
-      return item ?? []
-    })
-    return [...ordered, ...global.values()]
+    for (const [id, ref] of this.references) {
+      const path = ref.consumer ?? ref.project
+      if (workspace !== undefined && path !== workspace) continue
+      if (!projects.has(ref.project)) projects.set(ref.project, new Map(readProject(ref.project, undefined, this.files).map(item => [item.id, item])))
+      const item = projects.get(ref.project)!.get(ref.sourceId ?? id)
+      if (item) items.push({ ...item, id, workspacePath: path })
+    }
+    return items
   }
 
   workflow(id: string, workspace?: string): Workflow {
-    const row = this.db.prepare("SELECT id, body FROM workflows WHERE id = ? AND json_type(body, '$.project') IS NOT NULL").get(id)
-    if (row && workspace !== undefined) {
-      const record = decode<ProjectReference>(row)
-      if ((record.consumer ?? record.project) !== workspace)
-        throw new HttpError(404, '当前工作区中没有这个工作流。')
-    }
-    const workflow = row ? this.definition(row) : this.files.read(this.globalDirectory).find(item => item.id === id)
+    const ref = this.projectFor(id)
+    const scope = ref?.consumer ?? ref?.project
+    if (scope && workspace !== undefined && scope !== workspace) throw new HttpError(404, '当前工作区中没有这个工作流。')
+    const workflow = ref ? readProject(ref.project, ref.sourceId ?? id, this.files)[0] : this.files.read(this.globalDirectory).find(item => item.id === id)
     if (!workflow) throw new HttpError(404, '工作流不存在。')
-    return workflow
+    return ref ? { ...workflow, id, workspacePath: scope } : workflow
   }
 
   private fileFor(project?: string, create = false) {
@@ -560,8 +539,7 @@ export class Store {
         if (items.some(item => item.id === fresh.id)) throw new HttpError(409, '工作流 ID 已存在。')
         return [...items, fresh]
       })
-      this.db.prepare('INSERT OR REPLACE INTO workflows VALUES (?, ?, ?)').run(fresh.id, fresh.updatedAt,
-        JSON.stringify(project ? { project } : { global: true }))
+      if (project) this.json.stage(this.refsPath, [...this.references.set(fresh.id, { project })])
       return project ? { ...fresh, workspacePath: project } : fresh
     })
   }
@@ -593,27 +571,28 @@ export class Store {
         if (!items.some(item => item.id === sourceId)) throw new HttpError(404, '工作流不存在。')
         return items.filter(item => item.id !== sourceId)
       })
-      this.db.prepare('DELETE FROM workflows WHERE id = ?').run(id)
+      const refs = this.references
+      if (refs.delete(id)) this.json.stage(this.refsPath, [...refs])
     })
   }
 
   runs(): Run[] {
     return this.db
-      .prepare('SELECT body FROM runs ORDER BY started DESC, rowid DESC')
+      .prepare('SELECT body FROM current_sessions ORDER BY started DESC')
       .all()
       .map(decode<Run>)
   }
 
   run(id: string): Run {
-    const row = this.db.prepare('SELECT body FROM runs WHERE id = ?').get(id)
-    if (!row) throw new HttpError(404, '运行记录不存在。')
+    const row = this.db.prepare('SELECT body FROM current_sessions WHERE id = ?').get(id)
+    if (!row) throw new HttpError(404, '这次工作流执行已结束或不存在。')
     return decode<Run>(row)
   }
 
   createRun(run: Run, snapshot: Workflow) {
     this.db
       .prepare(
-        'INSERT INTO runs (id, started, status, owner, body, workflow) VALUES (?, ?, ?, ?, ?, ?)',
+        'INSERT INTO workflow_sessions (id, started, status, owner, body, workflow) VALUES (?, ?, ?, ?, ?, ?)',
       )
       .run(
         run.id,
@@ -626,15 +605,47 @@ export class Store {
   }
 
   runWorkflow(id: string): Workflow {
-    const row = this.db.prepare('SELECT workflow AS body FROM runs WHERE id = ?').get(id)
-    if (!row) throw new HttpError(404, '运行记录不存在。')
+    const row = this.db.prepare('SELECT workflow AS body FROM current_sessions WHERE id = ?').get(id)
+    if (!row) throw new HttpError(404, '这次工作流执行已结束或不存在。')
     return decode<Workflow>(row)
   }
 
   saveRun(run: Run) {
-    this.db
-      .prepare('UPDATE runs SET status = ?, owner = ?, body = ? WHERE id = ?')
-      .run(run.status, process.pid, JSON.stringify(run), run.id)
+    if (!run.finishedAt) {
+      this.db.prepare('UPDATE workflow_sessions SET status=?, owner=?, body=? WHERE id=?').run(run.status, process.pid, JSON.stringify(run), run.id)
+      return
+    }
+    this.writeDefinition(() => {
+      const workflow = this.runWorkflow(run.id)
+      this.deliverRunResult(run, workflow)
+      // Give connected clients time to receive the final snapshot.
+      this.db.exec('DELETE FROM finished_sessions WHERE expires <= unixepoch()')
+      this.db.prepare('INSERT OR REPLACE INTO finished_sessions VALUES (?,?,?,?,?,unixepoch()+300)')
+        .run(run.id, run.startedAt, run.status, JSON.stringify(run), JSON.stringify(workflow))
+      this.db.prepare('DELETE FROM workflow_sessions WHERE id=?').run(run.id)
+    })
+  }
+
+  hasRun(id: string) { return !!this.db.prepare('SELECT 1 FROM current_sessions WHERE id=?').get(id) }
+
+  private deliverRunResult(run: Run, workflow: Workflow) {
+    const submission = this.a2aByRun(run.id)
+    if (submission) {
+      submission.result = taskResult(run, submission, Number.MAX_SAFE_INTEGER, this)
+      this.db.prepare('UPDATE a2a_submissions SET body=? WHERE run=?').run(JSON.stringify(submission), run.id)
+    }
+    const rows = this.db.prepare(`SELECT body FROM manager_chats WHERE EXISTS
+      (SELECT 1 FROM json_each(manager_chats.body,'$.messages') m WHERE m.value ->> '$.runId' = ?)`).all(run.id)
+    for (const row of rows) {
+      const chat = decode<ManagerChat>(row)
+      for (const message of chat.messages.filter(item => item.runId === run.id)) {
+        message.workflowResult = runSummaryText(run)
+        message.workflowFinishedAt = run.finishedAt
+        message.workflowStatus = run.status
+        if (message.workflowSave === 'pending') message.workflowDraft = workflow
+      }
+      this.updateChatTranscript(chat)
+    }
   }
 
   a2aByMessage(workflowId: string, messageId: string): A2ASubmission | undefined {
@@ -648,6 +659,16 @@ export class Store {
   a2aByRun(id: string): A2ASubmission | undefined {
     const row = this.db.prepare('SELECT body FROM a2a_submissions WHERE run = ?').get(id)
     return row && decode<A2ASubmission>(row)
+  }
+
+  // Completion writes the receipt and discards the active session in one transaction.
+  // Read both sides in the same snapshot, including when the owner is another process.
+  a2aState(id: string) {
+    const row = this.db.prepare(`SELECT a.body AS submission, s.body AS session FROM a2a_submissions a
+      LEFT JOIN workflow_sessions s ON s.id = a.run WHERE a.run = ?`).get(id)
+    if (!row) return
+    return { submission: JSON.parse(String(row.submission)) as A2ASubmission,
+      run: row.session === null ? undefined : JSON.parse(String(row.session)) as Run }
   }
 
   addA2ASubmission(submission: A2ASubmission, messageId: string): boolean {
@@ -670,22 +691,89 @@ export class Store {
     return true
   }
 
-  schedules(): ScheduledTask[] {
-    return this.db.prepare('SELECT body FROM scheduled_tasks ORDER BY rowid').all().map(decode<ScheduledTask>)
+  private schedulePath(id: string) {
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(id)) throw new HttpError(400, '任务 ID 无效。')
+    return join(this.directory, 'schedules', id + '.json')
+  }
+  private scheduleIds() {
+    return this.json.paths(join(this.directory, 'schedules')).map(path => basename(path, '.json'))
+  }
+  schedules(strict = false): ScheduledTask[] {
+    const tasks: ScheduledTask[] = []
+    for (const id of this.scheduleIds()) {
+      try {
+        const task = this.schedule(id)
+        if (task) tasks.push(task)
+      } catch (error) {
+        if (strict) throw error
+        console.error('定时任务配置读取失败', id, error)
+      }
+    }
+    return tasks
   }
   dueScheduleIds(now: number): string[] {
-    return this.db.prepare('SELECT id FROM scheduled_tasks WHERE next_run <= ? ORDER BY next_run').all(now).map(row => String(row.id))
+    return this.schedules().filter(task => task.enabled && task.nextRun !== null && task.nextRun <= now)
+      .sort((a, b) => a.nextRun! - b.nextRun!).map(task => task.id)
   }
   schedule(id: string) {
-    const row = this.db.prepare('SELECT body FROM scheduled_tasks WHERE id = ?').get(id)
-    return row && decode<ScheduledTask>(row)
+    const path = this.schedulePath(id)
+    let task: ScheduledTask | undefined
+    try { task = this.json.read<ScheduledTask>(path) } catch (error) {
+      if (error instanceof SyntaxError) throw new HttpError(409, `定时任务 JSON 格式无效：${path}`)
+      throw error
+    }
+    if (task === undefined) return
+    if (task?.id !== id) throw new HttpError(409, `任务 ID 与文件名不一致：${path}`)
+    if (typeof task.name !== 'string' || !task.name.trim() || typeof task.prompt !== 'string' || !task.prompt.trim()
+      || typeof task.workspacePath !== 'string' || typeof task.modelChoice?.model !== 'string' || typeof task.enabled !== 'boolean'
+      || (task.enabled ? !Number.isSafeInteger(task.nextRun) : task.nextRun !== null))
+      throw new HttpError(409, `定时任务配置无效：${path}`)
+    const rule = task.timing
+    const validRule = rule?.kind === 'interval'
+      ? Number.isSafeInteger(rule.anchor) && rule.anchor > 0 && rule.anchor < 8e15
+        && Number.isInteger(rule.hours) && rule.hours >= 1 && rule.hours <= 8760
+      : rule?.kind === 'weekly' && typeof rule.time === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(rule.time)
+        && Array.isArray(rule.days) && rule.days.length > 0 && rule.days.every(d => Number.isInteger(d) && d >= 0 && d <= 6)
+    if (!validRule) throw new HttpError(409, `定时任务执行时间无效：${path}`)
+    return task
   }
   saveSchedule(task: ScheduledTask) {
-    this.db.prepare('INSERT INTO scheduled_tasks VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET next_run=excluded.next_run, body=excluded.body')
-      .run(task.id, task.nextRun, JSON.stringify(task))
+    this.writeDefinition(() => this.json.stage(this.schedulePath(task.id), task))
   }
   deleteSchedule(id: string) {
-    this.db.prepare('DELETE FROM scheduled_tasks WHERE id = ?').run(id)
+    this.writeDefinition(() => this.json.stage(this.schedulePath(id)))
+  }
+
+  private migrateStorage() {
+    const table = (name: string) => this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name)
+    if (table('scheduled_tasks')) {
+      for (const row of this.db.prepare('SELECT id, next_run, body FROM scheduled_tasks').all()) {
+        const task = decode<ScheduledTask>(row)
+        if (task.id !== row.id || task.nextRun !== row.next_run) throw new Error(`定时任务记录不一致：${row.id}`)
+        const old = this.schedule(task.id)
+        if (old && !isDeepStrictEqual(old, task)) throw new Error(`定时任务配置冲突：${task.id}`)
+        this.json.stage(this.schedulePath(task.id), task)
+        this.schedule(task.id) // Validate the staged file before retiring its database row.
+      }
+      this.db.exec('DROP TABLE scheduled_tasks')
+    }
+    if (table('workflows')) {
+      const refs = this.references
+      for (const row of this.db.prepare("SELECT id,body FROM workflows WHERE json_type(body,'$.project')='text'").all()) {
+        refs.set(String(row.id), decode<ProjectReference>(row))
+      }
+      if (refs.size) this.json.stage(this.refsPath, [...refs])
+      this.db.exec('DROP TABLE workflows')
+    }
+    if (table('runs')) {
+      migrateExecutors(this.db, true)
+      this.db.exec(`INSERT INTO workflow_sessions SELECT id,started,status,owner,body,workflow FROM runs
+        WHERE status IN ('running','queued','waiting','paused')`)
+      for (const row of this.db.prepare("SELECT body,workflow FROM runs WHERE status NOT IN ('running','queued','waiting','paused')").iterate()) {
+        this.deliverRunResult(decode<Run>(row), JSON.parse(String(row.workflow)))
+      }
+      this.db.exec('DROP TABLE runs')
+    }
   }
 
   chatSummaries(): ManagerSummary[] {
@@ -694,7 +782,7 @@ export class Store {
         CASE WHEN (body ->> '$.latestReplyId') IS NOT read_reply THEN body ->> '$.latestReplyId' END AS unreadReplyId,
         json_extract(body, '$.paused.manager') AS managerPaused,
         EXISTS (SELECT 1 FROM json_each(manager_chats.body, '$.messages') m
-          JOIN runs r ON r.id = m.value ->> '$.runId' WHERE r.status IN ('queued', 'running')) AS workflowRunning,
+          JOIN current_sessions r ON r.id = m.value ->> '$.runId' WHERE r.status IN ('queued', 'running')) AS workflowRunning,
         json_extract(body, '$.projectOrigin') AS projectOrigin
       FROM manager_chats ORDER BY updated DESC, rowid DESC
     `).all()
@@ -721,9 +809,11 @@ export class Store {
         c.body ->> '$.paused.manager' AS managerPaused,
         CASE WHEN c.body ->> '$.messages[#-1].kind' = 'question' THEN
           c.body ->> '$.messages[#-1].text' END AS question,
-        (SELECT json_group_array(json_object('id', r.id, 'status', r.status, 'finishedAt', r.body ->> '$.finishedAt',
+        (SELECT json_group_array(json_object('id', m.value ->> '$.runId', 'status', coalesce(r.status, m.value ->> '$.workflowStatus'),
+          'finishedAt', CASE WHEN r.id IS NULL THEN coalesce(m.value ->> '$.workflowFinishedAt', m.value ->> '$.createdAt') ELSE r.body ->> '$.finishedAt' END,
           'savePending', m.value ->> '$.workflowSave' = 'pending'))
-          FROM json_each(c.body, '$.messages') m JOIN runs r ON r.id = m.value ->> '$.runId') AS runs
+          FROM json_each(c.body, '$.messages') m LEFT JOIN current_sessions r ON r.id = m.value ->> '$.runId'
+          WHERE r.id IS NOT NULL OR m.value ->> '$.workflowResult' IS NOT NULL) AS runs
       FROM manager_chats c WHERE c.body ->> '$.workspacePath' <> '' AND c.id NOT GLOB 'scheduled-*'
       ORDER BY c.updated DESC, c.rowid DESC`
     return this.db.prepare(sql).all().map(row => ({
@@ -837,7 +927,7 @@ export class Store {
 
   deleteChat(id: string) {
     const activeRun = this.db.prepare(`SELECT 1 FROM manager_chats c, json_each(c.body, '$.messages') m
-      JOIN runs r ON r.id = m.value ->> '$.runId'
+      JOIN current_sessions r ON r.id = m.value ->> '$.runId'
       WHERE c.id = ? AND r.status IN ('running', 'queued', 'waiting') LIMIT 1`).get(id)
     if (activeRun) throw new HttpError(409, '请先暂停正在执行的工作流，再删除对话。')
     this.db.prepare('DELETE FROM manager_context_text WHERE chat = ?').run(id)
@@ -862,7 +952,7 @@ export class Store {
   private refreshWorkflowPause(chat: ManagerChat) {
     if (!chat.paused || chat.paused.manager) return
     const linked = chat.messages.flatMap(message => message.runId ? [message.runId] : [])
-    const runs = this.db.prepare('SELECT id, status FROM runs WHERE id IN (SELECT value FROM json_each(?))').all(JSON.stringify(linked))
+    const runs = this.db.prepare('SELECT id, status FROM current_sessions WHERE id IN (SELECT value FROM json_each(?))').all(JSON.stringify(linked))
     const held = new Set(runs.filter(run => run.status === 'paused').map(run => run.id))
     chat.paused.runIds = chat.paused.runIds.filter(id => held.has(id))
     if (!chat.paused.runIds.length) delete chat.paused

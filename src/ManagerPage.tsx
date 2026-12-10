@@ -209,11 +209,11 @@ function WorkflowMessages({ name, message, runs, workflows, onOpenWorkflow, watc
   const [decision, setDecision] = useState<ManagerMessage['workflowSave']>()
   const workflowSave = decision ?? message.workflowSave
   async function decide(save: boolean) {
-    if (!run || deciding) return
+    if (!message.runId || deciding) return
     setDeciding(true)
     setSaveError('')
     try {
-      await api('/manager/chats/' + chatId + '/runs/' + run.id + '/workflow-save', 'PUT', { save })
+      await api('/manager/chats/' + chatId + '/runs/' + message.runId + '/workflow-save', 'PUT', { save })
       setDecision(save ? 'saved' : 'dismissed')
       if (save) await onRefresh()
     }
@@ -222,7 +222,7 @@ function WorkflowMessages({ name, message, runs, workflows, onOpenWorkflow, watc
   }
   const activeId = run && isActiveRun(run) ? run.id : undefined
   useEffect(() => { if (activeId) return watchRun(activeId) }, [activeId, watchRun])
-  const summary = useMemo(() => run && runSummaryText(run), [run])
+  const summary = useMemo(() => message.workflowResult ?? (run && runSummaryText(run)), [run, message.workflowResult])
   return <>
     <article className="mgr-message mgr-assistant"><div className="mgr-author"><ChatAvatar role="assistant" name={name} />{name}<SubagentDots owner={message} label={name} /></div>
       <AgentTranscript {...message} output={message.text} label={name} />
@@ -407,7 +407,7 @@ function Conversation({ id, summary, workspacePath, onSummary, onNewChat, onSele
     const revision = next.status === 'ready' ? next.updatedAt : next.messages.findLast(item => item.runId)?.runId
     if (revision && refreshed.current !== revision) {
       refreshed.current = revision
-      void refresh.current().catch(() => { refreshed.current = ''; setReadError(t('工作流和运行记录刷新失败。', 'Could not refresh workflows and run history.')) })
+      void refresh.current().catch(() => { refreshed.current = ''; setReadError(t('工作流状态刷新失败。', 'Could not refresh workflow status.')) })
     }
   }, [id, onSummary, onSelectChat])
   useEffect(() => {
@@ -527,8 +527,7 @@ function Conversation({ id, summary, workspacePath, onSummary, onNewChat, onSele
     if (message.runId) runRequests.set(message.runId, lastUser)
   }
   const linkedRuns = props.runs.filter(run => runRequests.has(run.id))
-  const missingRun = !!chat?.messages.some(message => message.runId && !props.runs.some(run => run.id === message.runId))
-  const executing = pending || linkedRuns.some(isActiveRun) || missingRun
+  const executing = pending || linkedRuns.some(isActiveRun)
   const unfinished = linkedRuns.filter(run => isActiveRun(run) || run.status === 'paused')
   const paneKey = storagePrefix + 'pane.' + id
   const [pane, setPane] = useState<{ runId: string; subagentId: string; open: boolean } | null>(() => {
@@ -547,8 +546,8 @@ function Conversation({ id, summary, workspacePath, onSummary, onNewChat, onSele
   const chosenRun = dockChoice?.latestId === latestId ? dockRuns.find(run => run.id === dockChoice?.runId) : undefined
   const dockRun = (split ? paneRun : chosenRun) ?? dockRuns.find(isActiveRun) ?? dockRuns.find(run => run.status === 'paused') ?? dockRuns[0]
   const individual = !!dockRun && !!runRequests.get(dockRun.id)?.workflowId && !pending && !chat?.paused?.manager
-  const currentRun = individual && !missingRun ? unfinished.find(run => run.id === dockRun?.id) : undefined
-  const paused = currentRun ? currentRun.status === 'paused' : !missingRun && (chat?.status === 'paused' || (chat?.status === 'error' && !!chat.paused))
+  const currentRun = individual ? unfinished.find(run => run.id === dockRun?.id) : undefined
+  const paused = currentRun ? currentRun.status === 'paused' : chat?.status === 'paused' || (chat?.status === 'error' && !!chat.paused)
   async function control(run = currentRun) {
     if (sendingNow.current || resuming) return
     sendingNow.current = true; setSending(true); setSendError('')
@@ -563,7 +562,7 @@ function Conversation({ id, summary, workspacePath, onSummary, onNewChat, onSele
     } catch (error) { setSendError((error as Error).message) }
     finally { sendingRequests.delete(id); sendingNow.current = false; setSending(false) }
   }
-  const controlButton = (paused || executing) && <button type="button" className="mgr-send" aria-label={paused ? t('继续', 'Resume') : t('暂停', 'Pause')} title={paused ? t('继续', 'Resume') : t('暂停', 'Pause')} disabled={sending || !!resuming || (!pending && missingRun) || (individual && !currentRun)} onClick={() => void control()}>{paused ? <Play size={17} /> : <Pause size={17} />}</button>
+  const controlButton = (paused || executing) && <button type="button" className="mgr-send" aria-label={paused ? t('继续', 'Resume') : t('暂停', 'Pause')} title={paused ? t('继续', 'Resume') : t('暂停', 'Pause')} disabled={sending || !!resuming || (individual && !currentRun)} onClick={() => void control()}>{paused ? <Play size={17} /> : <Pause size={17} />}</button>
   const empty = !chat?.messages.length && !needsFirstRead
   // The polling endpoint attaches permission prompts as synthetic messages.
   // Handle them at conversation level, not as assistant output in the log.
@@ -681,7 +680,7 @@ function Conversation({ id, summary, workspacePath, onSummary, onNewChat, onSele
       {computerUse && <div className="mgr-computer-use" role="status">
         <Monitor size={15} aria-hidden="true" />
         <span>{t('正在操作本机窗口', 'Operating a local window')}</span>
-        <button type="button" className="btn compact" disabled={sending || !!resuming || missingRun} onClick={() => void control(computerRun)}>{t('停止', 'Stop')}</button>
+        <button type="button" className="btn compact" disabled={sending || !!resuming} onClick={() => void control(computerRun)}>{t('停止', 'Stop')}</button>
       </div>}
       <form className="mgr-inner mgr-compose-area" onSubmit={e => { e.preventDefault(); void send(draft) }}>
         {sendError && <div className="mgr-error" role="alert"><span>{sendError}</span>{attempt.current && <button type="button" disabled={sending || !hasManagerAgent} onClick={() => { const last = attempt.current; if (last) void send(last.text, last, last.attachments ?? [], last.fromHistory) }}>{t('重试发送', 'Retry sending')}</button>}</div>}

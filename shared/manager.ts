@@ -1,5 +1,5 @@
 import type { ChatAttachment } from './chat-attachments'
-import type { AgentProgress, SubagentOwner } from './types'
+import type { AgentProgress, SubagentOwner, Workflow } from './types'
 import type { ManagerChoice } from './manager-models'
 
 export interface ManagerToolCall {
@@ -31,6 +31,10 @@ export interface ManagerMessage extends AgentProgress, SubagentOwner {
   forwardedChatId?: string
   editedFrom?: string
   workflowSave?: 'pending' | 'saved' | 'dismissed'
+  workflowResult?: string
+  workflowStatus?: import('./types').Run['status']
+  workflowFinishedAt?: string
+  workflowDraft?: Workflow
   runId?: string
 }
 

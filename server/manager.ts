@@ -125,11 +125,12 @@ export class Manager {
       const decision = save ? 'saved' : 'dismissed'
       if (message.workflowSave === decision) return chat
       if (message.workflowSave !== 'pending') throw new HttpError(409, '已处理这个工作流。')
-      if (!this.store.run(runId).finishedAt) throw new HttpError(409, '请等待工作流执行结束。')
+      if (!message.workflowResult && !this.store.run(runId).finishedAt) throw new HttpError(409, '请等待工作流执行结束。')
       if (save) {
-        const workflow = this.store.runWorkflow(runId)
+        const workflow = message.workflowDraft ?? this.store.runWorkflow(runId)
         this.store.create(workflow, workflow.workspacePath)
       }
+      delete message.workflowDraft
       message.workflowSave = decision
       chat.updatedAt = new Date().toISOString()
       this.store.updateChatTranscript(chat)
@@ -157,7 +158,7 @@ export class Manager {
       if (chat.status === 'paused') return chat
       const turn = chat.status === 'pending' ? this.active.get(id) : undefined
       if (chat.status === 'pending' && turn?.requestId !== chat.activeRequestId) throw new HttpError(409, '请在执行本轮任务的服务中暂停。')
-      const runIds = [...new Set(chat.messages.flatMap(message => message.runId ? [message.runId] : []))]
+      const runIds = [...new Set(chat.messages.flatMap(message => message.runId && this.store.hasRun(message.runId) ? [message.runId] : []))]
         .filter(runId => this.runner.pause(runId))
       if (!turn && !runIds.length) return chat
       if (turn) {
@@ -449,13 +450,21 @@ export class Manager {
   }
 
   startScheduled(taskId: string, now: number) {
-    const chat = this.store.transaction(() => {
-      const current = this.store.schedule(taskId)
-      if (!current?.enabled || current.nextRun == null || current.nextRun > now) return
-      this.store.saveSchedule({ ...current, nextRun: nextOccurrence(current.timing, now) })
-      return this.saveScheduledChat(current, scheduleChatPrefix + randomUUID(), now)
+    const claim = this.store.transaction(() => {
+      const task = this.store.schedule(taskId)
+      if (!task?.enabled || task.nextRun == null || task.nextRun > now) return
+      const id = scheduleChatPrefix + createHash('sha256').update(JSON.stringify(['slot', taskId, task.nextRun])).digest('hex')
+      const chat = this.store.chat(id) ? undefined : this.saveScheduledChat(task, id, now)
+      return { slot: task.nextRun, chat }
     })
+    if (!claim) return
+    const { chat } = claim
     if (chat) managerTurnChoice.run(chat.modelChoice!, () => this.startTurn(chat))
+    // Commit the conversation first. A retry after interruption can advance the same slot without launching twice.
+    this.store.transaction(() => {
+      const task = this.store.schedule(taskId)
+      if (task?.enabled && task.nextRun === claim.slot) this.store.saveSchedule({ ...task, nextRun: nextOccurrence(task.timing, now) })
+    })
   }
 
   runScheduleNow(taskId: string, revision: unknown, requestId: unknown) {
@@ -531,8 +540,8 @@ export class Manager {
         memory: prefix.some(item => item.id === chat.memory?.throughId) ? chat.memory : undefined,
       }
       const removed = chat.messages.slice(index)
-      const keptRuns = new Set(prefix.flatMap(item => item.runId ? [item.runId] : []))
-      const removedRuns = new Set(removed.flatMap(item => item.runId && !keptRuns.has(item.runId) ? [item.runId] : []))
+      const keptRuns = new Set(prefix.flatMap(item => item.runId && this.store.hasRun(item.runId) ? [item.runId] : []))
+      const removedRuns = new Set(removed.flatMap(item => item.runId && this.store.hasRun(item.runId) && !keptRuns.has(item.runId) ? [item.runId] : []))
       const removedUsers = removed.filter(item => item.role === 'user').map(item => item.id)
       const withdraw = this.runner.stageWithdrawal(keptRuns, new Set(removedUsers))
       const cancellations = Array.from(removedRuns, runId => this.runner.stageCancellation(runId))
@@ -581,7 +590,7 @@ export class Manager {
   private async prepareTurn(chat: ManagerChat, signal: AbortSignal, selected: Workflow | undefined, onActivity: (label: string) => void, execution: ManagerExecution, acceptSteering: Parameters<typeof planTurn>[0]['acceptSteering']) {
     const discovery = await this.discover()
     signal.throwIfAborted()
-    const runIds = new Set(chat.messages.flatMap(message => message.runId ? [message.runId] : []))
+    const runIds = new Set(chat.messages.flatMap(message => message.runId && this.store.hasRun(message.runId) ? [message.runId] : []))
     const request: Parameters<typeof planTurn>[0] = {
       execution, memory: chat.memory, saveMemory: memory => {
         signal.throwIfAborted()
@@ -618,7 +627,7 @@ export class Manager {
     const { signal } = turn.controller
     for (;;) {
       turn.notificationRunIds = chat.messages.flatMap(item =>
-        item.runId && (!selected || item.workflowId === selected.id) ? [item.runId] : [])
+        item.runId && this.store.hasRun(item.runId) && (!selected || item.workflowId === selected.id) ? [item.runId] : [])
       const requestUser = chat.messages.findLast(item => item.role === 'user')!
       let userId = requestUser.id
       turn.coordination = selected ? { runner: this.runner, messageId: () => userId } : undefined

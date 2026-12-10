@@ -87,7 +87,7 @@ function objectText(workflow: Workflow) {
   return JSON.stringify(workflow, null, 2) + '\n'
 }
 
-function atomicWrite(path: string, content: string) {
+export function atomicWrite(path: string, content: string) {
   const temp = join(dirname(path), '.' + randomUUID() + '.tmp')
   try {
     writeFileSync(temp, content, { flag: 'wx', mode: 0o600, flush: true })

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { setTimeout as wait } from 'node:timers/promises'
 import { isDeepStrictEqual } from 'node:util'
-import { workflowSubagentAlias } from '../shared/agent-alias'
+import { pendingQuestion, taskResult } from './a2a-result'
 import type { Run, Workflow } from '../shared/types'
 import { HttpError, json, readJson } from './http'
 import { Runner } from './runner'
@@ -42,65 +42,6 @@ function inputFor(message: Fields) {
     throw new RpcError(-32005, '工作流支持 text 和 data 部件。')
   })
   return stringField(parts.join('\n\n'), '运行输入', 65536)
-}
-
-function pendingQuestion(run: Run) {
-  if (run.status === 'paused') return
-  for (const node of run.subagents) {
-    if (node.status !== 'waiting') continue
-    const question = node.questions?.find(item => item.answer === undefined)
-    if (question) return question
-  }
-}
-
-function taskResult(run: Run, submission: A2ASubmission, historyLength: number, store: Store) {
-  const states = {
-    queued: 'submitted', running: 'working', paused: 'working', waiting: 'input-required', succeeded: 'completed',
-    failed: 'failed', cancelled: 'canceled', skipped: 'completed',
-  }
-  const errors = run.subagents.filter(node => node.error).map(node => workflowSubagentAlias(node) + '：' + node.error)
-  const statusText = [run.report, ...errors].filter(Boolean).join('\n')
-  const { contextId } = submission
-  const question = pendingQuestion(run)
-  const message = (role: string, messageId: string, text: string) => ({
-    kind: 'message', role, messageId, taskId: run.id, contextId, parts: [{ kind: 'text', text }],
-  })
-  const questionMessage = (item: { id: string; question: string; options?: string[] }) => ({
-    ...message('agent', item.id, item.question), metadata: { questionId: item.id, ...(item.options && { options: item.options }) },
-  })
-  function history() {
-    const entries: Fields[] = [{ ...submission.message, contextId, taskId: run.id }]
-    const questions = new Map(run.subagents.flatMap(node => (node.questions ?? []).map(item => [item.id, item] as const)))
-    for (const reply of store.a2aReplies(run.id)) {
-      const item = questions.get(reply.questionId)
-      if (item) entries.push(questionMessage(item))
-      entries.push({ ...reply.message, contextId, taskId: run.id })
-      questions.delete(reply.questionId)
-    }
-    for (const item of questions.values()) {
-      entries.push(questionMessage(item))
-      if (item.answer !== undefined) entries.push(message('user', item.id + '-answer', item.answer))
-    }
-    return entries.slice(-historyLength)
-  }
-  return {
-    kind: 'task',
-    id: run.id,
-    contextId,
-    status: {
-      state: question ? 'input-required' : states[run.status],
-      ...(run.finishedAt && { timestamp: run.finishedAt }),
-      ...(question ? { message: questionMessage(question) }
-        : statusText && { message: message('agent', run.id + '-status', statusText) }),
-    },
-    artifacts: run.subagents.filter(node => node.status === 'succeeded' && node.output !== undefined).map(node => ({
-      artifactId: node.subagentId,
-      name: workflowSubagentAlias(node),
-      parts: [{ kind: 'text', text: node.output }],
-      metadata: { subagentId: node.subagentId, agent: node.historicalAgent ?? node.agent },
-    })),
-    ...(historyLength > 0 && { history: history() }),
-  }
 }
 
 function runnable(workflow: Workflow) {
@@ -171,6 +112,7 @@ export class A2AServer {
       if (message.contextId !== undefined && contextId !== submission.contextId) {
         throw new RpcError(-32602, '消息的 contextId 与 Task 不一致。')
       }
+      if (submission.result) throw new RpcError(-32004, '此工作流已结束。')
       const run = this.store.run(submission.runId)
       const pending = pendingQuestion(run)
       if (!pending) throw new RpcError(-32004, '此工作流当前未等待回答。')
@@ -205,6 +147,21 @@ export class A2AServer {
     }
   }
 
+  private async result(submission: A2ASubmission, historyLength: number, blocking: boolean, signal: AbortSignal) {
+    for (;;) {
+      const state = this.store.a2aState(submission.runId)
+      const completed = state?.submission.result
+      if (completed) {
+        const { history, ...task } = completed
+        return historyLength ? { ...task, history: history?.slice(-historyLength) } : task
+      }
+      const run = state?.run
+      if (!run) throw new RpcError(-32001, 'Task 不存在。')
+      if (!blocking || run.finishedAt || pendingQuestion(run)) return taskResult(run, submission, historyLength, this.store)
+      await wait(200, undefined, { signal })
+    }
+  }
+
   private async dispatch(method: string, params: Fields, workflowId: string | undefined, signal: AbortSignal) {
     if (method === 'message/send') {
       const configuration = object(params.configuration ?? {})
@@ -222,25 +179,25 @@ export class A2AServer {
       const selected = workflowId ?? (selection === undefined && message.taskId !== undefined
         ? this.submissionFor(identifier(message.taskId)).workflowId : identifier(selection))
       const submission = this.start(selected, message)
-      let run = this.store.run(submission.runId)
-      while (configuration.blocking && !run.finishedAt && !pendingQuestion(run)) {
-        await wait(200, undefined, { signal })
-        run = this.store.run(run.id)
-      }
-      return taskResult(run, submission, historyLength, this.store)
+      return this.result(submission, historyLength, configuration.blocking === true, signal)
     }
     if (method !== 'tasks/get' && method !== 'tasks/cancel') throw new RpcError(-32601, '方法不存在。')
     const historyLength = readHistoryLength(params.historyLength)
     const submission = this.submissionFor(identifier(params.id), workflowId)
-    let run = this.store.run(submission.runId)
     if (method === 'tasks/cancel') {
-      if (run.finishedAt && run.status !== 'cancelled') throw new RpcError(-32002, '已结束的 Task 无法取消。')
-      try { run = this.runner.cancel(run.id) } catch (err) {
+      try {
+        const cancellation = this.store.transaction(() => {
+          const completed = this.store.a2aByRun(submission.runId)?.result
+          if (!completed) return this.runner.stageCancellation(submission.runId)
+          if (completed.status.state !== 'canceled') throw new RpcError(-32002, '已结束的 Task 无法取消。')
+        })
+        cancellation?.stop?.()
+      } catch (err) {
         if (err instanceof HttpError && err.status === 409) throw new RpcError(-32002, err.message)
         throw err
       }
     }
-    return taskResult(run, submission, historyLength, this.store)
+    return this.result(submission, historyLength, false, signal)
   }
 
   async handle(req: IncomingMessage, res: ServerResponse, url: URL) {

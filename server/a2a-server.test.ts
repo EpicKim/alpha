@@ -25,7 +25,7 @@ async function fixture(t: TestContext, execute: ConstructorParameters<typeof Run
   const directory = await mkdtemp(join(tmpdir(), 'alpha-a2a-test-'))
   const store = new Store(directory, [flow, { ...flow, id: 'publish' }, { ...flow, id: 'draft', subagents: [] }])
   const runner = new Runner(store, execute)
-  const a2a = new A2AServer(store, runner)
+  let a2a = new A2AServer(store, runner)
   const http = createServer(async (req, res) => {
     try {
       if (!await a2a.handle(req, res, validateRequest(req))) json(res, 404, {})
@@ -54,12 +54,12 @@ async function fixture(t: TestContext, execute: ConstructorParameters<typeof Run
     store.close()
     await rm(directory, { recursive: true, force: true })
   })
-  return { store, runner, origin, route, rpc }
+  return { store, runner, origin, route, rpc, useReader: (reader: Store) => { a2a = new A2AServer(reader, new Runner(reader, execute)) } }
 }
 
 test('A2A discovery, blocking dispatch, correlated artifacts and durable idempotent results', async t => {
   let count = 0
-  const { store, origin, route, rpc } = await fixture(t, async args => {
+  const { store, origin, route, rpc, useReader } = await fixture(t, async args => {
     count++
     assert.equal(args.handoff?.contextId, 'shared-context')
     assert.match(args.prompt, /请复查/)
@@ -68,7 +68,7 @@ test('A2A discovery, blocking dispatch, correlated artifacts and durable idempot
   })
   const catalog = await (await fetch(origin + '/.well-known/agent-card.json')).json()
   assert.equal(catalog.protocolVersion, '0.3.0')
-  assert.deepEqual(catalog.skills.map((skill: { id: string }) => skill.id), ['review', 'publish'])
+  assert.deepEqual(catalog.skills.map((skill: { id: string }) => skill.id).sort(), ['publish', 'review'])
   const card = await (await fetch(route + '/review/.well-known/agent-card.json')).json()
   assert.equal(card.url, route + '/review')
   const params = { message, configuration: { blocking: true, historyLength: 1 }, metadata: { workflowId: 'review' } }
@@ -87,6 +87,14 @@ test('A2A discovery, blocking dispatch, correlated artifacts and durable idempot
   const fresh = await rpc('message/send', { message: { ...message, messageId: 'after-deletion' } })
   assert.match(fresh.error.message, /工作流不存在/)
   assert.equal(store.runs().length, 1)
+  const reopened = new Store(store.directory, [])
+  try {
+    assert.equal(reopened.hasRun(a.result.id), false)
+    useReader(reopened)
+    const replay = await rpc('message/send', params, catalog.url)
+    assert.deepEqual(replay.result, a.result)
+    assert.equal(count, 1)
+  } finally { useReader(store); reopened.close() }
   const repeated = await rpc('message/send', { message })
   assert.equal(repeated.result.id, a.result.id)
   const retrieved = await rpc('tasks/get', { id: a.result.id })

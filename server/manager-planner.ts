@@ -125,7 +125,7 @@ function conversation(messages: ManagerMessage[]) {
   let remaining = 64000
   for (let index = messages.length - 1; index >= 0 && remaining > 0; index--) {
     const { role, kind, text, runId, workflowId, workspacePath, workflowSave } = messages[index]
-    const part = excerpt(text, remaining)
+    const part = excerpt([text, messages[index].workflowResult].filter(Boolean).join('\n\n'), remaining)
     history.push({ role, kind, text: part, runId, workflowId, workspacePath, workflowSave })
     remaining -= part.length + 64
   }

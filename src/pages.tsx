@@ -3,8 +3,6 @@ import { useState } from 'react'
 import {
   ChevronRight,
   Clock3,
-  GitFork,
-  History,
   Layers3,
   Plus,
   Search,
@@ -56,24 +54,16 @@ function WorkflowPreview({ workflow }: { workflow: Workflow }) {
 
 export function Library({
   workflows,
-  runs,
-  tab,
-  onTab,
   search,
   onSearch,
   open,
-  openRun,
   create,
   onDelete,
 }: {
   workflows: Workflow[]
-  runs: Run[]
-  tab: 'flows' | 'runs'
-  onTab: (tab: 'flows' | 'runs') => void
   search: string
   onSearch: (search: string) => void
   open: (id: string) => void
-  openRun: (id: string) => void
   create: () => void
   onDelete: (workflow: Workflow) => void
 }) {
@@ -82,28 +72,6 @@ export function Library({
   )
   return (
     <>
-      <div className="library-tabs" role="group" aria-label={t('工作流', 'Workflows')}>
-        <button
-          aria-pressed={tab === 'flows'}
-          className={tab === 'flows' ? 'active' : ''}
-          onClick={() => onTab('flows')}
-        >
-          <FlowIcon size={16} />
-          {t('工作流', 'Workflows')} <span className="count">{workflows.length}</span>
-        </button>
-        <button
-          aria-pressed={tab === 'runs'}
-          className={tab === 'runs' ? 'active' : ''}
-          onClick={() => onTab('runs')}
-        >
-          <History size={16} />
-          {t('运行记录', 'Run history')} <span className="count">{runs.length}</span>
-        </button>
-      </div>
-      {tab === 'runs' ? (
-        <RunList runs={runs} onSelect={openRun} />
-      ) : (
-        <>
           <div className="library-tools">
             <label className="search">
               <Search size={16} />
@@ -150,44 +118,11 @@ export function Library({
               <h2>{workflows.length ? t('没有匹配的工作流', 'No matching workflows') : t('还没有工作流', 'No workflows yet')}</h2>
             </div>
           )}
-        </>
-      )}
     </>
   )
 }
 
 export { AgentsPage } from './ProvidersPage'
-
-export function RunList({ runs, onSelect }: { runs: Run[]; onSelect: (id: string) => void }) {
-  if (!runs.length)
-    return (
-      <div className="surface empty-panel">
-        <span className="empty-icon">
-          <History size={25} />
-        </span>
-        <h3>{t('暂无运行记录', 'No runs yet')}</h3>
-      </div>
-    )
-  return (
-    <div className="surface run-list">
-      {runs.map((r) => (
-        <button className="run-row" key={r.id} onClick={() => onSelect(r.id)}>
-          <span className="run-row-icon">
-            <GitFork size={18} />
-          </span>
-          <span className="run-title">
-            <strong>{r.workflowName}</strong>
-            <small>
-              <time dateTime={r.startedAt}>{timeLabel(r.startedAt)}</time> · {t(`${r.subagents.length} 个 subagent`, `${r.subagents.length} ${r.subagents.length === 1 ? 'subagent' : 'subagents'}`)}
-            </small>
-          </span>
-          <Status status={r.status} />
-          <ChevronRight size={15} />
-        </button>
-      ))}
-    </div>
-  )
-}
 
 export function RunDetails({
   run,

@@ -10,7 +10,7 @@ import { Manager } from './manager'
 import { TestRunner as Runner } from './runner-fixture'
 import { Store } from './store'
 
-test('deleting a same-named workflow preserves the other ID, chat run and files across reopen', async t => {
+test('deleting a same-named workflow preserves the other ID, chat result and files across reopen', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'alpha-deletion-'))
   const example: Workflow = {
     id: 'example', name: '整理资料', description: '', updatedAt: '', edges: [],
@@ -41,6 +41,7 @@ test('deleting a same-named workflow preserves the other ID, chat run and files 
   const runId = manager.get('chat').messages.at(-1)!.runId!
   assert.equal(store.run(runId).status, 'succeeded')
 
+  const artifact = join(store.run(runId).directory!, 'result.txt')
   otherWindow.delete(target.id)
   assert.deepEqual(store.workflows().map(flow => flow.id), [example.id])
   const notFound = (err: unknown) => err instanceof HttpError && err.status === 404
@@ -52,11 +53,9 @@ test('deleting a same-named workflow preserves the other ID, chat run and files 
   const reopened = new Store(directory, [example])
   try {
     assert.deepEqual(reopened.workflows(), [])
-    const linkedRunId = reopened.chat('chat')!.messages.at(-1)!.runId!
-    const history = reopened.run(linkedRunId)
-    assert.equal(history.id, runId)
-    assert.equal(history.subagents[0].output, 'saved output')
-    assert.equal(readFileSync(join(history.directory!, 'result.txt'), 'utf8'), 'saved artifact')
+    assert.equal(reopened.hasRun(runId), false)
+    assert.ok(reopened.chat('chat')!.messages.at(-1)!.workflowResult)
+    assert.equal(readFileSync(artifact, 'utf8'), 'saved artifact')
   } finally {
     reopened.close()
   }

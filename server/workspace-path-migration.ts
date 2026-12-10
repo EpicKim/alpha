@@ -10,7 +10,7 @@ import { rootAgentAddress } from './team-context'
 
 // Caller holds the store write lock. Only rewrite structured ownership fields;
 // prompts, tool results, and filesystem permission grants are not workspace IDs.
-export function migrateWorkspacePaths(db: DatabaseSync, previous: { revision: number; history: WorkspaceHistory | null }, source: string, target: string) {
+export function migrateWorkspacePaths(db: DatabaseSync, previous: { revision: number; history: WorkspaceHistory | null }, source: string, target: string, migrateFiles: (move: (path: string) => string) => void) {
   const { history } = previous
   const from = workspaceKey(source), to = workspaceKey(target)
   if (!history?.paths.some(path => workspaceKey(path) === from)) throw new HttpError(409, '该 Agent 已不在工作区列表中。')
@@ -38,11 +38,7 @@ export function migrateWorkspacePaths(db: DatabaseSync, previous: { revision: nu
       if (next !== key) update.run(next, key)
     }
   }
-  const updateSchedule = db.prepare("UPDATE scheduled_tasks SET body=json_set(body,'$.workspacePath',?) WHERE id=?")
-  for (const task of db.prepare("SELECT id,body ->> '$.workspacePath' AS path FROM scheduled_tasks").all()) {
-    const next = migrate(String(task.path))
-    if (next !== task.path) updateSchedule.run(next, task.id)
-  }
+  migrateFiles(migrate)
   const scopes = new Map<string, string>()
   const hash = (workspace: string, recipient: string) => createHash('sha256').update(JSON.stringify([workspace, recipient])).digest('hex')
   const steps = db.prepare('SELECT DISTINCT workspace, recipient FROM manager_model_steps').all()
@@ -86,19 +82,14 @@ export function migrateWorkspacePaths(db: DatabaseSync, previous: { revision: nu
     updateChat.run(JSON.stringify(chat), chat.title, id)
   }
   // Use json_set rather than serializing run payloads, which can contain large tool outputs.
-  const updateRun = db.prepare(`UPDATE runs SET body=CASE WHEN ? IS NULL THEN body ELSE json_set(body,'$.directory',?) END,
+  const updateRun = db.prepare(`UPDATE workflow_sessions SET body=CASE WHEN ? IS NULL THEN body ELSE json_set(body,'$.directory',?) END,
     workflow=CASE WHEN ? IS NULL THEN workflow ELSE json_set(workflow,'$.workspacePath',?) END WHERE id=?`)
-  for (const row of db.prepare(`SELECT id,status,body ->> '$.directory' AS directory, workflow ->> '$.workspacePath' AS project FROM runs`).all()) {
+  for (const row of db.prepare(`SELECT id,status,body ->> '$.directory' AS directory, workflow ->> '$.workspacePath' AS project FROM workflow_sessions`).all()) {
     const dir = typeof row.directory === 'string' ? migrate(row.directory) : null
     const project = typeof row.project === 'string' ? migrate(row.project) : null
     if (dir === row.directory && project === row.project) continue
     if (['running', 'queued', 'waiting', 'paused'].includes(String(row.status))) busy()
     updateRun.run(dir, dir, project, project, row.id)
-  }
-  const updateWorkflow = db.prepare('UPDATE workflows SET body=? WHERE id=?')
-  for (const row of db.prepare("SELECT id,body FROM workflows WHERE json_type(body,'$.project')='text' ").all()) {
-    const record = JSON.parse(String(row.body)), project = migrate(record.project), consumer = record.consumer && migrate(record.consumer)
-    if (record.project !== project || record.consumer !== consumer) updateWorkflow.run(JSON.stringify({ ...record, project, consumer }), row.id)
   }
   db.prepare("UPDATE manager_preferences SET body=? WHERE key='workspace-history'").run(JSON.stringify(snapshot))
   return snapshot

@@ -127,15 +127,14 @@ test('deleting a chat removes its history and preserves neighboring chats', asyn
 })
 
 test('deletion preserves controls for active workflows and background terminals', async t => {
-  const { manager, store } = fixture(t, async () => launch)
+  let complete!: (output: string) => void
+  const { manager, store } = fixture(t, async () => launch, undefined, () => new Promise(resolve => { complete = resolve }))
   manager.send('owner', 'request', 'launch')
+  await until(() => !!complete)
+  assert.throws(() => manager.deleteChat('owner'), /工作流/)
+  complete('done')
   await until(() => !!store.runs()[0]?.finishedAt)
   const run = store.runs()[0]
-  for (const status of ['queued', 'running', 'waiting'] as const) {
-    store.saveRun({ ...run, status, finishedAt: undefined })
-    assert.throws(() => manager.deleteChat('owner'), /工作流/)
-  }
-  store.saveRun(run)
   const job = await startCommand('owner', store.directory, 'node -e "setTimeout(() => {}, 30000)"', true, { dangerFullAccess: true })
   try { assert.throws(() => manager.deleteChat('owner'), /后台终端/) }
   finally { await stopTerminalJob('owner', job.info.id) }
@@ -181,17 +180,37 @@ test('unread receipts persist per conversation and only match the observed compl
   assert.equal(manager.markRead('sibling', sibling), false)
 })
 
+test('a scheduled slot advances once after a failed JSON write and a retry from another service', async t => {
+  const { manager, store } = fixture(t, async () => reply)
+  const task = { id: 'slot-retry', name: 'Slot', workspacePath: '', prompt: 'test', modelChoice: { model: 'test' },
+    enabled: true, nextRun: 1000, timing: { kind: 'interval' as const, anchor: 1000, hours: 1 } }
+  store.saveSchedule(task)
+  const advance = t.mock.method(store, 'saveSchedule', () => { throw new Error('disk full') })
+  assert.throws(() => manager.startScheduled(task.id, 1000), /disk full/)
+  advance.mock.restore()
+  await until(() => manager.list()[0]?.status !== 'pending')
+  const [first] = manager.list()
+  const reopened = new Store(store.directory, [])
+  const second = new Manager(reopened, new Runner(reopened, async () => ''), async () => reply, discover)
+  try {
+    second.startScheduled(task.id, 1000)
+    assert.deepEqual(second.list().map(chat => chat.id), [first.id])
+    assert.equal(reopened.schedule(task.id)?.nextRun, 3601000)
+  } finally { await second.shutdown(); reopened.close() }
+})
+
 test('only a finished temporary run in the same chat can be saved or dismissed', async t => {
-  const { manager, store } = fixture(t, async () => launch)
+  let complete!: (output: string) => void
+  const { manager, store } = fixture(t, async () => launch, undefined, () => new Promise(resolve => { complete = resolve }))
   manager.send('one', 'first', '创建工作流')
-  await until(() => !!store.runs()[0]?.finishedAt)
+  await until(() => !!complete)
   const run = store.runs()[0]
+  assert.throws(() => manager.decideWorkflowSave('one', run.id, true), /等待/)
+  complete('done')
+  await until(() => !!store.run(run.id).finishedAt)
   manager.send('other', 'second', '创建另一个工作流')
   await until(() => manager.get('other').status === 'ready')
   assert.throws(() => manager.decideWorkflowSave('other', run.id, true), /找不到/)
-  store.saveRun({ ...run, finishedAt: undefined, status: 'paused' })
-  assert.throws(() => manager.decideWorkflowSave('one', run.id, true), /等待/)
-  store.saveRun(run)
   const dismissed = manager.decideWorkflowSave('one', run.id, false)
   assert.equal(dismissed.messages[1].workflowSave, 'dismissed')
   assert.deepEqual(manager.decideWorkflowSave('one', run.id, false), dismissed)
@@ -688,7 +707,7 @@ test('the manager can reuse a selected or matched workflow in place and discuss 
   assert.equal(store.runs()[0].workflowId, otherFlow.id)
   assert.equal(requests[1].selectedWorkflowId, undefined)
   assert.deepEqual(requests[1].workflows, [otherFlow])
-  assert.deepEqual(store.workflows(), [saved, otherFlow])
+  assert.deepEqual(store.workflows().sort((a,b) => a.id.localeCompare(b.id)), [otherFlow, saved])
   assert.throws(() => manager.send('selected', 'third', '概括结果', other, saved.id), /当前工作区/)
   manager.send('selected', 'third', '概括结果', other, otherFlow.id)
   await until(() => manager.get('selected').status === 'ready')

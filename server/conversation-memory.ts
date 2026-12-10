@@ -11,7 +11,7 @@ export async function compactConversation(messages: ManagerMessage[], saved: Con
   signal: AbortSignal, summarize: Summarize, save?: (memory: ConversationMemory) => void, onActivity?: (text: string) => void) {
   let start = saved ? messages.findIndex(item => item.id === saved.throughId) + 1 : 0
   let memory = start ? saved : undefined
-  const cost = (message: ManagerMessage) => message.text.length + 96
+  const cost = (message: ManagerMessage) => message.text.length + (message.workflowResult?.length ?? 0) + 96
   const pending = messages.slice(start)
   if (pending.length < 2 || pending.reduce((sum, item) => sum + cost(item), 0) < trigger)
     return { memory, recent: pending }
@@ -35,8 +35,8 @@ export async function compactConversation(messages: ManagerMessage[], saved: Con
       let length = 0
       let next = start
       while (next < end && (!batch.length || length + cost(messages[next]) <= batchSize)) {
-        const { role, text, runId, workspacePath, attachments } = messages[next++]
-        const entry = JSON.stringify({ role, runId, workspacePath, attachments: attachments?.map(item => item.name) }) + '\n' + text
+        const { role, text, workflowResult, runId, workspacePath, attachments } = messages[next++]
+        const entry = JSON.stringify({ role, runId, workspacePath, attachments: attachments?.map(item => item.name) }) + '\n' + [text, workflowResult].filter(Boolean).join('\n\n')
         batch.push(entry)
         length += entry.length + 1
       }

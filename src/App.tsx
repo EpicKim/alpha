@@ -13,7 +13,6 @@ import {
   FilePenLine,
   GitBranch,
   Hand,
-  History,
   Layers3,
   Maximize2,
   MessageSquare,
@@ -36,7 +35,7 @@ import { FileAccessDialog } from './FileAccessDialog'
 import { api, useWorkspace } from './workspace'
 import { Modal } from './ui'
 import { EdgeForm, Form, RunForm, NodeForm, WorkflowForm } from './forms'
-import { AgentsPage, Library, RunDetails, RunList } from './pages'
+import { AgentsPage, Library, RunDetails } from './pages'
 import ManagerPage, { moveChatSelection } from './ManagerPage'
 import { WorkspaceRail } from './WorkspacePicker'
 import { UserAvatar, UserProfile } from './UserProfile'
@@ -54,7 +53,6 @@ type Dialog =
   | { kind: 'create' | 'edit' | 'run' | 'help' }
   | { kind: 'delete-workflow'; target: Pick<Workflow, 'id' | 'name'> }
   | { kind: 'node' | 'edge' | 'delete-node' | 'delete-edge' | 'run-detail'; id: string }
-type Tab = 'canvas' | 'history'
 
 const getRoute = () => {
   const path = location.hash.replace(/^#\/?/, '')
@@ -169,7 +167,6 @@ export default function App() {
   }, [])
   const [dialog, setDialog] = useState<Dialog | null>(null)
   const deleting = useRef(false)
-  const [tab, setTab] = useState<Tab>('canvas')
   const [workflowRoute, setWorkflowRoute] = useState('workflows')
   const [librarySearch, setLibrarySearch] = useState('')
   const [canvasViewport, setCanvasViewport] = useState<Viewport>()
@@ -186,10 +183,9 @@ export default function App() {
   const page = route === 'settings/permissions' ? 'manager-settings' : editor ? 'editor' : nav.some((item) => item.path === route) ? route : 'workflows'
   const active = page === 'editor' ? 'workflows' : page
   const workflowLocation = missingWorkflow ? 'workflows'
-    : (editor && currentId) || route === 'runs' || route === 'workflows' ? route : undefined
+    : (editor && currentId) || route === 'workflows' ? route : undefined
   if (workflowLocation && workflowLocation !== workflowRoute) {
     setWorkflowRoute(workflowLocation)
-    setTab('canvas')
     setMode('select')
     setExpanded(false)
     setCanvasViewport(undefined)
@@ -258,7 +254,6 @@ export default function App() {
     dialog && 'id' in dialog ? workflow?.edges.find((e) => e.id === dialog.id) : undefined
   const selectedRun =
     dialog?.kind === 'run-detail' ? ws.runs.find((r) => r.id === dialog.id) : undefined
-  const workflowRuns = ws.runs.filter((r) => r.workflowId === workflow?.id)
   function openNode(id = '') {
     setDialog({ kind: 'node', id })
     void ws.refreshAgents().catch((error) => ws.setError(error.message))
@@ -360,29 +355,11 @@ export default function App() {
                 </div>
               </section>
               <div className="tabs" role="group" aria-label={t('工作流视图', 'Workflow view')}>
-                <button
-                  aria-pressed={tab === 'canvas'}
-                  onClick={() => setTab('canvas')}
-                  className={tab === 'canvas' ? 'active' : ''}
-                >
-                  <FlowIcon size={16} />
-                  {t('流程编排', 'Workflow editor')}
-                </button>
-                <button
-                  aria-pressed={tab === 'history'}
-                  onClick={() => setTab('history')}
-                  className={tab === 'history' ? 'active' : ''}
-                >
-                  <History size={16} />
-                  {t('运行记录', 'Run history')} <span className="count">{workflowRuns.length}</span>
-                </button>
                 <span className="saved">
                   <CheckCheck size={15} />
                   {ws.saving ? t('正在保存…', 'Saving…') : t('已保存到本机', 'Saved locally')}
                 </span>
               </div>
-              {tab === 'canvas' ? (
-                <>
                   {expanded && (
                     <div className="expand-backdrop" onClick={() => setExpanded(false)} />
                   )}
@@ -462,26 +439,16 @@ export default function App() {
                       />
                     </div>
                   </section>
-                </>
-              ) : (
-                <RunList
-                  runs={workflowRuns}
-                  onSelect={(id) => setDialog({ kind: 'run-detail', id })}
-                />
-              )}
+
             </>
           ) : page === 'workflows' ? (
             <>
               {missingWorkflow && <p className="global-error" role="status">{t('该工作流已删除或不存在。', 'This workflow was deleted or does not exist.')}</p>}
               <Library
                 workflows={ws.workflows}
-                runs={ws.runs}
-                tab={route === 'runs' ? 'runs' : 'flows'}
-                onTab={(next) => go(next === 'runs' ? 'runs' : 'workflows')}
                 search={librarySearch}
                 onSearch={setLibrarySearch}
                 open={(id) => go('w/' + id)}
-                openRun={(id) => setDialog({ kind: 'run-detail', id })}
                 create={() => setDialog({ kind: 'create' })}
                 onDelete={askDelete}
               />
@@ -607,7 +574,6 @@ export default function App() {
             if (sourceId) ws.setAgents(await api<Discovery>('/agents/pi', 'POST', { sourceId }))
             const run = await api<Run>('/workflows/' + workflow.id + '/runs', 'POST', { input, workspacePath })
             await ws.refreshRuns()
-            setTab('history')
             setDialog({ kind: 'run-detail', id: run.id })
           }}
         />
@@ -640,7 +606,7 @@ export default function App() {
               }
             }}
           >
-            <p>{t('工作流及其 subagent 和连线将永久删除。运行记录和工作区文件会保留。', 'This permanently deletes the workflow, its subagents, and its connections. Run history and workspace files will be kept.')}</p>
+            <p>{t('工作流及其 subagent 和连线将永久删除。工作区文件会保留。', 'This permanently deletes the workflow, its subagents, and its connections. Workspace files will be kept.')}</p>
           </Form>
         </Modal>
       )}

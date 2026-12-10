@@ -23,10 +23,74 @@ function legacyDatabase(t: TestContext) {
   initial.setWindowsHostTerminal(false)
   initial.close()
   const db = new DatabaseSync(join(directory, 'workflows.sqlite'))
+  db.exec(`CREATE TABLE workflows(id TEXT PRIMARY KEY, updated TEXT, body TEXT);
+    CREATE TABLE runs(id TEXT PRIMARY KEY, started TEXT, status TEXT, owner INTEGER, body TEXT, workflow TEXT)`)
   db.exec("DELETE FROM settings WHERE key IN ('pi-sdk-v1', 'tool-errors-v1', 'browser-use-v1')")
   t.after(() => { if (db.isOpen) db.close(); rmSync(directory, { recursive: true, force: true }) })
   return { directory, db }
 }
+
+test('migrates schedules once into independent JSON files and rolls back failed writes', t => {
+  const { directory, db } = legacyDatabase(t)
+  const task = { id: 'codex-test', name: 'Nightly', prompt: 'Review changes', workspacePath: directory,
+    enabled: true, modelChoice: { agent: 'pi' as const, model: 'test' }, nextRun: 1234,
+    timing: { kind: 'interval' as const, hours: 12, anchor: 1234 } }
+  db.exec('CREATE TABLE scheduled_tasks(id TEXT PRIMARY KEY, next_run INTEGER, body TEXT)')
+  db.prepare('INSERT INTO scheduled_tasks VALUES (?,?,?)').run(task.id, task.nextRun, JSON.stringify(task))
+  const path = join(directory, 'schedules', task.id + '.json')
+  const store = new Store(directory, [])
+  try {
+    assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), task)
+    assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name IN ('scheduled_tasks','workflows','runs')").get(), undefined)
+    assert.throws(() => store.transaction(() => { store.deleteSchedule(task.id); throw new Error('rollback') }), /rollback/)
+    assert.deepEqual(store.schedule(task.id), task)
+    writeFileSync(path, JSON.stringify({ ...task, prompt: 'Edited JSON' }))
+    assert.equal(store.schedule(task.id)?.prompt, 'Edited JSON')
+  } finally { store.close() }
+  const reopened = new Store(directory, [])
+  try {
+    assert.deepEqual(reopened.dueScheduleIds(1234), [task.id])
+    reopened.deleteSchedule(task.id)
+    assert.equal(existsSync(path), false)
+  } finally { reopened.close() }
+})
+
+test('isolates damaged schedule files during dispatch and rejects mismatched IDs on direct reads', t => {
+  const { directory } = legacyDatabase(t)
+  const store = new Store(directory, [])
+  t.after(() => store.close())
+  const task = { id: 'valid', name: 'Due', workspacePath: '', prompt: 'review', modelChoice: { model: 'test' },
+    enabled: true, nextRun: 50, timing: { kind: 'interval' as const, anchor: 50, hours: 1 } }
+  store.saveSchedule(task)
+  const dir = join(directory, 'schedules')
+  writeFileSync(join(dir, 'broken.json'), '{')
+  writeFileSync(join(dir, 'wrong-id.json'), JSON.stringify(task))
+  writeFileSync(join(dir, 'bad-time.json'), JSON.stringify({ ...task, id: 'bad-time', timing: { kind: 'interval', hours: 0 } }))
+  const errors = t.mock.method(console, 'error', () => {})
+  assert.deepEqual(store.dueScheduleIds(50), ['valid'])
+  assert.equal(errors.mock.callCount(), 3)
+  assert.deepEqual(store.schedules(), [task])
+  assert.throws(() => store.schedules(true), /配置|执行时间|JSON|文件名/)
+  assert.throws(() => store.schedule('wrong-id'), /ID 与文件名不一致/)
+})
+
+test('migration preserves the original table and files on a configuration conflict', t => {
+  const { directory, db } = legacyDatabase(t)
+  const task = { id: 'example', name: 'Task', prompt: 'original', workspacePath: '', modelChoice: { model: 'test' },
+    enabled: true, nextRun: 1234, timing: { kind: 'interval', hours: 1, anchor: 1234 } }
+  db.exec('CREATE TABLE scheduled_tasks(id TEXT PRIMARY KEY, next_run INTEGER, body TEXT)')
+  db.prepare('INSERT INTO scheduled_tasks VALUES (?,?,?)').run(task.id, task.nextRun, JSON.stringify(task))
+  const dir = join(directory, 'schedules'), path = join(dir, task.id + '.json')
+  mkdirSync(dir)
+  const edited = JSON.stringify({ ...task, prompt: 'edited on disk' })
+  writeFileSync(path, edited)
+  assert.throws(() => new Store(directory, []), /配置冲突/)
+  assert.equal(readFileSync(path, 'utf8'), edited)
+  assert.equal(db.prepare('SELECT body FROM scheduled_tasks').get()?.body, JSON.stringify(task))
+  writeFileSync(path, JSON.stringify(Object.fromEntries(Object.entries(task).reverse())))
+  const restarted = new Store(directory, [])
+  try { assert.deepEqual(restarted.schedule(task.id), task) } finally { restarted.close() }
+})
 
 test('chat previews backfill existing rows and follow visible messages through stream checkpoints', t => {
   const { directory, db } = legacyDatabase(t)
@@ -92,7 +156,7 @@ test('renames stored browser activities while preserving page targets and messag
   }
 })
 
-test('upgrades run snapshots and reports once, preserving history and resumable subagents', t => {
+test('upgrades resumable workflow sessions from the old runs table', t => {
   const { directory, db } = legacyDatabase(t)
   const base = seedWorkflows[0]
   const agents = ['pi', 'codex', 'claude', 'a2a']
@@ -152,11 +216,12 @@ test('rolls back both the data rewrite and version marker when an old snapshot i
   check.close()
 })
 
-test('global definitions use the current scope while completed runs retain their original snapshot', t => {
+test('global definitions use the current scope and completed runs are discarded', t => {
   const directory = mkdtempSync(join(tmpdir(), 'alpha-scopes-'))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   new Store(directory, []).close()
   const db = new DatabaseSync(join(directory, 'workflows.sqlite'))
+  db.exec('CREATE TABLE runs(id TEXT PRIMARY KEY, started TEXT, status TEXT, owner INTEGER, body TEXT, workflow TEXT)')
   const base = seedWorkflows[0]
   const original = { ...base, workspacePath: 'C:\\obsolete\\project', subagents: base.subagents.map(node => ({ ...node, agentAlias: '代码审查员' })) }
   const legacy = JSON.stringify(original)
@@ -174,8 +239,7 @@ test('global definitions use the current scope while completed runs retain their
   store.close()
   const reopened = new Store(directory, [])
   assert.deepEqual(reopened.workflow(base.id), edited)
-  assert.deepEqual(reopened.runWorkflow(run.id), original)
-  assert.deepEqual(reopened.run(run.id), run)
+  assert.equal(reopened.hasRun(run.id), false)
   reopened.delete(base.id)
   assert.deepEqual(reopened.workflows(), [])
   reopened.close()
@@ -192,7 +256,7 @@ test('project definitions travel with a checkout, reopen, update and delete by I
   const saved = store.create({ ...draft, id: 'release' }, project)
   store.close()
   const db = new DatabaseSync(join(directory, 'workflows.sqlite'), { readOnly: true })
-  assert.deepEqual(JSON.parse(String(db.prepare('SELECT body FROM workflows WHERE id = ?').get(saved.id)?.body)), { project })
+  assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name = 'workflows'").get(), undefined)
   db.close()
   store = new Store(directory, [])
   assert.deepEqual(store.workflows(), [portable, saved])

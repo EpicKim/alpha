@@ -67,7 +67,7 @@ function latestResult(store: Store, agent: AgentRow) {
   const lastRun = agent.runs.reduce<AgentRow['runs'][number] | undefined>((last, run) =>
     run.finishedAt && run.finishedAt >= (last?.finishedAt ?? '') ? run : last, undefined)
   if (lastRun?.finishedAt && lastRun.finishedAt >= (messageAt ?? '')) {
-    return { kind: 'workflow', chatId: chat.id, runId: lastRun.id, status: lastRun.status, at: lastRun.finishedAt, text: runSummaryText(store.run(lastRun.id)).slice(0, 1000) }
+    return { kind: 'workflow', chatId: chat.id, runId: lastRun.id, status: lastRun.status, at: lastRun.finishedAt, text: (chat.messages.find(m => m.runId === lastRun.id)?.workflowResult ?? runSummaryText(store.run(lastRun.id))).slice(0, 1000) }
   }
   if (failed) return { kind: 'error', chatId: chat.id, at: chat.updatedAt, text: failed.slice(0, 1000) }
   return reply && replyAt !== undefined ? { kind: 'reply', chatId: chat.id, messageId: reply.id, at: replyAt, text: reply.text.trim().slice(0, 1000) } : null
