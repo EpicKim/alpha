@@ -1,3 +1,4 @@
+import { scheduleScope, type ScheduledTask } from '../shared/schedule'
 import { capabilities } from '../shared/capabilities'
 import { replyLanguageKey } from '../shared/alpha-settings'
 import { createHash } from 'node:crypto'
@@ -172,6 +173,8 @@ export class Store {
       PRAGMA trusted_schema = OFF;
       PRAGMA busy_timeout = 5000;
       PRAGMA journal_mode = WAL;
+      CREATE TABLE IF NOT EXISTS scheduled_tasks (id TEXT PRIMARY KEY, next_run INTEGER, body TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS scheduled_due ON scheduled_tasks(next_run) WHERE next_run IS NOT NULL;
       CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS manager_preferences (key TEXT PRIMARY KEY, body TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS client_preferences (key TEXT PRIMARY KEY, value TEXT);
@@ -212,7 +215,7 @@ export class Store {
     try {
       const lastChoice = this.preferredModelChoice
       const history = this.workspaceHistory.history
-      for (const path of ['', ...(history?.paths ?? []), ...(history?.trashedPaths ?? [])]) this.seedWorkspaceChoice(path, lastChoice)
+      for (const path of ['', scheduleScope, ...(history?.paths ?? []), ...(history?.trashedPaths ?? [])]) this.seedWorkspaceChoice(path, lastChoice)
       this.migrateAttachments()
       const existing = Boolean(this.db.prepare("SELECT key FROM settings WHERE key = 'seeded'").get())
       if (!this.db.prepare("SELECT name FROM pragma_table_info('manager_chats') WHERE name = 'preview'").get()) {
@@ -667,6 +670,24 @@ export class Store {
     return true
   }
 
+  schedules(): ScheduledTask[] {
+    return this.db.prepare('SELECT body FROM scheduled_tasks ORDER BY rowid').all().map(decode<ScheduledTask>)
+  }
+  dueScheduleIds(now: number): string[] {
+    return this.db.prepare('SELECT id FROM scheduled_tasks WHERE next_run <= ? ORDER BY next_run').all(now).map(row => String(row.id))
+  }
+  schedule(id: string) {
+    const row = this.db.prepare('SELECT body FROM scheduled_tasks WHERE id = ?').get(id)
+    return row && decode<ScheduledTask>(row)
+  }
+  saveSchedule(task: ScheduledTask) {
+    this.db.prepare('INSERT INTO scheduled_tasks VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET next_run=excluded.next_run, body=excluded.body')
+      .run(task.id, task.nextRun, JSON.stringify(task))
+  }
+  deleteSchedule(id: string) {
+    this.db.prepare('DELETE FROM scheduled_tasks WHERE id = ?').run(id)
+  }
+
   chatSummaries(): ManagerSummary[] {
     const rows = this.db.prepare(`
       SELECT id, title, preview, updated AS updatedAt, status, json_extract(body, '$.workspacePath') AS workspacePath,
@@ -703,7 +724,7 @@ export class Store {
         (SELECT json_group_array(json_object('id', r.id, 'status', r.status, 'finishedAt', r.body ->> '$.finishedAt',
           'savePending', m.value ->> '$.workflowSave' = 'pending'))
           FROM json_each(c.body, '$.messages') m JOIN runs r ON r.id = m.value ->> '$.runId') AS runs
-      FROM manager_chats c WHERE c.body ->> '$.workspacePath' <> ''
+      FROM manager_chats c WHERE c.body ->> '$.workspacePath' <> '' AND c.id NOT GLOB 'scheduled-*'
       ORDER BY c.updated DESC, c.rowid DESC`
     return this.db.prepare(sql).all().map(row => ({
       sequence: Number(row.sequence), unread: Boolean(row.unread), currentTask: row.currentTask as string | null,

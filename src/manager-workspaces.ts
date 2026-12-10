@@ -1,3 +1,4 @@
+import { chatScope, scheduleScope } from '../shared/schedule'
 import type { ManagerSummary } from '../shared/manager'
 
 import { workspaceKey } from '../shared/workspace'
@@ -9,10 +10,11 @@ export { decodeHistory, type WorkspaceHistory } from '../shared/workspace-histor
 // The order is shared across tabs, while each tab keeps its current workspace.
 export function withWorkspacePaths(state: WorkspaceHistory, paths: string[]): WorkspaceHistory {
   const key = workspaceKey(state.current)
-  return { ...state, current: paths.find(path => workspaceKey(path) === key) ?? '', paths }
+  return { ...state, current: key === scheduleScope ? key : paths.find(path => workspaceKey(path) === key) ?? '', paths }
 }
 export function selectWorkspace(state: WorkspaceHistory, path: string): WorkspaceHistory {
   const key = workspaceKey(path)
+  if (path === scheduleScope) return { ...state, current: path }
   const existing = state.paths.find(item => workspaceKey(item) === key)
   return { ...state, current: existing ?? path, paths: path && !existing ? [...state.paths, path] : state.paths,
     ...(state.trashedPaths && { trashedPaths: state.trashedPaths.filter(item => workspaceKey(item) !== key) }) }
@@ -49,5 +51,5 @@ export function emptyWorkspaceTrash(state: WorkspaceHistory): WorkspaceHistory {
 }
 export function workspaceChats(items: ManagerSummary[], path: string) {
   const key = workspaceKey(path)
-  return items.filter(item => workspaceKey(item.workspacePath) === key)
+  return items.filter(item => workspaceKey(chatScope(item)) === key)
 }

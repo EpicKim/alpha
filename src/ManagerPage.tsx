@@ -1,3 +1,5 @@
+import { chatScope, scheduleChatPrefix, scheduleScope } from '../shared/schedule'
+import { ScheduleBall } from './ScheduleBall'
 import { t } from './locale'
 import { getPreference, setPreference } from './client-preferences'
 import { WorkflowMentionInput } from './WorkflowMentionInput'
@@ -68,7 +70,7 @@ const minimalWorkflowChoice = 'mode:minimal'
 function reserveDraft(scope: string) {
   const existing = read('new.' + scope)
   if (existing) return existing
-  const next = crypto.randomUUID()
+  const next = (scope === scheduleScope ? scheduleChatPrefix : '') + crypto.randomUUID()
   write('workflow.' + next, minimalWorkflowChoice)
   write('new.' + scope, next)
   return next
@@ -130,7 +132,9 @@ const AgentDetailAction = createContext<((path: string) => void) | null>(null)
 
 function ChatAvatar({ role, name, subagentId }: { role: 'user' | 'assistant' | 'node'; name?: string; subagentId?: string }) {
   const openDetail = useContext(AgentDetailAction)
-  const path = useContext(FileWorkspace)
+  const scope = useContext(PanelWorkspace)
+  const directory = useContext(FileWorkspace)
+  const path = scope === scheduleScope ? scope : directory
   if (role === 'assistant' && openDetail) return <button type="button" className="mgr-avatar mgr-profile" aria-label={t(`${name} 的 Agent 详情`, `Agent details for ${name}`)} aria-haspopup="dialog" onClick={() => openDetail(path)}>
     <AgentAvatar path={path} />
   </button>
@@ -361,7 +365,9 @@ function Conversation({ id, summary, workspacePath, onSummary, onNewChat, onSele
   const refreshed = useRef('')
   const refresh = useRef(props.onRefresh)
   refresh.current = props.onRefresh
-  const models = useChatModelChoice(id, !summary && !chat, workspacePath, chat?.modelChoice)
+  const scope = chatScope({ id, workspacePath })
+  const scheduled = scope === scheduleScope
+  const models = useChatModelChoice(id, !summary && !chat, scope, chat?.modelChoice)
   const needsFirstRead = !!summary && !chat
   const modelChoice = needsFirstRead ? undefined : models.choice
   const [choiceFailure, setChoiceFailure] = useState<{ next: ManagerChoice; message: string }>()
@@ -610,15 +616,16 @@ function Conversation({ id, summary, workspacePath, onSummary, onNewChat, onSele
     feed.scrollTop += node.getBoundingClientRect().top - feed.getBoundingClientRect().top
   }, [pane, split, paneRun, nodeFeed])
   const canCommit = hasManagerAgent && !sending && !resuming && !needsFirstRead && !pending && !paused && workspaceKey(workspacePath) === projectKey
-  const name = workspaceAgentName(chat ? chat.workspacePath : workspacePath)
+  const name = workspaceAgentName(scheduled ? scheduleScope : conversationPath)
   return <FileWorkspace.Provider value={chat?.workspacePath ?? workspacePath}><MediaScope chatId={id}><SubagentView owners={[...(chat?.messages ?? []), ...linkedRuns.flatMap(run => run.subagents)]}>
-      {workspacePath && <div className="mgr-workspace-panels">
+      {scheduled && <div className="mgr-workspace-panels"><ScheduleBall /></div>}
+      {!scheduled && workspacePath && <div className="mgr-workspace-panels">
         <ManagerGitPanel key={workspacePath} workspacePath={workspacePath} session={{ modelChoice, available: !!canCommit }} />
         <WorkspaceDirectoryPanel workspacePath={workspacePath} />
       </div>}
     {pending && !readError && access?.chat === id && access.question.requestId === rootRequest && <FileAccessDialog key={access.question.id} chat={id} question={access.question} />}
       <header className="mgr-corners">
-        {workspacePath && <WorkspaceAgentsEditor key={workspacePath} path={workspacePath} iconOnly />}
+        {!scheduled && workspacePath && <WorkspaceAgentsEditor key={workspacePath} path={workspacePath} iconOnly />}
         <button type="button" className="btn primary" title={t('新对话', 'New chat')} aria-label={t('新对话', 'New chat')}
           disabled={sending || !!resuming || (needsFirstRead && !readError)} onClick={onNewChat}><SquarePen size={15} aria-hidden="true" /></button>
       </header>
@@ -656,7 +663,7 @@ function Conversation({ id, summary, workspacePath, onSummary, onNewChat, onSele
               {(message.text || edit?.id === message.id) && <ChatAttachments chatId={id} items={message.attachments} />}
             </>}
           </article>)}
-          {!workspacePath && !needsFirstRead && props.providerReminder && <article className="mgr-message mgr-assistant">
+          {!scheduled && !workspacePath && !needsFirstRead && props.providerReminder && <article className="mgr-message mgr-assistant">
             <div className="mgr-author"><ChatAvatar role="assistant" name={name} />{name}</div>
             <AgentTranscript output={props.providerReminder} label={name} />
           </article>}
@@ -824,7 +831,7 @@ function WorkspaceView({ history, summaries, onSummary, onDelete, ...props }: Wo
   const panelOpen = panelState?.id === id ? panelState.open : !!getPreference(storagePrefix + 'pane.' + id)
   const panelAnimate = panelState?.id === id && panelState.animate
   return <PanelWorkspace.Provider value={scope}><div className={'mgr-body' + (panelOpen ? ' mgr-split' : '') + (panelAnimate ? '' : ' mgr-pane-static')}>
-      <Conversation onPanelWork={updatePanel} key={id} id={id} summary={summary} workspacePath={history.current}
+      <Conversation onPanelWork={updatePanel} key={id} id={id} summary={summary} workspacePath={scope === scheduleScope ? summary?.workspacePath ?? '' : history.current}
         onSummary={onSummary} onSelectChat={selectChat} onNewChat={newChat} chatHistory={chatHistory}
         {...props} />
     </div></PanelWorkspace.Provider>
@@ -885,7 +892,7 @@ export default function ManagerPage({ history, summaries, setSummaries, onAgentD
   }, [retry])
   const updateSummary = useCallback((summary: Omit<ManagerSummary, 'workflowRunning'>) => {
     pendingListChanges.current.add(summary.id)
-    const key = 'new.' + workspaceKey(summary.workspacePath)
+    const key = 'new.' + workspaceKey(chatScope(summary))
     if (read(key) === summary.id) write(key, '')
     setSummaries(items => {
       const previous = items?.find(item => item.id === summary.id)

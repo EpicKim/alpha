@@ -1,3 +1,4 @@
+import { chatScope, nextOccurrence, scheduleChatPrefix } from '../shared/schedule'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { rmdirSync } from 'node:fs'
@@ -228,7 +229,7 @@ export class Manager {
       chat.modelChoice = choice
       chat.updatedAt = new Date().toISOString()
       this.store.saveChat(chat)
-      this.store.setWorkspaceChoice(chat.workspacePath ?? '', choice)
+      this.store.setWorkspaceChoice(chatScope(chat), choice)
       if (turn) updateLiveChoice(turn, choice)
     })
   }
@@ -289,7 +290,7 @@ export class Manager {
       const selected = workflowId === undefined ? undefined : this.store.workflow(workflowId, path ?? '')
       const workspace = path ? { workspacePath: path } : {}
       const now = new Date().toISOString()
-      const choice = (gitTurn ? previous?.modelChoice : undefined) ?? managerTurnChoice.getStore() ?? previous?.modelChoice ?? this.store.workspaceChoice(path ?? '')
+      const choice = (gitTurn ? previous?.modelChoice : undefined) ?? managerTurnChoice.getStore() ?? previous?.modelChoice ?? this.store.workspaceChoice(chatScope({ id, workspacePath: path }))
       const turnChoice = gitTurn && choice ? { ...choice, reasoningEffort: 'low' as const } : choice
       const message: ManagerMessage = {
         id: requestId, role: 'user', text, createdAt: now, ...(attachments && { attachments }),
@@ -337,7 +338,7 @@ export class Manager {
     const source = users.at(-1)
     if (!source || source.id !== messageId || users.length < 2) throw new HttpError(409, '仅可将已有对话中的最新需求转交新会话。')
     if (source.forwardedChatId) return { chatId: source.forwardedChatId, taskStarted: true }
-    const id = 'chat-' + randomUUID()
+    const id = (parentId.startsWith(scheduleChatPrefix) ? scheduleChatPrefix : 'chat-') + randomUUID()
     const now = new Date().toISOString()
     const choice = turn.choice ?? parent.modelChoice
     const child: ManagerChat = {
@@ -433,6 +434,23 @@ export class Manager {
     if (task && choice) managerTurnChoice.run(choice, () => this.startTurn(child))
     else if (task) this.startTurn(child)
     return { name: workspaceAgentName(workspacePath), workspacePath, chatId: id, taskStarted: !!task }
+  }
+
+  startScheduled(taskId: string, now: number) {
+    const chat = this.store.transaction(() => {
+      const current = this.store.schedule(taskId)
+      if (!current?.enabled || current.nextRun == null || current.nextRun > now) return
+      const id = scheduleChatPrefix + randomUUID()
+      const createdAt = new Date(now).toISOString()
+      const { modelChoice, workspacePath } = current
+      const chat: ManagerChat = { id, title: current.name, updatedAt: createdAt, status: 'pending', activeRequestId: 'initial',
+        workspacePath: workspacePath || undefined, modelChoice, messages: [{ id: 'initial', role: 'user', text: current.prompt,
+          workspacePath: workspacePath || undefined, createdAt, minimalMode: true, modelChoice }] }
+      this.store.saveChat(chat)
+      this.store.saveSchedule({ ...current, nextRun: nextOccurrence(current.timing, now) })
+      return chat
+    })
+    if (chat) managerTurnChoice.run(chat.modelChoice!, () => this.startTurn(chat))
   }
 
   private startTurn(chat: ManagerChat, selected?: Workflow) {
@@ -684,10 +702,11 @@ export class Manager {
         : resolveWorkspacePath(workspace)!
       turn.reportHistory = subagentHistory(this.store, chat, cwd)
       const plan = await this.withBrowser(chat.id, signal, async browser => {
-        const controlTool = !selected ? alphaControlTool(this.store, chat.workspacePath, this.projectRoot,
+        const scope = chatScope(chat)
+        const controlTool = !selected ? alphaControlTool(this.store, scope, this.projectRoot,
           (name, task) => this.initializeProject(chat.id, userId, name, task, turn),
           (toolCallId) => this.createChat(chat.id, userId, turn, toolCallId)) : undefined
-        const language = replyLanguage(this.store.clientPreferences[replyLanguageKey(chat.workspacePath)])
+        const language = replyLanguage(this.store.clientPreferences[replyLanguageKey(scope)])
         const execution = { replyLanguage: language, chatId: chat.id, cwd, browserTools: browser.tools, onSubagent, controlTool, queryTool: projectAgentTool(this.store) }
         const inbox = turn.inbox = new Inbox(() => {
           if (!signal.aborted && message.liveText?.trim()) continueAfter()
@@ -722,7 +741,7 @@ export class Manager {
           const history = direct.kind === 'normal'
             ? normalModelHistory(this.store, chat.id, cwd, direct.historyMessages, () => userId, direct.archivedUserIds) : undefined
           const preferences = this.store.clientPreferences
-          const languageForReply = replyLanguage(preferences[replyLanguageKey(chat.workspacePath)])
+          const languageForReply = replyLanguage(preferences[replyLanguageKey(scope)])
           const output = await withFileAccess(chat.id, turn.requestId, () => this.executeDirect('pi', direct.input, cwd, signal, {
             ...execution, workspacePath: requestUser.gitRepository ? cwd : chat.workspacePath, history, replyLanguage: languageForReply,
             autoReview: !reviewRequestId && commitEnabled('autoReview', preferences[commitKey('autoReview')]), ...(direct.kind === 'normal' ? { creationTool: direct.creationTool } : { desktopOnly: direct.desktopOnly }),

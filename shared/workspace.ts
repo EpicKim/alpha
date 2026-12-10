@@ -1,3 +1,5 @@
+import { scheduleScope } from './schedule'
+
 // New paths come from /workspaces/browse (realpath). Compare old Windows spellings
 // without consulting the filesystem: a disconnected drive must remain in history.
 export function workspaceKey(path = ''): string {
@@ -7,6 +9,7 @@ export function workspaceKey(path = ''): string {
 }
 
 export function workspaceAgentName(path = ''): string {
+  if (path === scheduleScope) return '定时任务'
   return path.split(/[\\/]/).filter(Boolean).pop() || path || '小A'
 }
 

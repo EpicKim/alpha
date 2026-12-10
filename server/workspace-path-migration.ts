@@ -38,6 +38,11 @@ export function migrateWorkspacePaths(db: DatabaseSync, previous: { revision: nu
       if (next !== key) update.run(next, key)
     }
   }
+  const updateSchedule = db.prepare("UPDATE scheduled_tasks SET body=json_set(body,'$.workspacePath',?) WHERE id=?")
+  for (const task of db.prepare("SELECT id,body ->> '$.workspacePath' AS path FROM scheduled_tasks").all()) {
+    const next = migrate(String(task.path))
+    if (next !== task.path) updateSchedule.run(next, task.id)
+  }
   const scopes = new Map<string, string>()
   const hash = (workspace: string, recipient: string) => createHash('sha256').update(JSON.stringify([workspace, recipient])).digest('hex')
   const steps = db.prepare('SELECT DISTINCT workspace, recipient FROM manager_model_steps').all()

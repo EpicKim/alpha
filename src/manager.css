@@ -588,3 +588,15 @@ body:has(.manager-main) :is(.mgr-page, .sidebar-content, dialog) svg.lucide { fi
 }
 .mgr-project-flows .mgr-attach { flex: none; }
 .mgr-project-flows button:focus-visible { outline-offset: -2px; }
+
+.schedule-ball {
+  display: grid; place-items: center; width: var(--mgr-tool-size); height: var(--mgr-tool-size);
+  border-radius: 50%; border: 1px solid var(--line); background: var(--paper); color: var(--accent); cursor: pointer;
+}
+.schedule-ball:hover { background: var(--wash); }
+.schedule-list { padding: 6px 20px; max-height: 56vh; overflow: auto; }
+.schedule-row { display: flex; align-items: center; gap: 6px; padding: 12px 0; }
+.schedule-row + .schedule-row { border-top: 1px solid var(--line); }
+.schedule-row > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.schedule-row small { display: block; margin-top: 4px; color: var(--muted); }
+.schedule-options, .schedule-days { display: flex; align-items: center; gap: 6px; }

@@ -1,3 +1,5 @@
+import { scheduleScope } from '../shared/schedule'
+import { deleteSchedule, pauseSchedule, saveSchedule, scheduleView, startScheduler } from './scheduler'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { automaticImageRoute, canOfferImageTool } from './image-route.js'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
@@ -54,6 +56,7 @@ const projectRoot = fileURLToPath(new URL('../', import.meta.url))
 const dist = fileURLToPath(new URL('../dist/', import.meta.url))
 let store: Store
 let runner: Runner
+let stopScheduler: () => void
 let manager: Manager
 let a2a: A2AServer
 let startupImport: Discovery['startupImport']
@@ -79,6 +82,7 @@ async function openRuntime() {
     runner = new Runner(store, executeAgent, workflowSupervisor)
     manager = new Manager(store, runner, dependencyPlanner)
     a2a = new A2AServer(store, runner)
+    stopScheduler = startScheduler(store, manager)
   } catch (error) { store.close(); throw error }
 }
 let vite: ViteDevServer | undefined
@@ -101,6 +105,21 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
   const { pathname } = url
   const method = req.method
   const [, , resource, id, action, ...rest] = pathname.split('/')
+  if (resource === 'schedules' && id && action === 'pause' && !rest.length && method === 'POST')
+    return json(res, 200, pauseSchedule(store, id, (await readObject(req)).revision))
+  if (resource === 'schedules' && !action && !rest.length) {
+    if (!id && method === 'GET') return json(res, 200, store.schedules().map(scheduleView))
+    if ((!id && method === 'POST') || (id && method === 'PUT')) {
+      const body = await readObject(req)
+      const choice = await requestedManagerChoice(body.modelChoice)
+      return json(res, id ? 200 : 201, saveSchedule(store, body, choice, id))
+    }
+    if (id && method === 'DELETE') {
+      deleteSchedule(store, id, (await readObject(req)).revision)
+      return json(res, 200, {})
+    }
+    throw new HttpError(405, '不支持此请求方法。')
+  }
   if (resource === 'manager' && id === 'agents') return json(res, 200, await projectAgentQuery(store, method, url))
   if (resource === 'mcp') return mcpRequest(req, res, pathname)
   if (pathname === '/api/media') {
@@ -121,7 +140,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
   if (pathname === '/api/manager/settings/model-choice' && method === 'PUT') {
     const { modelChoice, workspacePath } = await readObject(req)
     const choice = await requestedManagerChoice(modelChoice)
-    store.setWorkspaceChoice(resolveWorkspacePath(workspacePath) ?? '', choice)
+    store.setWorkspaceChoice(workspacePath === scheduleScope ? scheduleScope : resolveWorkspacePath(workspacePath) ?? '', choice)
     return json(res, 200, choice)
   }
   if (pathname === '/api/client-preferences') {
@@ -500,6 +519,7 @@ async function shutdown() {
   closing = true
   server.close()
   await runtime.close(async () => {
+    stopScheduler()
     const managerStopped = manager.shutdown()
     runner.cancelAll()
     await Promise.all([managerStopped, shutdownTerminals(), shutdownMcp()])

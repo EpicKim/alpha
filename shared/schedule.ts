@@ -1,0 +1,36 @@
+import type { ManagerChoice } from './manager-models'
+
+export const scheduleScope = 'builtin:schedules'
+export const scheduleChatPrefix = 'scheduled-'
+export function chatScope(chat: { id: string; workspacePath?: string }) {
+  return chat.id.startsWith(scheduleChatPrefix) ? scheduleScope : chat.workspacePath ?? ''
+}
+export type Timing = { kind: 'interval'; hours: number; anchor: number } | { kind: 'weekly'; days: number[]; time: string }
+export interface ScheduledTask {
+  id: string
+  name: string
+  prompt: string
+  workspacePath: string
+  modelChoice: ManagerChoice
+  timing: Timing
+  enabled: boolean
+  nextRun: number | null
+}
+
+export type ScheduleView = ScheduledTask & { revision: string }
+
+// Advance from the scheduled anchor after sleep, coalescing missed slots.
+export function nextOccurrence(rule: Timing, after: number): number {
+  if (rule.kind === 'interval') {
+    const step = rule.hours * 3_600_000
+    return rule.anchor + Math.max(0, Math.floor((after - rule.anchor) / step) + 1) * step
+  }
+  const [hour, minute] = rule.time.split(':').map(Number)
+  for (let offset = 0; offset <= 7; offset++) {
+    const date = new Date(after)
+    date.setDate(date.getDate() + offset)
+    date.setHours(hour, minute, 0, 0)
+    if (rule.days.includes(date.getDay()) && date.getTime() > after) return date.getTime()
+  }
+  throw new Error('无有效执行日期。')
+}

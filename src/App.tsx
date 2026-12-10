@@ -1,3 +1,4 @@
+import { scheduleScope } from '../shared/schedule'
 import { subscribePreferences } from './client-preferences'
 import { getLanguage, t } from './locale'
 import type { ManagerSummary } from '../shared/manager'
@@ -86,7 +87,8 @@ export default function App() {
   const [agentDetail, setAgentDetail] = useState<string | null>(null)
   const [workspaceHistory, setWorkspaceHistory] = useState<WorkspaceHistory>({ current: '', paths: [] })
   const [arrivingProjects, setArrivingProjects] = useState<string[]>([])
-  const ws = useWorkspace(workspaceHistory.current, route)
+  const projectPath = workspaceHistory.current === scheduleScope ? '' : workspaceHistory.current
+  const ws = useWorkspace(projectPath, route)
   function applyWorkspaceHistory(next: WorkspaceHistory) {
     if (next.current !== workspaceHistory.current) {
       setWorkflowRoute('workflows')
@@ -533,7 +535,7 @@ export default function App() {
       {route === 'manager' && statusToast}
       {(dialog?.kind === 'create' || (dialog?.kind === 'edit' && workflow)) && (
         <WorkflowForm
-          workspacePath={workspaceHistory.current}
+          workspacePath={projectPath}
           workflow={dialog.kind === 'edit' ? workflow : undefined}
           onClose={close}
           onDelete={() => { if (workflow) askDelete(workflow) }}

@@ -1,7 +1,8 @@
+import { chatScope, scheduleScope } from '../shared/schedule'
 import { getLanguage, t } from './locale'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { ArrowRight, ArrowUp, ChevronDown, ChevronRight, Folder, FolderOpen, Pencil, Plus, RotateCcw, Trash2 } from 'lucide-react'
+import { Clock3, ArrowRight, ArrowUp, ChevronDown, ChevronRight, Folder, FolderOpen, Pencil, Plus, RotateCcw, Trash2 } from 'lucide-react'
 import { workspaceAgentName, type WorkspaceDirectory } from '../shared/workspace'
 import type { ManagerSummary } from '../shared/manager'
 import { workspaceChats, workspaceKey, type WorkspaceHistory } from './manager-workspaces'
@@ -151,7 +152,7 @@ export function AgentAvatar({ path }: { path: string }) {
   const key = workspaceKey(path)
   const hue = Array.from(key).reduce((hash, char) => (hash * 31 + char.codePointAt(0)!) >>> 0, 0) % 360
   return <span className="agent-avatar" style={path ? { background: `hsl(${hue} 47% 46%)` } : { background: 'transparent', borderRadius: 0 }} aria-hidden="true">
-    {path ? Array.from(workspaceAgentName(path)).slice(0, 2).join('').toUpperCase() : <img src="/xiao-a-avatar.webp" alt="" draggable={false} />}
+    {path === scheduleScope ? <Clock3 size="65%" /> : path ? Array.from(workspaceAgentName(path)).slice(0, 2).join('').toUpperCase() : <img src="/xiao-a-avatar.webp" alt="" draggable={false} />}
   </span>
 }
 
@@ -223,8 +224,8 @@ export function WorkspaceRail({ providerMissing, brand, history, summaries, deta
   const [preview, setPreview] = useState(false)
   const detailChats = detail !== null && summaries ? workspaceChats(summaries, detail) : null
   const isWorking = (chat: ManagerSummary) => chat.status === 'pending' || chat.workflowRunning
-  const workingPaths = new Set(summaries?.filter(isWorking).map(chat => workspaceKey(chat.workspacePath)))
-  const paths = ['', ...history.paths]
+  const workingPaths = new Set(summaries?.filter(isWorking).map(chat => workspaceKey(chatScope(chat))))
+  const paths = ['', scheduleScope, ...history.paths]
   const workingCount = paths.filter(path => workingPaths.has(workspaceKey(path))).length
   return <aside className="workspace-rail" aria-label={t('工作区列表', 'Workspaces')}>
     <header>{brand}<span className="workspace-activity-summary" role="status">{workingCount > 0 && <><span className="agent-activity-dot" aria-hidden="true" />{workingCount}{t(' 个工作中', ' working')}</>}</span>
@@ -239,7 +240,8 @@ export function WorkspaceRail({ providerMissing, brand, history, summaries, deta
       const working = workingPaths.has(workspaceKey(path))
       const latest = chats.find(isWorking) ?? chats[0]
       const name = workspaceAgentName(path), selected = workspaceKey(history.current) === workspaceKey(path)
-      const canDrop = !!dragged && !!path && dragged !== path
+      const project = !!path && path !== scheduleScope
+      const canDrop = !!dragged && project && dragged !== path
       const edge = canDrop && path === dropTarget
         ? history.paths.indexOf(dragged) < history.paths.indexOf(path) ? 'bottom' : 'top'
         : undefined
@@ -251,9 +253,9 @@ export function WorkspaceRail({ providerMissing, brand, history, summaries, deta
           if (event.target === event.currentTarget && event.animationName === 'workspace-project-highlight')
             onProjectArrived(workspaceKey(path))
         }}
-        draggable={!!path} data-drop-edge={edge}
+        draggable={project} data-drop-edge={edge}
         onDragStart={event => {
-          if (!path) { event.preventDefault(); return }
+          if (!project) { event.preventDefault(); return }
           event.dataTransfer.effectAllowed = 'move'
           event.dataTransfer.setData('application/x-alpha-workspace', 'move')
           setDragged(path)
@@ -275,7 +277,7 @@ export function WorkspaceRail({ providerMissing, brand, history, summaries, deta
         }}
         onDragEnd={endDrag}>
         <button className="agent-profile" title={t(`查看 ${name} 的详情`, `View details for ${name}`)} aria-haspopup="dialog" aria-label={t(`${name} 的 Agent 详情`, `Agent details for ${name}`)} onClick={() => setDetail(path)}><AgentAvatar path={path} />{unreadCount > 0 && <i className="im-unread-badge" aria-label={t(`${unreadCount} 个未读会话`, `${unreadCount} unread chats`)}>{unreadCount > 99 ? '99+' : unreadCount}</i>}{working && <span className="agent-activity-dot" aria-hidden="true" />}</button>
-        <button className="workspace-choice" title={path || name} aria-pressed={selected} onClick={() => onChange(path)}>
+        <button className="workspace-choice" title={path === scheduleScope ? name : path || name} aria-pressed={selected} onClick={() => onChange(path)}>
           <span><b>{name}</b>{working ? <span className="agent-working-badge">{t('工作中', 'Working')}</span> : latest && <time dateTime={latest.updatedAt}>{activityDate(latest.updatedAt)}</time>}</span>
           <small>{!path && providerMissing ? t('尚未配置模型供应商，点击小 A 前往配置。', 'No model provider configured. Open Xiao A to set one up.') : latest ? latest.preview || t('暂无消息', 'No messages yet') : summaries ? t('暂无对话', 'No chats yet') : '…'}</small>
         </button>
@@ -288,19 +290,19 @@ export function WorkspaceRail({ providerMissing, brand, history, summaries, deta
             <AgentAvatar path={detail} />
           </button>
           <div className="agent-detail-name"><strong>{workspaceAgentName(detail)}</strong>
-            {detail && <button ref={editNameButton} type="button" className="icon-btn" aria-label={t('重命名 Agent', 'Rename agent')} title={t('重命名 Agent', 'Rename agent')} aria-haspopup="dialog" onClick={() => setRenamePath(detail)}><Pencil size={15} /></button>}
+            {detail && detail !== scheduleScope && <button ref={editNameButton} type="button" className="icon-btn" aria-label={t('重命名 Agent', 'Rename agent')} title={t('重命名 Agent', 'Rename agent')} aria-haspopup="dialog" onClick={() => setRenamePath(detail)}><Pencil size={15} /></button>}
           </div>
           {workingPaths.has(workspaceKey(detail)) && <span className="agent-working-badge"><span className="agent-activity-dot" aria-hidden="true" />{t('工作中', 'Working')}</span>}
           <small>{detailChats?.length ?? '—'}{t(' 个对话', ' chats')}</small>
         </div>
-        <dl><div><dt>{t('工作区路径', 'Workspace path')}</dt><dd>{detail || t('按对话自动分配独立目录', 'A separate directory is assigned to each chat')}</dd></div>
+        <dl>{detail !== scheduleScope && <div><dt>{t('工作区路径', 'Workspace path')}</dt><dd>{detail || t('按对话自动分配独立目录', 'A separate directory is assigned to each chat')}</dd></div>}
 
           {detailChats?.[0] && <>
             <div><dt>{t('最近对话', 'Latest chat')}</dt><dd>{detailChats[0].title}</dd></div>
             <div><dt>{t('最近活动', 'Last active')}</dt><dd>{new Date(detailChats[0].updatedAt).toLocaleString(getLanguage())}</dd></div>
           </>}
         </dl>
-        {detail && <button className="agent-remove" onClick={() => { onRemove(detail); setDetail(null) }}>{t('移入回收箱', 'Move to Trash')}</button>}
+        {detail && detail !== scheduleScope && <button className="agent-remove" onClick={() => { onRemove(detail); setDetail(null) }}>{t('移入回收箱', 'Move to Trash')}</button>}
       </div>
     </Modal>}
     {renamePath && <RenameAgentDialog path={renamePath} onRename={async (path, name) => {

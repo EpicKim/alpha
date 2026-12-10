@@ -1,0 +1,109 @@
+import { useEffect, useState } from 'react'
+import { Clock3, Pause, Pencil, Plus, Trash2 } from 'lucide-react'
+import { scheduleScope, type ScheduleView, type Timing } from '../shared/schedule'
+import { resolveManagerChoice, type ManagerModels } from '../shared/manager-models'
+import { api } from './workspace'
+import { Modal } from './ui'
+import { Form } from './forms'
+import { ManagerModelPicker } from './ManagerModelPicker'
+import { WorkspacePicker } from './WorkspacePicker'
+import { getLanguage, t } from './locale'
+
+const weekdays = () => [t('日', 'Sun'), t('一', 'Mon'), t('二', 'Tue'), t('三', 'Wed'), t('四', 'Thu'), t('五', 'Fri'), t('六', 'Sat')]
+const daily: Timing = { kind: 'weekly', time: '09:00', days: [0, 1, 2, 3, 4, 5, 6] }
+function localInput(stamp: number) {
+  const date = new Date(stamp)
+  return new Date(stamp - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
+}
+function ScheduleEditor({ task, models, close, saved }: { task?: ScheduleView; models: ManagerModels; close: () => void; saved: (task: ScheduleView) => void }) {
+  const [name, setName] = useState(task?.name ?? '')
+  const [prompt, setPrompt] = useState(task?.prompt ?? '')
+  const [path, setPath] = useState(task?.workspacePath ?? '')
+  const [enabled, setEnabled] = useState(task?.enabled ?? true)
+  const [rule, setRule] = useState<Timing>(task?.timing ?? daily)
+  const [choice, setChoice] = useState(task?.modelChoice ?? resolveManagerChoice(models, models.preferredChoice ?? null))
+  return <Modal title={task ? t('编辑定时任务', 'Edit scheduled task') : t('添加定时任务', 'Add scheduled task')} onClose={close}>
+    <Form onClose={close} submitDisabled={!models.agent || (rule.kind === 'weekly' && !rule.days.length)} onSubmit={async () => {
+      saved(await api<ScheduleView>('/schedules' + (task ? '/' + task.id : ''), task ? 'PUT' : 'POST', {
+        revision: task?.revision, name, prompt, enabled, modelChoice: choice, workspacePath: path, timing: rule,
+      }))
+    }}>
+      <label>{t('名称', 'Name')}<input autoFocus required maxLength={100} value={name} onChange={e => setName(e.target.value)} /></label>
+      <label>{t('任务内容', 'Instructions')}<textarea required maxLength={65536} rows={4} value={prompt} onChange={e => setPrompt(e.target.value)} /></label>
+      <div className="schedule-options"><WorkspacePicker workspacePaths={[]} value={path} onChange={setPath} />
+        <ManagerModelPicker name={t('任务', 'Task')} catalog={models} choice={choice} change={next => setChoice(resolveManagerChoice(models, next))} />
+      </div>
+      <label>{t('重复', 'Repeat')}<select value={rule.kind} onChange={e => setRule(e.target.value === 'interval' ? { kind: 'interval', hours: 1, anchor: Math.ceil((Date.now() + 3600000) / 60000) * 60000 } : daily)}>
+        <option value="weekly">{t('按星期', 'Weekly')}</option><option value="interval">{t('每隔几小时', 'Hourly interval')}</option>
+      </select></label>
+      {rule.kind === 'weekly' ? <><div className="schedule-days" role="group" aria-label={t('执行日', 'Days')}>
+        {weekdays().map((label, day) => <button key={day} className={'btn compact' + (rule.days.includes(day) ? ' primary' : '')} aria-pressed={rule.days.includes(day)} type="button" onClick={() => setRule({ ...rule, days: rule.days.includes(day) ? rule.days.filter(d => d !== day) : [...rule.days, day] })}>{label}</button>)}
+      </div><label>{t('本机时间', 'Local time')}<input type="time" required value={rule.time} onChange={e => setRule({ ...rule, time: e.target.value })} /></label></> : <>
+        <label>{t('间隔小时', 'Hours between runs')}<input type="number" required min={1} max={8760} value={rule.hours || ''} onChange={e => setRule({ ...rule, hours: Number(e.target.value) })} /></label>
+        <label>{t('起始时间', 'Start time')}<input type="datetime-local" required value={rule.anchor ? localInput(rule.anchor) : ''} onChange={e => setRule({ ...rule, anchor: new Date(e.target.value).getTime() })} /></label></>}
+      <label>{t('状态', 'Status')}<select value={enabled ? 'on' : 'off'} onChange={e => setEnabled(e.target.value === 'on')}><option value="on">{t('启用', 'Enabled')}</option><option value="off">{t('暂停', 'Paused')}</option></select></label>
+    </Form>
+  </Modal>
+}
+function ScheduleList({ close }: { close: () => void }) {
+  const [tasks, setTasks] = useState<ScheduleView[]>()
+  const [models, setModels] = useState<ManagerModels>()
+  const [editing, setEditing] = useState<ScheduleView | 'new'>()
+  const [removing, setRemoving] = useState<ScheduleView>()
+  const [error, setError] = useState('')
+  const [pausing, setPausing] = useState('')
+  const [modelError, setModelError] = useState('')
+  useEffect(() => {
+    let active = true
+    api<ManagerModels>('/manager/models?workspacePath=' + encodeURIComponent(scheduleScope)).then(catalog => {
+      if (active) setModels(catalog)
+    }).catch(e => { if (active) setModelError(e.message) })
+    return () => { active = false }
+  }, [])
+  useEffect(() => {
+    if (editing || removing || pausing) return
+    let active = true
+    let timer: ReturnType<typeof setTimeout>
+    async function load() {
+      try {
+        const items = await api<ScheduleView[]>('/schedules')
+        if (active) { setTasks(items); setError('') }
+      } catch (e) { if (active) setError((e as Error).message) }
+      if (active) timer = setTimeout(load, 5000)
+    }
+    void load()
+    return () => { active = false; clearTimeout(timer) }
+  }, [editing, removing, pausing])
+  const [actionError, setActionError] = useState('')
+  async function pause({ id, revision }: ScheduleView) {
+    setPausing(id)
+    setActionError('')
+    try {
+      const paused = await api<ScheduleView>('/schedules/' + id + '/pause', 'POST', { revision })
+      setTasks(items => items?.map(item => item.id === id ? paused : item))
+    } catch (e) { setActionError((e as Error).message) }
+    finally { setPausing('') }
+  }
+  if (editing && models) return <ScheduleEditor models={models} task={editing === 'new' ? undefined : editing} close={() => setEditing(undefined)} saved={task => {
+    setTasks(items => editing === 'new' ? [...items ?? [], task] : items?.map(item => item.id === task.id ? task : item)); setEditing(undefined)
+  }} />
+  if (removing) return <Modal title={t('删除定时任务', 'Delete scheduled task')} onClose={() => setRemoving(undefined)}><Form onClose={() => setRemoving(undefined)} submit={t('删除', 'Delete')} onSubmit={async () => {
+    await api('/schedules/' + removing.id, 'DELETE', { revision: removing.revision }); setTasks(items => items?.filter(item => item.id !== removing.id)); setRemoving(undefined)
+  }}><strong>{removing.name}</strong></Form></Modal>
+  return <Modal title={t('定时任务管理', 'Scheduled tasks')} onClose={close}>
+    <div className="schedule-list">{(error || actionError || modelError) && <p role="alert">{error || actionError || modelError}</p>}
+      {tasks?.map(task => <div className="schedule-row" key={task.id}><div><strong>{task.name}</strong><small>{task.nextRun ? t('下次 ', 'Next ') + new Date(task.nextRun).toLocaleString(getLanguage()) : t('已暂停', 'Paused')} · {task.modelChoice.model}</small></div>
+        {task.enabled && <button className="icon-btn" disabled={!!pausing} aria-label={t(`暂停 ${task.name}`, `Pause ${task.name}`)} onClick={() => void pause(task)}><Pause size={15} /></button>}
+        <button className="icon-btn" disabled={!models || !!pausing} aria-label={t(`编辑 ${task.name}`, `Edit ${task.name}`)} onClick={() => setEditing(task)}><Pencil size={15} /></button>
+        <button className="icon-btn" disabled={!!pausing} aria-label={t(`删除 ${task.name}`, `Delete ${task.name}`)} onClick={() => setRemoving(task)}><Trash2 size={15} /></button>
+      </div>)}
+      {!error && !tasks?.length && <p className="muted">{tasks ? t('暂无定时任务', 'No scheduled tasks') : t('正在加载…', 'Loading…')}</p>}
+    </div><div className="form-actions"><button className="btn primary" disabled={!models?.agent || !tasks || !!pausing} onClick={() => setEditing('new')}><Plus size={15} />{t('添加任务', 'Add task')}</button></div>
+  </Modal>
+}
+export function ScheduleBall() {
+  const [open, setOpen] = useState(false)
+  const label = t('定时任务管理', 'Scheduled tasks')
+  return <><button className="schedule-ball" type="button" title={label} aria-label={label} aria-haspopup="dialog" onClick={() => setOpen(true)}><Clock3 size={18} /></button>
+    {open && <ScheduleList close={() => setOpen(false)} />}</>
+}
