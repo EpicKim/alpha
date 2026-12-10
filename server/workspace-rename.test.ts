@@ -59,11 +59,10 @@ test('invalid names, unlisted sources, existing targets and busy agents leave bo
 test('a failed database update leaves the original folder and history intact', t => {
   const { source, target, store, db, rename } = fixture(t)
   const snapshot = store.workspaceHistory
-  const connection = new DatabaseSync(join(db, 'workflows.sqlite'))
+  const connection = new DatabaseSync(join(db, 'chats.sqlite'))
   try {
-    // SQLite REPLACE fires INSERT; cover UPDATE as well so the test is not tied to either style.
-    for (const op of ['INSERT', 'UPDATE']) connection.exec(`CREATE TRIGGER fail_${op} BEFORE ${op} ON manager_preferences
-      WHEN new.key = 'workspace-history' BEGIN SELECT RAISE(ABORT, 'test: write failed'); END`)
+    store.saveChat({ id: 'old', title: 'Existing', updatedAt: '', workspacePath: source, status: 'ready', messages: [] })
+    connection.exec(`CREATE TRIGGER fail_chat BEFORE UPDATE ON manager_chats BEGIN SELECT RAISE(ABORT, 'test: write failed'); END`)
     assert.throws(() => rename('新名字'))
     assert.deepEqual(store.workspaceHistory, snapshot)
     assert.equal(existsSync(target), false)

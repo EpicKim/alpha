@@ -1,11 +1,13 @@
 import { taskResult } from './a2a-result'
+import { LocalState, type StateFile } from './local-state'
+import { readSettings, settingsPath, lockSettings } from './switch-settings'
 import { JsonFiles } from './json-files'
 import { runSummaryText } from '../shared/run-summary'
 import { scheduleScope, type ScheduledTask } from '../shared/schedule'
 import { capabilities } from '../shared/capabilities'
 import { replyLanguageKey } from '../shared/alpha-settings'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { isDeepStrictEqual } from 'node:util'
@@ -21,8 +23,13 @@ import { storedWorkflow, WorkflowFiles } from './workflow-files'
 import { projectWorkflowDirectory, readProject, submoduleDirectories } from './project-workflows'
 import { toolContentPreview } from './error-detail'
 import { HttpError } from './http'
-import { resolveWorkspacePath } from './paths'
+import { databasePath, resolveWorkspacePath } from './paths'
 import { migrateWorkspacePaths } from './workspace-path-migration'
+
+// Materialize only session IDs and statuses for joins with chat messages.
+const sessionQuery = `WITH current_sessions AS MATERIALIZED (
+  SELECT value->>'$.id' AS id, value->>'$.status' AS status, NULL AS body FROM json_each(?)
+  UNION ALL SELECT id,status,body FROM finished_sessions WHERE expires > unixepoch())`
 
 type Row = Record<string, unknown>
 type ProjectReference = { project: string; sourceId?: string; consumer?: string }
@@ -44,6 +51,8 @@ export interface A2ASubmission {
   contextId: string
   message: Record<string, unknown>
 }
+
+interface Session { run: Run; workflow: Workflow; owner: number }
 
 interface A2AReply extends A2ASubmission {
   questionId: string
@@ -154,11 +163,41 @@ function renameBrowserActivities(db: DatabaseSync) {
   db.exec("INSERT INTO settings (key) VALUES ('browser-use-v1')")
 }
 
+// Only the elected service opens the store. Finish SQLite's WAL checkpoint before renaming its file.
+function openDatabase(directory: string) {
+  const path = databasePath(directory)
+  const previous = join(directory, 'workflows.sqlite')
+  if (existsSync(previous)) {
+    if (['', '-wal', '-shm', '-journal'].some(suffix => existsSync(path + suffix))) {
+      throw new Error(`迁移主数据库时发现同名目标文件，请检查 ${path}`)
+    }
+    const db = new DatabaseSync(previous)
+    try {
+      const mode = db.prepare('PRAGMA journal_mode = DELETE').get()?.journal_mode
+      if (mode !== 'delete') throw new Error(`无法完成旧数据库的日志写入：${previous}`)
+    } finally { db.close() }
+    renameSync(previous, path)
+  }
+  return new DatabaseSync(path)
+}
+
 export class Store {
   private readonly db: DatabaseSync
   private readonly attachmentDirectory: string
 
   private readonly json = new JsonFiles()
+  private readonly state: LocalState
+  private settingsRelease?: () => void
+  private get flags() { return readSettings(this.json, this.directory) }
+  private setFlag(key: string, enabled: boolean) {
+    this.writeDefinition(() => {
+      this.settingsRelease ??= lockSettings(this.directory)
+      const flags = this.flags
+      if (enabled) flags.add(key)
+      else flags.delete(key)
+      this.json.stage(settingsPath(this.directory), [...flags].sort())
+    })
+  }
   private get refsPath() { return join(this.directory, 'project-workflow-references.json') }
   private get references() { return new Map(this.json.read<[string, ProjectReference][]>(this.refsPath) ?? []) }
   private writing = false
@@ -169,37 +208,21 @@ export class Store {
     readonly directory: string,
     seeds: Workflow[],
   ) {
+    this.state = new LocalState(directory, this.json)
     mkdirSync(directory, { recursive: true, mode: 0o700 })
     const attachmentDirectory = join(directory, 'attachments')
     mkdirSync(attachmentDirectory, { recursive: true, mode: 0o700 })
     this.attachmentDirectory = realpathSync.native(attachmentDirectory)
     attachmentDirectories.add(this.attachmentDirectory)
     this.globalDirectory = join(directory, 'workflows')
-    this.db = new DatabaseSync(join(directory, 'workflows.sqlite'))
+    this.db = openDatabase(directory)
     this.db.function('workspace_key', { deterministic: true }, value => workspaceKey(typeof value === 'string' ? value : ''))
     this.db.exec(`
       PRAGMA trusted_schema = OFF;
       PRAGMA busy_timeout = 5000;
       PRAGMA journal_mode = WAL;
-      CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY);
-      CREATE TABLE IF NOT EXISTS manager_preferences (key TEXT PRIMARY KEY, body TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS client_preferences (key TEXT PRIMARY KEY, value TEXT);
-      CREATE TABLE IF NOT EXISTS workflow_sessions (
-        id TEXT PRIMARY KEY, started TEXT NOT NULL, status TEXT NOT NULL, owner INTEGER NOT NULL,
-        body TEXT NOT NULL, workflow TEXT NOT NULL
-      );
       PRAGMA temp_store = MEMORY;
       CREATE TEMP TABLE finished_sessions (id TEXT PRIMARY KEY, started TEXT, status TEXT, body TEXT, workflow TEXT, expires INTEGER);
-      CREATE TEMP VIEW current_sessions AS SELECT id,started,status,body,workflow FROM workflow_sessions
-        UNION ALL SELECT id,started,status,body,workflow FROM finished_sessions WHERE expires > unixepoch();
-      CREATE TABLE IF NOT EXISTS a2a_submissions (
-        workflow TEXT NOT NULL, message TEXT NOT NULL, run TEXT NOT NULL UNIQUE, body TEXT NOT NULL,
-        PRIMARY KEY (workflow, message)
-      );
-      CREATE TABLE IF NOT EXISTS a2a_replies (
-        workflow TEXT NOT NULL, message TEXT NOT NULL, run TEXT NOT NULL, body TEXT NOT NULL,
-        PRIMARY KEY (workflow, message)
-      );
       CREATE TABLE IF NOT EXISTS manager_chats (
         id TEXT PRIMARY KEY, title TEXT NOT NULL, updated TEXT NOT NULL, status TEXT NOT NULL,
         owner INTEGER, body TEXT NOT NULL
@@ -212,9 +235,6 @@ export class Store {
         chat TEXT NOT NULL, user_id TEXT NOT NULL, workspace TEXT NOT NULL, recipient TEXT NOT NULL,
         cost INTEGER NOT NULL, body TEXT NOT NULL
       );
-      CREATE TABLE IF NOT EXISTS access_grants (
-        id TEXT PRIMARY KEY, created TEXT NOT NULL, body TEXT NOT NULL
-      );
       CREATE INDEX IF NOT EXISTS manager_steps ON manager_model_steps(chat, workspace, recipient, user_id);
       CREATE INDEX IF NOT EXISTS manager_steps_recent ON manager_model_steps(chat, workspace, recipient);
       CREATE INDEX IF NOT EXISTS manager_updated ON manager_chats(updated DESC);
@@ -222,11 +242,21 @@ export class Store {
     this.db.exec('BEGIN IMMEDIATE')
     this.writing = true
     try {
+      this.settingsRelease = lockSettings(directory)
+      this.recoverFiles()
+      this.importLocalState()
+      // Old chat migrations use this transient set of version markers during startup.
+      this.db.exec('CREATE TEMP TABLE settings (key TEXT PRIMARY KEY)')
+      const insertFlag = this.db.prepare('INSERT INTO temp.settings VALUES (?)')
+      for (const key of this.flags) insertFlag.run(key)
       const lastChoice = this.preferredModelChoice
       const history = this.workspaceHistory.history
       for (const path of ['', scheduleScope, ...(history?.paths ?? []), ...(history?.trashedPaths ?? [])]) this.seedWorkspaceChoice(path, lastChoice)
       this.migrateAttachments()
       const existing = Boolean(this.db.prepare("SELECT key FROM settings WHERE key = 'seeded'").get())
+      // A missing initialization flag in an installed workspace must never switch Ask to YOLO.
+      if (!existing && Number(this.db.prepare('PRAGMA user_version').get()!.user_version) > 0)
+        throw new Error(`请恢复包含 seeded 标记的设置文件：${settingsPath(directory)}`)
       if (!this.db.prepare("SELECT name FROM pragma_table_info('manager_chats') WHERE name = 'preview'").get()) {
         this.db.exec("ALTER TABLE manager_chats ADD COLUMN preview TEXT NOT NULL DEFAULT ''")
         const update = this.db.prepare('UPDATE manager_chats SET preview = ? WHERE id = ?')
@@ -248,11 +278,11 @@ export class Store {
       renameBrowserActivities(this.db)
       if (!existing && seeds.length) this.files.edit(this.globalDirectory, saved => saved.length ? saved : seeds)
       if (!existing) this.db.exec("INSERT INTO settings (key) VALUES ('seeded'), ('manager-yolo'), ('windows-host-terminal')")
-      for (const row of this.db
-        .prepare("SELECT body, owner FROM workflow_sessions WHERE status IN ('running', 'queued')")
-        .all()) {
-        if (!ownerAlive(Number(row.owner)))
-          this.saveRun(interrupted(decode<Run>(row), '服务已停止，运行中断。'))
+      this.json.stage(settingsPath(directory), this.db.prepare('SELECT key FROM temp.settings ORDER BY key').all().map(row => row.key))
+      this.db.exec('DROP TABLE temp.settings')
+      for (const { run, owner } of this.activeSessions()) {
+        if (['running', 'queued'].includes(run.status) && !ownerAlive(owner))
+          this.saveRun(interrupted(run, '服务已停止，运行中断。'))
       }
       for (const row of this.db
         .prepare("SELECT body, owner FROM manager_chats WHERE status = 'pending'")
@@ -269,12 +299,14 @@ export class Store {
           })
         }
       }
-      this.json.commit(() => this.files.commit(() => this.db.exec('COMMIT')))
+      this.json.commitWithDatabase(this.directory, this.db, () => this.files.commit(() => this.db.exec('COMMIT')))
     } catch (error) {
       this.db.exec('ROLLBACK')
       this.db.close()
       throw error
     } finally {
+      this.settingsRelease?.()
+      this.settingsRelease = undefined
       this.writing = false
       this.json.clear()
       this.files.release()
@@ -286,35 +318,26 @@ export class Store {
   }
 
   get preferredModelChoice(): ManagerChoice | undefined {
-    const row = this.db.prepare("SELECT body FROM manager_preferences WHERE key = 'model-choice'").get()
-    return row && decode<ManagerChoice>(row)
+    return this.state.entries<ManagerChoice>('manager-preferences')['model-choice']
   }
 
   get workspaceHistory(): { revision: number; history: WorkspaceHistory | null } {
-    const row = this.db.prepare("SELECT body FROM manager_preferences WHERE key = 'workspace-history'").get()
-    if (!row) return { revision: 0, history: null }
-    const { revision, history } = decode<{ revision: number; history: WorkspaceHistory }>(row)
-    return { revision, history: decodeHistory(history) }
+    const snapshot = this.state.entries<{ revision: number; history: WorkspaceHistory }>('manager-preferences')['workspace-history']
+    return snapshot ? { revision: snapshot.revision, history: decodeHistory(snapshot.history) } : { revision: 0, history: null }
   }
 
   get clientPreferences(): Record<string, string> {
-    const preferences: Record<string, string> = {}
-    for (const row of this.db.prepare('SELECT key, value FROM client_preferences WHERE value IS NOT NULL').iterate())
-      preferences[String(row.key)] = String(row.value)
-    return preferences
+    return { ...this.state.entries<string>('client-preferences') }
   }
 
   saveClientPreferences(values: unknown) {
     if (!values || typeof values !== 'object' || Array.isArray(values))
       throw new HttpError(400, '客户端偏好格式无效。')
     return this.transaction(() => {
-      const update = this.db.prepare('INSERT OR REPLACE INTO client_preferences (key, value) VALUES (?, ?)')
-      const remove = this.db.prepare('DELETE FROM client_preferences WHERE key = ?')
       for (const [key, value] of Object.entries(values)) {
         if (!key.startsWith('alpha.') || (value !== null && typeof value !== 'string'))
           throw new HttpError(400, '客户端偏好键或值无效。')
-        if (value === null) remove.run(key)
-        else update.run(key, value)
+        this.state.set('client-preferences', key, value ?? undefined)
       }
       return this.clientPreferences
     })
@@ -350,18 +373,22 @@ export class Store {
       const retained = new Set([...history.paths, ...(history.trashedPaths ?? [])].map(path => workspaceKey(path)))
       for (const path of [...known, ...knownTrash]) {
         if (!retained.has(workspaceKey(path))) {
-          this.db.prepare('DELETE FROM client_preferences WHERE key = ?').run(replyLanguageKey(path))
-          this.db.prepare('DELETE FROM manager_preferences WHERE key = ?').run('model-choice:' + workspaceKey(path))
+          this.state.set('client-preferences', replyLanguageKey(path))
+          this.state.set('manager-preferences', 'model-choice:' + workspaceKey(path))
         }
       }
       const snapshot = { revision: revision + 1, history }
-      this.db.prepare("INSERT OR REPLACE INTO manager_preferences (key, body) VALUES ('workspace-history', ?)").run(JSON.stringify(snapshot))
+      this.state.set('manager-preferences', 'workspace-history', snapshot)
       return snapshot
     })
   }
 
   renameWorkspace(source: string, target: string) {
-    return this.writeDefinition(() => migrateWorkspacePaths(this.db, this.workspaceHistory, source, target, migrate => {
+    return this.writeDefinition(() => migrateWorkspacePaths(this.db, this.state, this.workspaceHistory, source, target, migrate => {
+      for (const { run, workflow } of this.activeSessions()) {
+        if ((run.directory && migrate(run.directory) !== run.directory) || (workflow.workspacePath && migrate(workflow.workspacePath) !== workflow.workspacePath))
+          throw new HttpError(409, '请先结束 Agent 的任务，再重命名。')
+      }
       for (const task of this.schedules(true)) {
         const path = migrate(task.workspacePath)
         if (path !== task.workspacePath) this.saveSchedule({ ...task, workspacePath: path })
@@ -376,79 +403,45 @@ export class Store {
   }
 
   seedWorkspaceChoice(path: string, choice?: ManagerChoice) {
-    this.db.prepare('INSERT OR IGNORE INTO manager_preferences (key, body) VALUES (?, ?)')
-      .run('model-choice:' + workspaceKey(path), JSON.stringify(choice ?? null))
+    this.writeDefinition(() => {
+      const key = 'model-choice:' + workspaceKey(path)
+      if (!Object.hasOwn(this.state.entries('manager-preferences'), key)) this.state.set('manager-preferences', key, choice ?? null)
+    })
   }
 
   workspaceChoice(path: string): ManagerChoice | undefined {
-    const row = this.db.prepare('SELECT body FROM manager_preferences WHERE key = ?').get('model-choice:' + workspaceKey(path))
-    return row ? decode<ManagerChoice | null>(row) ?? undefined : this.preferredModelChoice
+    const prefs = this.state.entries<ManagerChoice | null>('manager-preferences'), key = 'model-choice:' + workspaceKey(path)
+    return Object.hasOwn(prefs, key) ? prefs[key] ?? undefined : this.preferredModelChoice
   }
 
   setWorkspaceChoice(path: string, choice: ManagerChoice) {
     this.writeDefinition(() => {
-      this.db.prepare('INSERT OR REPLACE INTO manager_preferences (key, body) VALUES (?, ?)')
-        .run('model-choice:' + workspaceKey(path), JSON.stringify(choice))
+      this.state.set('manager-preferences', 'model-choice:' + workspaceKey(path), choice)
       this.setPreferredModelChoice(choice)
     })
   }
 
   setPreferredModelChoice(choice: ManagerChoice) {
-    this.db.prepare("INSERT OR REPLACE INTO manager_preferences (key, body) VALUES ('model-choice', ?)").run(JSON.stringify(choice))
+    this.writeDefinition(() => this.state.set('manager-preferences', 'model-choice', choice))
   }
 
-  get permissionMode(): PermissionMode {
-    return this.db.prepare("SELECT key FROM settings WHERE key = 'manager-yolo'").get() ? 'yolo' : 'ask'
-  }
-
-  get rtkEnabled(): boolean {
-    return !!this.db.prepare("SELECT key FROM settings WHERE key = 'rtk-enabled'").get()
-  }
-
-  setRtkEnabled(enabled: boolean) {
-    if (enabled) this.db.prepare("INSERT OR IGNORE INTO settings (key) VALUES ('rtk-enabled')").run()
-    else this.db.prepare("DELETE FROM settings WHERE key = 'rtk-enabled'").run()
-  }
-
-  get windowsHostTerminal(): boolean {
-    return !!this.db.prepare("SELECT key FROM settings WHERE key = 'windows-host-terminal'").get()
-  }
-
-  setWindowsHostTerminal(enabled: boolean) {
-    if (enabled) this.db.prepare("INSERT OR IGNORE INTO settings (key) VALUES ('windows-host-terminal')").run()
-    else this.db.prepare("DELETE FROM settings WHERE key = 'windows-host-terminal'").run()
-  }
-
+  get permissionMode(): PermissionMode { return this.flags.has('manager-yolo') ? 'yolo' : 'ask' }
+  get rtkEnabled() { return this.flags.has('rtk-enabled') }
+  setRtkEnabled(enabled: boolean) { this.setFlag('rtk-enabled', enabled) }
+  get windowsHostTerminal() { return this.flags.has('windows-host-terminal') }
+  setWindowsHostTerminal(enabled: boolean) { this.setFlag('windows-host-terminal', enabled) }
   setPermissionMode(mode: unknown): PermissionMode {
-    if (mode === 'yolo') this.db.prepare("INSERT OR IGNORE INTO settings (key) VALUES ('manager-yolo')").run()
-    else if (mode === 'ask') this.db.prepare("DELETE FROM settings WHERE key = 'manager-yolo'").run()
-    else throw new HttpError(400, '请选择 Ask 或 YOLO。')
+    if (mode !== 'yolo' && mode !== 'ask') throw new HttpError(400, '请选择 Ask 或 YOLO。')
+    this.setFlag('manager-yolo', mode === 'yolo')
     return mode
   }
 
-  listAccessGrants(): AccessGrant[] {
-    const values: AccessGrant[] = []
-    for (const row of this.db.prepare('SELECT body FROM access_grants ORDER BY created').all()) {
-      try {
-        values.push(JSON.parse(row.body as string) as AccessGrant)
-      } catch {
-        // A malformed old row must not stop the permission store from loading.
-      }
-    }
-    return values
-  }
+  listAccessGrants(): AccessGrant[] { return Object.values(this.state.entries<AccessGrant>('access-grants')) }
+  saveAccessGrant(grant: AccessGrant) { this.writeDefinition(() => this.state.set('access-grants', grant.id, grant)) }
+  deleteAccessGrant(id: string) { this.writeDefinition(() => this.state.set('access-grants', id)) }
 
-  saveAccessGrant(grant: AccessGrant) {
-    this.writeDefinition(() => {
-      this.db.prepare('INSERT OR REPLACE INTO access_grants (id, created, body) VALUES (?, ?, ?)')
-        .run(grant.id, new Date().toISOString(), JSON.stringify(grant))
-    })
-  }
-
-  deleteAccessGrant(id: string) {
-    this.writeDefinition(() => {
-      this.db.prepare('DELETE FROM access_grants WHERE id = ?').run(id)
-    })
+  private recoverFiles() {
+    this.json.recover(this.directory, this.db, () => { this.settingsRelease ??= lockSettings(this.directory) })
   }
 
   /** Keep related writes indivisible. The callback must complete synchronously. */
@@ -456,13 +449,16 @@ export class Store {
     this.db.exec('BEGIN IMMEDIATE')
     this.writing = true
     try {
+      this.recoverFiles()
       const result = write()
-      this.json.commit(() => this.files.commit(() => this.db.exec('COMMIT')))
+      this.json.commitWithDatabase(this.directory, this.db, () => this.files.commit(() => this.db.exec('COMMIT')))
       return result
     } catch (error) {
       this.db.exec('ROLLBACK')
       throw error
     } finally {
+      this.settingsRelease?.()
+      this.settingsRelease = undefined
       this.writing = false
       this.json.clear()
       this.files.release()
@@ -576,63 +572,68 @@ export class Store {
     })
   }
 
+  private sessionPath(id: string) {
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(id)) throw new HttpError(400, '运行 ID 无效。')
+    return join(this.directory, 'workflow-sessions', id + '.json')
+  }
+
+  private session(id: string) { return this.json.read<Session>(this.sessionPath(id)) }
+  private activeSessions() {
+    return this.json.paths(join(this.directory, 'workflow-sessions')).flatMap(path => this.json.read<Session>(path) ?? [])
+  }
+
   runs(): Run[] {
-    return this.db
-      .prepare('SELECT body FROM current_sessions ORDER BY started DESC')
-      .all()
-      .map(decode<Run>)
+    const finished = this.db.prepare('SELECT body FROM finished_sessions WHERE expires > unixepoch()').all().map(decode<Run>)
+    return [...this.activeSessions().map(session => session.run), ...finished].sort((a, b) => b.startedAt.localeCompare(a.startedAt))
   }
 
   run(id: string): Run {
-    const row = this.db.prepare('SELECT body FROM current_sessions WHERE id = ?').get(id)
+    const active = this.session(id)
+    if (active) return active.run
+    const row = this.db.prepare('SELECT body FROM finished_sessions WHERE id=? AND expires > unixepoch()').get(id)
     if (!row) throw new HttpError(404, '这次工作流执行已结束或不存在。')
     return decode<Run>(row)
   }
 
-  createRun(run: Run, snapshot: Workflow) {
-    this.db
-      .prepare(
-        'INSERT INTO workflow_sessions (id, started, status, owner, body, workflow) VALUES (?, ?, ?, ?, ?, ?)',
-      )
-      .run(
-        run.id,
-        run.startedAt,
-        run.status,
-        process.pid,
-        JSON.stringify(run),
-        JSON.stringify(snapshot),
-      )
+  createRun(run: Run, workflow: Workflow) {
+    this.writeDefinition(() => {
+      if (this.hasRun(run.id)) throw new HttpError(409, '运行 ID 已存在。')
+      this.json.stage(this.sessionPath(run.id), { run, workflow, owner: process.pid })
+    })
   }
 
   runWorkflow(id: string): Workflow {
-    const row = this.db.prepare('SELECT workflow AS body FROM current_sessions WHERE id = ?').get(id)
+    const active = this.session(id)
+    if (active) return active.workflow
+    const row = this.db.prepare('SELECT workflow AS body FROM finished_sessions WHERE id=? AND expires > unixepoch()').get(id)
     if (!row) throw new HttpError(404, '这次工作流执行已结束或不存在。')
     return decode<Workflow>(row)
   }
 
   saveRun(run: Run) {
-    if (!run.finishedAt) {
-      this.db.prepare('UPDATE workflow_sessions SET status=?, owner=?, body=? WHERE id=?').run(run.status, process.pid, JSON.stringify(run), run.id)
-      return
-    }
     this.writeDefinition(() => {
       const workflow = this.runWorkflow(run.id)
+      if (!run.finishedAt) {
+        this.json.stage(this.sessionPath(run.id), { run, workflow, owner: process.pid })
+        return
+      }
       this.deliverRunResult(run, workflow)
-      // Give connected clients time to receive the final snapshot.
       this.db.exec('DELETE FROM finished_sessions WHERE expires <= unixepoch()')
       this.db.prepare('INSERT OR REPLACE INTO finished_sessions VALUES (?,?,?,?,?,unixepoch()+300)')
         .run(run.id, run.startedAt, run.status, JSON.stringify(run), JSON.stringify(workflow))
-      this.db.prepare('DELETE FROM workflow_sessions WHERE id=?').run(run.id)
+      this.json.stage(this.sessionPath(run.id))
     })
   }
 
-  hasRun(id: string) { return !!this.db.prepare('SELECT 1 FROM current_sessions WHERE id=?').get(id) }
+  hasRun(id: string) {
+    return !!this.session(id) || !!this.db.prepare('SELECT 1 FROM finished_sessions WHERE id=? AND expires > unixepoch()').get(id)
+  }
 
   private deliverRunResult(run: Run, workflow: Workflow) {
     const submission = this.a2aByRun(run.id)
     if (submission) {
       submission.result = taskResult(run, submission, Number.MAX_SAFE_INTEGER, this)
-      this.db.prepare('UPDATE a2a_submissions SET body=? WHERE run=?').run(JSON.stringify(submission), run.id)
+      this.state.set('a2a-submissions', run.id, submission)
     }
     const rows = this.db.prepare(`SELECT body FROM manager_chats WHERE EXISTS
       (SELECT 1 FROM json_each(manager_chats.body,'$.messages') m WHERE m.value ->> '$.runId' = ?)`).all(run.id)
@@ -649,46 +650,41 @@ export class Store {
   }
 
   a2aByMessage(workflowId: string, messageId: string): A2ASubmission | undefined {
-    const row = this.db.prepare(`
-      SELECT body FROM a2a_submissions WHERE workflow = ? AND message = ?
-      UNION ALL SELECT body FROM a2a_replies WHERE workflow = ? AND message = ?
-    `).get(workflowId, messageId, workflowId, messageId)
-    return row && decode<A2ASubmission>(row)
+    const sameMessage = (entry: A2ASubmission) => entry.workflowId === workflowId && entry.message.messageId === messageId
+    return Object.values(this.state.entries<A2ASubmission>('a2a-submissions')).find(sameMessage)
+      ?? this.state.entries<A2AReply>('a2a-replies')[JSON.stringify([workflowId, messageId])]
   }
 
   a2aByRun(id: string): A2ASubmission | undefined {
-    const row = this.db.prepare('SELECT body FROM a2a_submissions WHERE run = ?').get(id)
-    return row && decode<A2ASubmission>(row)
+    return this.state.entries<A2ASubmission>('a2a-submissions')[id]
   }
 
-  // Completion writes the receipt and discards the active session in one transaction.
-  // Read both sides in the same snapshot, including when the owner is another process.
   a2aState(id: string) {
-    const row = this.db.prepare(`SELECT a.body AS submission, s.body AS session FROM a2a_submissions a
-      LEFT JOIN workflow_sessions s ON s.id = a.run WHERE a.run = ?`).get(id)
-    if (!row) return
-    return { submission: JSON.parse(String(row.submission)) as A2ASubmission,
-      run: row.session === null ? undefined : JSON.parse(String(row.session)) as Run }
+    return this.writeDefinition(() => {
+      const submission = this.a2aByRun(id)
+      if (submission) return { submission, run: this.session(id)?.run }
+    })
   }
 
   addA2ASubmission(submission: A2ASubmission, messageId: string): boolean {
-    if (this.a2aByMessage(submission.workflowId, messageId)) return false
-    const { changes } = this.db.prepare(
-      'INSERT INTO a2a_submissions (workflow, message, run, body) VALUES (?, ?, ?, ?) ON CONFLICT(workflow, message) DO NOTHING',
-    ).run(submission.workflowId, messageId, submission.runId, JSON.stringify(submission))
-    return Boolean(changes)
+    return this.writeDefinition(() => {
+      if (this.a2aByMessage(submission.workflowId, messageId)) return false
+      if (this.a2aByRun(submission.runId)) throw new HttpError(409, '运行 ID 已存在。')
+      this.state.set('a2a-submissions', submission.runId, submission)
+      return true
+    })
   }
 
   a2aReplies(id: string): A2AReply[] {
-    return this.db.prepare('SELECT body FROM a2a_replies WHERE run = ? ORDER BY rowid')
-      .all(id).map(decode<A2AReply>)
+    return Object.values(this.state.entries<A2AReply>('a2a-replies')).filter(reply => reply.runId === id)
   }
 
   addA2AReply(submission: A2AReply, messageId: string) {
-    if (this.a2aByMessage(submission.workflowId, messageId)) return false
-    this.db.prepare('INSERT INTO a2a_replies (workflow, message, run, body) VALUES (?, ?, ?, ?)')
-      .run(submission.workflowId, messageId, submission.runId, JSON.stringify(submission))
-    return true
+    return this.writeDefinition(() => {
+      if (this.a2aByMessage(submission.workflowId, messageId)) return false
+      this.state.set('a2a-replies', JSON.stringify([submission.workflowId, messageId]), submission)
+      return true
+    })
   }
 
   private schedulePath(id: string) {
@@ -744,6 +740,44 @@ export class Store {
     this.writeDefinition(() => this.json.stage(this.schedulePath(id)))
   }
 
+  private importSession(row: Row) {
+    const run = decode<Run>(row), workflow = JSON.parse(String(row.workflow)) as Workflow
+    const path = this.sessionPath(String(row.id))
+    if (run.id !== row.id || run.status !== row.status) throw new Error(`工作流断点无效：${row.id}`)
+    const session = { run, workflow, owner: Number(row.owner) }
+    const existing = this.json.read<Session>(path)
+    if (existing && !isDeepStrictEqual(existing, session)) throw new Error(`工作流断点迁移冲突：${path}`)
+    this.json.stage(path, session)
+  }
+
+  private importLocalState() {
+    const has = (table: string) => this.db.prepare("SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name=?").get(table)
+    if (has('settings')) {
+      const flags = this.db.prepare('SELECT key FROM main.settings ORDER BY key').all().map(row => String(row.key))
+      const path = settingsPath(this.directory)
+      const previous = this.json.read<string[]>(path)
+      if (previous && !isDeepStrictEqual(previous, flags)) throw new Error(`设置迁移冲突：${path}`)
+      this.json.stage(path, flags)
+      this.db.exec('DROP TABLE main.settings')
+    }
+    const imports: [string, StateFile, (row: Row) => [string, unknown]][] = [
+      ['manager_preferences', 'manager-preferences', row => [String(row.key), decode(row)]],
+      ['client_preferences', 'client-preferences', row => [String(row.key), row.value ?? undefined]],
+      ['access_grants', 'access-grants', row => [String(row.id), decode(row)]],
+      ['a2a_submissions', 'a2a-submissions', row => [String(row.run), decode(row)]],
+      ['a2a_replies', 'a2a-replies', row => [JSON.stringify([row.workflow, row.message]), decode(row)]],
+    ]
+    for (const [table, file, entry] of imports) {
+      if (!has(table)) continue
+      for (const row of this.db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).iterate()) this.state.import(file, ...entry(row))
+      this.db.exec(`DROP TABLE ${table}`)
+    }
+    if (has('workflow_sessions')) {
+      for (const row of this.db.prepare('SELECT * FROM workflow_sessions').iterate()) this.importSession(row)
+      this.db.exec('DROP TABLE workflow_sessions')
+    }
+  }
+
   private migrateStorage() {
     const table = (name: string) => this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name)
     if (table('scheduled_tasks')) {
@@ -767,8 +801,7 @@ export class Store {
     }
     if (table('runs')) {
       migrateExecutors(this.db, true)
-      this.db.exec(`INSERT INTO workflow_sessions SELECT id,started,status,owner,body,workflow FROM runs
-        WHERE status IN ('running','queued','waiting','paused')`)
+      for (const row of this.db.prepare("SELECT * FROM runs WHERE status IN ('running','queued','waiting','paused')").iterate()) this.importSession(row)
       for (const row of this.db.prepare("SELECT body,workflow FROM runs WHERE status NOT IN ('running','queued','waiting','paused')").iterate()) {
         this.deliverRunResult(decode<Run>(row), JSON.parse(String(row.workflow)))
       }
@@ -776,8 +809,29 @@ export class Store {
     }
   }
 
+  private readonly statusCache = new Map<string, { version: string; id: string; status: Run['status'] }>()
+  private sessionStatuses() {
+    const paths = new Set(this.json.paths(join(this.directory, 'workflow-sessions')))
+    for (const path of this.statusCache.keys()) if (!paths.has(path)) this.statusCache.delete(path)
+    const statuses = []
+    for (const path of paths) {
+      // Atomic file replacement changes the inode. Avoid reading full tool histories on every sidebar poll.
+      const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false })
+      const version = `${stat?.ino}:${stat?.ctimeNs}`
+      let entry = this.statusCache.get(path)
+      if (!entry || entry.version !== version || this.json.changed(path)) {
+        const session = this.json.read<Session>(path)
+        if (!session) continue
+        entry = { version, id: session.run.id, status: session.run.status }
+        if (!this.json.changed(path)) this.statusCache.set(path, entry)
+      }
+      statuses.push({ id: entry.id, status: entry.status })
+    }
+    return JSON.stringify(statuses)
+  }
+
   chatSummaries(): ManagerSummary[] {
-    const rows = this.db.prepare(`
+    const rows = this.db.prepare(`${sessionQuery}
       SELECT id, title, preview, updated AS updatedAt, status, json_extract(body, '$.workspacePath') AS workspacePath,
         CASE WHEN (body ->> '$.latestReplyId') IS NOT read_reply THEN body ->> '$.latestReplyId' END AS unreadReplyId,
         json_extract(body, '$.paused.manager') AS managerPaused,
@@ -785,7 +839,7 @@ export class Store {
           JOIN current_sessions r ON r.id = m.value ->> '$.runId' WHERE r.status IN ('queued', 'running')) AS workflowRunning,
         json_extract(body, '$.projectOrigin') AS projectOrigin
       FROM manager_chats ORDER BY updated DESC, rowid DESC
-    `).all()
+    `).all(this.sessionStatuses())
     return rows.map(row => ({
       id: String(row.id),
       title: String(row.title),
@@ -801,7 +855,7 @@ export class Store {
 
   // Keep project status polling independent of transcript, tool output and model history sizes on the wire.
   projectAgentRows() {
-    const sql = `SELECT c.rowid AS sequence, c.id, c.title, c.updated AS updatedAt, c.status,
+    const sql = `${sessionQuery} SELECT c.rowid AS sequence, c.id, c.title, c.updated AS updatedAt, c.status,
         c.body ->> '$.workspacePath' AS workspacePath, c.body ->> '$.activeRequestId' AS requestId,
         (c.body ->> '$.latestReplyId' IS NOT NULL AND (c.body ->> '$.latestReplyId') IS NOT c.read_reply) AS unread,
         CASE WHEN c.status = 'pending' THEN (SELECT substr(m.value ->> '$.text', 1, 300)
@@ -816,7 +870,7 @@ export class Store {
           WHERE r.id IS NOT NULL OR m.value ->> '$.workflowResult' IS NOT NULL) AS runs
       FROM manager_chats c WHERE c.body ->> '$.workspacePath' <> '' AND c.id NOT GLOB 'scheduled-*'
       ORDER BY c.updated DESC, c.rowid DESC`
-    return this.db.prepare(sql).all().map(row => ({
+    return this.db.prepare(sql).all(this.sessionStatuses()).map(row => ({
       sequence: Number(row.sequence), unread: Boolean(row.unread), currentTask: row.currentTask as string | null,
       id: String(row.id), title: String(row.title), updatedAt: String(row.updatedAt), workspacePath: String(row.workspacePath),
       status: row.status as ManagerChat['status'], requestId: row.requestId as string | null,
@@ -926,9 +980,9 @@ export class Store {
   }
 
   deleteChat(id: string) {
-    const activeRun = this.db.prepare(`SELECT 1 FROM manager_chats c, json_each(c.body, '$.messages') m
+    const activeRun = this.db.prepare(`${sessionQuery} SELECT 1 FROM manager_chats c, json_each(c.body, '$.messages') m
       JOIN current_sessions r ON r.id = m.value ->> '$.runId'
-      WHERE c.id = ? AND r.status IN ('running', 'queued', 'waiting') LIMIT 1`).get(id)
+      WHERE c.id = ? AND r.status IN ('running', 'queued', 'waiting') LIMIT 1`).get(this.sessionStatuses(), id)
     if (activeRun) throw new HttpError(409, '请先暂停正在执行的工作流，再删除对话。')
     this.db.prepare('DELETE FROM manager_context_text WHERE chat = ?').run(id)
     this.db.prepare('DELETE FROM manager_model_steps WHERE chat = ?').run(id)
@@ -952,7 +1006,7 @@ export class Store {
   private refreshWorkflowPause(chat: ManagerChat) {
     if (!chat.paused || chat.paused.manager) return
     const linked = chat.messages.flatMap(message => message.runId ? [message.runId] : [])
-    const runs = this.db.prepare('SELECT id, status FROM current_sessions WHERE id IN (SELECT value FROM json_each(?))').all(JSON.stringify(linked))
+    const runs = this.db.prepare(`${sessionQuery} SELECT id, status FROM current_sessions WHERE id IN (SELECT value FROM json_each(?))`).all(this.sessionStatuses(), JSON.stringify(linked))
     const held = new Set(runs.filter(run => run.status === 'paused').map(run => run.id))
     chat.paused.runIds = chat.paused.runIds.filter(id => held.has(id))
     if (!chat.paused.runIds.length) delete chat.paused

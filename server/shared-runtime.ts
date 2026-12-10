@@ -1,17 +1,34 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, request, type IncomingMessage, type ServerResponse } from 'node:http'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { tryFileLock } from './file-lock'
 import { HttpError, json } from './http'
 
 type Handle = (req: IncomingMessage, res: ServerResponse) => Promise<unknown>
 interface Peer { path: string; secret: string }
 
-// Holding a write transaction on this separate file elects one execution process.
-// The OS releases it on process death, independently of PID reuse or stale socket files.
+// Retire the old empty lock databases before touching the previous owner's IPC endpoint.
+function retireLockDatabases(directory: string) {
+  for (const name of ['runtime-lock.sqlite', 'memory-state.sqlite']) {
+    const path = join(directory, name)
+    if (!existsSync(path)) continue
+    const db = new DatabaseSync(path)
+    try {
+      db.exec('BEGIN EXCLUSIVE')
+      if (db.prepare('SELECT 1 FROM sqlite_schema LIMIT 1').get()) throw new Error(`旧锁文件含有数据：${path}`)
+      db.exec('COMMIT')
+    } catch (error) {
+      if ((error as { errcode?: number }).errcode === 5) throw new Error('请先退出正在使用旧数据库的 Alpha 服务，再启动新版本。')
+      throw error
+    } finally { db.close() }
+    rmSync(path)
+  }
+}
+
 export class SharedRuntime {
-  private readonly election: DatabaseSync
+  private releaseLock?: () => void
   private readonly registry: string
   private own?: Promise<void>
   private pipe?: ReturnType<typeof createServer>
@@ -21,17 +38,15 @@ export class SharedRuntime {
   constructor(private readonly directory: string, private readonly initialize: () => Promise<void>, private readonly handle: Handle) {
     mkdirSync(directory, { recursive: true, mode: 0o700 })
     this.registry = join(directory, 'runtime-endpoint.json')
-    this.election = new DatabaseSync(join(directory, 'runtime-lock.sqlite'))
   }
 
   async prepare() {
     if (this.stopping) throw new HttpError(503, '工作台服务正在退出。')
     if (!this.own) {
-      try { this.election.exec('BEGIN IMMEDIATE') }
-      catch (error) {
-        if ((error as { errcode?: number }).errcode !== 5) throw error
-        return false
-      }
+      this.releaseLock = tryFileLock(join(this.directory, 'runtime.lock'))
+      if (!this.releaseLock) return false
+      try { retireLockDatabases(this.directory) }
+      catch (error) { this.releaseLock(); this.releaseLock = undefined; throw error }
       this.own = this.startOwner().catch(error => {
         this.releaseOwner()
         throw error
@@ -115,21 +130,25 @@ export class SharedRuntime {
   }
 
   private releaseOwner() {
-    this.pipe?.close()
-    this.pipe?.closeAllConnections()
-    if (this.socketDirectory) rmdirSync(this.socketDirectory)
-    rmSync(this.registry, { force: true })
-    this.election.exec('ROLLBACK')
-    this.own = undefined
+    try {
+      this.pipe?.close()
+      this.pipe?.closeAllConnections()
+      if (this.socketDirectory) rmdirSync(this.socketDirectory)
+      rmSync(this.registry, { force: true })
+    } finally {
+      this.pipe = undefined
+      this.socketDirectory = undefined
+      this.releaseLock?.()
+      this.releaseLock = undefined
+      this.own = undefined
+    }
   }
 
   async close(stopOwner: () => Promise<void>) {
     this.stopping = true
-    try {
-      if (this.own) {
-        await this.own
-        try { await stopOwner() } finally { this.releaseOwner() }
-      }
-    } finally { this.election.close() }
+    if (this.own) {
+      await this.own
+      try { await stopOwner() } finally { this.releaseOwner() }
+    }
   }
 }

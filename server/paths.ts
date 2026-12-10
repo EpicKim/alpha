@@ -9,6 +9,10 @@ export function alphaDirectory(parent: string): string {
   return join(parent, '.alpha')
 }
 
+export function databasePath(directory: string): string {
+  return join(directory, 'chats.sqlite')
+}
+
 export function dataDirectory(): string {
   const configured = process.env.ALPHA_DATA_DIR
   return configured ? resolve(configured) : alphaDirectory(homedir())

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { cpSync, existsSync, readFileSync, readdirSync, statSync, writeFileSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -16,16 +17,116 @@ test('always selects .alpha even when older data directories exist', t => {
   assert.equal(alphaDirectory(parent), join(parent, '.alpha'))
 })
 
+test('renames the main database with committed settings still in the old WAL', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'alpha-db-name-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  const old = join(directory, 'workflows.sqlite'), current = join(directory, 'chats.sqlite')
+  execFileSync(process.execPath, ['-e', `
+    const db = new (require('node:sqlite').DatabaseSync)(process.argv[1]);
+    db.exec("PRAGMA journal_mode=WAL; CREATE TABLE settings(key TEXT PRIMARY KEY); INSERT INTO settings VALUES ('saved')");
+    process.exit(0);
+  `, old])
+  assert.ok(statSync(old + '-wal').size > 0)
+  writeFileSync(current, 'existing')
+  assert.throws(() => new Store(directory, []), /同名目标文件/)
+  assert.equal(readFileSync(current, 'utf8'), 'existing')
+  rmSync(current)
+  new Store(directory, []).close()
+  assert.equal(existsSync(old), false)
+  assert.equal(existsSync(old + '-wal'), false)
+  const db = new DatabaseSync(current, { readOnly: true })
+  try {
+    assert.deepEqual(db.prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name").all().map(row => row.name),
+      ['manager_chats', 'manager_context_text', 'manager_model_steps'])
+    assert.ok(flags(directory).includes('saved'))
+  } finally { db.close() }
+})
+
+// Exit at the actual SQLite commit boundary, after the JSON files have been published.
+function crashAtCommit(directory: string, phase: 'before' | 'after', setup: string, operation: string) {
+  const child = spawnSync(process.execPath, ['--import', 'tsx', '-e', `
+    const { DatabaseSync } = require('node:sqlite');
+    const { Store } = require('./server/store.ts');
+    const dir = process.argv[1];
+    ${setup}
+    const exec = DatabaseSync.prototype.exec;
+    DatabaseSync.prototype.exec = function(sql) {
+      if (sql === 'COMMIT' && process.argv[2] === 'before') process.exit(77);
+      const result = exec.call(this, sql);
+      if (sql === 'COMMIT') process.exit(77);
+      return result;
+    };
+    ${operation}
+  `, directory, phase], { encoding: 'utf8' })
+  assert.equal(child.status, 77, child.stderr)
+}
+
+test('restart retries a migration interrupted after JSON publication', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'alpha-crash-migrate-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  const old = new DatabaseSync(join(directory, 'workflows.sqlite'))
+  old.exec("CREATE TABLE settings(key TEXT PRIMARY KEY); INSERT INTO settings VALUES ('seeded'), ('disabled-capability:alpha:memory')")
+  old.close()
+  crashAtCommit(directory, 'before', '', 'new Store(dir, [])')
+  const store = new Store(directory, [])
+  try {
+    assert.equal(store.permissionMode, 'ask')
+    assert.ok(flags(directory).includes('disabled-tool:memory'))
+    assert.deepEqual(readdirSync(join(directory, 'file-transactions')), [])
+  } finally { store.close() }
+})
+
+for (const phase of ['before', 'after'] as const) test(`recovers matching chat and workflow checkpoint after exit ${phase} commit`, t => {
+  const directory = mkdtempSync(join(tmpdir(), 'alpha-crash-workflow-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  const initial = new Store(directory, []), workflow = seedWorkflows[0]
+  const at = new Date().toISOString()
+  initial.createRun({ id: 'run', status: 'paused', startedAt: at, input: '', subagents: [], workflowId: workflow.id, workflowName: workflow.name }, workflow)
+  initial.saveChat({ id: 'chat', status: 'ready', title: 'test', updatedAt: at,
+    messages: [{ id: 'reply', role: 'assistant', text: '', runId: 'run', createdAt: at }] })
+  initial.close()
+  crashAtCommit(directory, phase, 'const store = new Store(dir, []);',
+    "store.saveRun({ ...store.run('run'), status: 'succeeded', report: 'done', finishedAt: new Date().toISOString() });")
+  const reopened = new Store(directory, [])
+  try {
+    assert.equal(reopened.hasRun('run'), phase === 'before')
+    if (phase === 'before') assert.equal(reopened.run('run').status, 'paused')
+    assert.equal(reopened.chat('chat')!.messages[0].workflowStatus, phase === 'before' ? undefined : 'succeeded')
+    assert.deepEqual(readdirSync(join(directory, 'file-transactions')), [])
+  } finally { reopened.close() }
+})
+
+test('invalid or missing settings cannot reset an existing Ask workspace to YOLO', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'alpha-ask-settings-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  const store = new Store(directory, [])
+  store.setPermissionMode('ask')
+  store.close()
+  const path = join(directory, 'alpha-settings.json'), saved = readFileSync(path)
+  writeFileSync(path, 'null')
+  assert.throws(() => new Store(directory, []), /格式无效/)
+  rmSync(path)
+  assert.throws(() => new Store(directory, []), /恢复/)
+  writeFileSync(path, saved)
+  const reopened = new Store(directory, [])
+  try { assert.equal(reopened.permissionMode, 'ask') } finally { reopened.close() }
+})
+
+function flags(directory: string): string[] {
+  return JSON.parse(readFileSync(join(directory, 'alpha-settings.json'), 'utf8'))
+}
+
 function legacyDatabase(t: TestContext) {
   const directory = mkdtempSync(join(tmpdir(), 'alpha-migration-'))
   const initial = new Store(directory, [])
   initial.setPermissionMode('ask')
   initial.setWindowsHostTerminal(false)
   initial.close()
-  const db = new DatabaseSync(join(directory, 'workflows.sqlite'))
+  const db = new DatabaseSync(join(directory, 'chats.sqlite'))
   db.exec(`CREATE TABLE workflows(id TEXT PRIMARY KEY, updated TEXT, body TEXT);
     CREATE TABLE runs(id TEXT PRIMARY KEY, started TEXT, status TEXT, owner INTEGER, body TEXT, workflow TEXT)`)
-  db.exec("DELETE FROM settings WHERE key IN ('pi-sdk-v1', 'tool-errors-v1', 'browser-use-v1')")
+  db.exec("CREATE TABLE settings(key TEXT PRIMARY KEY); INSERT INTO settings VALUES ('seeded')")
+  rmSync(join(directory, 'alpha-settings.json'))
   t.after(() => { if (db.isOpen) db.close(); rmSync(directory, { recursive: true, force: true }) })
   return { directory, db }
 }
@@ -129,7 +230,7 @@ test('opening a store leaves current tool settings authoritative', t => {
   const keys = ['disabled-capability:alpha:ego_browser', 'disabled-capability:node:spawn']
   for (const key of keys) insert.run(key)
   new Store(directory, []).close()
-  assert.deepEqual(db.prepare("SELECT key FROM settings WHERE key GLOB 'disabled-capability:*' ORDER BY key").all().map(row => row.key), keys)
+  assert.deepEqual(flags(directory).filter(key => key.startsWith('disabled-capability:')), keys)
 })
 
 test('merges disabled role capabilities into shared tool switches', t => {
@@ -137,9 +238,9 @@ test('merges disabled role capabilities into shared tool switches', t => {
   const insert = db.prepare('INSERT INTO settings (key) VALUES (?)')
   for (const key of ['alpha:memory', 'subagent:spawn', 'subagent:memory', 'alpha:alpha_control']) insert.run('disabled-capability:' + key)
   new Store(directory, []).close()
-  assert.deepEqual(db.prepare("SELECT key FROM settings WHERE key GLOB 'disabled-tool:*' ORDER BY key").all().map(row => row.key),
+  assert.deepEqual(flags(directory).filter(key => key.startsWith('disabled-tool:')),
     ['disabled-tool:alpha_control', 'disabled-tool:memory', 'disabled-tool:spawn_agent'])
-  assert.equal(db.prepare("SELECT key FROM settings WHERE key GLOB 'disabled-capability:*'").get(), undefined)
+  assert.equal(flags(directory).find(key => key.startsWith('disabled-capability:')), undefined)
 })
 
 test('renames stored browser activities while preserving page targets and message text', t => {
@@ -210,7 +311,7 @@ test('rolls back both the data rewrite and version marker when an old snapshot i
   db.prepare('INSERT INTO runs VALUES (?, ?, ?, ?, ?, ?)').run('r', '', 'succeeded', 0, body, '{')
   db.close()
   assert.throws(() => new Store(directory, []))
-  const check = new DatabaseSync(join(directory, 'workflows.sqlite'))
+  const check = new DatabaseSync(join(directory, 'chats.sqlite'))
   assert.equal(check.prepare('SELECT body FROM workflows').get()?.body, body)
   assert.deepEqual(check.prepare('SELECT key FROM settings').all().map(row => row.key), ['seeded'])
   check.close()
@@ -220,7 +321,7 @@ test('global definitions use the current scope and completed runs are discarded'
   const directory = mkdtempSync(join(tmpdir(), 'alpha-scopes-'))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   new Store(directory, []).close()
-  const db = new DatabaseSync(join(directory, 'workflows.sqlite'))
+  const db = new DatabaseSync(join(directory, 'chats.sqlite'))
   db.exec('CREATE TABLE runs(id TEXT PRIMARY KEY, started TEXT, status TEXT, owner INTEGER, body TEXT, workflow TEXT)')
   const base = seedWorkflows[0]
   const original = { ...base, workspacePath: 'C:\\obsolete\\project', subagents: base.subagents.map(node => ({ ...node, agentAlias: '代码审查员' })) }
@@ -255,7 +356,7 @@ test('project definitions travel with a checkout, reopen, update and delete by I
   assert.equal(portable.workspacePath, undefined)
   const saved = store.create({ ...draft, id: 'release' }, project)
   store.close()
-  const db = new DatabaseSync(join(directory, 'workflows.sqlite'), { readOnly: true })
+  const db = new DatabaseSync(join(directory, 'chats.sqlite'), { readOnly: true })
   assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name = 'workflows'").get(), undefined)
   db.close()
   store = new Store(directory, [])

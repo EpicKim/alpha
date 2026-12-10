@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { join, relative } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
+import type { LocalState } from './local-state'
 import type { ManagerChat } from '../shared/manager'
 import { replyLanguagePrefix } from '../shared/alpha-settings'
 import { workspaceAgentName, workspaceKey } from '../shared/workspace'
@@ -10,7 +11,7 @@ import { rootAgentAddress } from './team-context'
 
 // Caller holds the store write lock. Only rewrite structured ownership fields;
 // prompts, tool results, and filesystem permission grants are not workspace IDs.
-export function migrateWorkspacePaths(db: DatabaseSync, previous: { revision: number; history: WorkspaceHistory | null }, source: string, target: string, migrateFiles: (move: (path: string) => string) => void) {
+export function migrateWorkspacePaths(db: DatabaseSync, state: LocalState, previous: { revision: number; history: WorkspaceHistory | null }, source: string, target: string, migrateFiles: (move: (path: string) => string) => void) {
   const { history } = previous
   const from = workspaceKey(source), to = workspaceKey(target)
   if (!history?.paths.some(path => workspaceKey(path) === from)) throw new HttpError(409, '该 Agent 已不在工作区列表中。')
@@ -28,14 +29,15 @@ export function migrateWorkspacePaths(db: DatabaseSync, previous: { revision: nu
     ...(history.trashedPaths && { trashedPaths: history.trashedPaths.map(migrate) }),
   } }
 
-  for (const [table, prefix] of [['manager_preferences', 'model-choice:'], ['client_preferences', 'alpha.manager.selected.'], ['client_preferences', replyLanguagePrefix]]) {
-    const rows = db.prepare(`SELECT key FROM ${table} WHERE substr(key,1,?)=?`).all(prefix.length, prefix)
-    const update = db.prepare(`UPDATE ${table} SET key=? WHERE key=?`)
-    // Check even orphaned destination entries before changing any key.
-    for (const { key } of rows) migrate(String(key).slice(prefix.length))
-    for (const row of rows) {
-      const key = String(row.key), next = prefix + workspaceKey(migrate(key.slice(prefix.length)))
-      if (next !== key) update.run(next, key)
+  for (const [file, prefix] of [['manager-preferences', 'model-choice:'], ['client-preferences', 'alpha.manager.selected.'], ['client-preferences', replyLanguagePrefix]] as const) {
+    const entries = state.entries(file)
+    const keys = Object.keys(entries).filter(key => key.startsWith(prefix))
+    for (const key of keys) {
+      const next = prefix + workspaceKey(migrate(key.slice(prefix.length)))
+      if (next !== key) {
+        state.set(file, next, entries[key])
+        state.set(file, key)
+      }
     }
   }
   migrateFiles(migrate)
@@ -81,16 +83,6 @@ export function migrateWorkspacePaths(db: DatabaseSync, previous: { revision: nu
     if (chat.status === 'pending' || chat.paused?.manager) busy()
     updateChat.run(JSON.stringify(chat), chat.title, id)
   }
-  // Use json_set rather than serializing run payloads, which can contain large tool outputs.
-  const updateRun = db.prepare(`UPDATE workflow_sessions SET body=CASE WHEN ? IS NULL THEN body ELSE json_set(body,'$.directory',?) END,
-    workflow=CASE WHEN ? IS NULL THEN workflow ELSE json_set(workflow,'$.workspacePath',?) END WHERE id=?`)
-  for (const row of db.prepare(`SELECT id,status,body ->> '$.directory' AS directory, workflow ->> '$.workspacePath' AS project FROM workflow_sessions`).all()) {
-    const dir = typeof row.directory === 'string' ? migrate(row.directory) : null
-    const project = typeof row.project === 'string' ? migrate(row.project) : null
-    if (dir === row.directory && project === row.project) continue
-    if (['running', 'queued', 'waiting', 'paused'].includes(String(row.status))) busy()
-    updateRun.run(dir, dir, project, project, row.id)
-  }
-  db.prepare("UPDATE manager_preferences SET body=? WHERE key='workspace-history'").run(JSON.stringify(snapshot))
+  state.set('manager-preferences', 'workspace-history', snapshot)
   return snapshot
 }

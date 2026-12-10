@@ -10,7 +10,6 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { WorkflowSubagentTranscript } from '../src/AgentTranscript'
-import { DatabaseSync } from 'node:sqlite'
 import test, { type TestContext } from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
 import type { A2AMessage } from '../shared/a2a'
@@ -836,9 +835,9 @@ test('reopening a database recovers abandoned runs and preserves workflow deleti
   store.delete(workflow.id)
   const deadProcess = spawnSync(process.execPath, ['-e', ''], { windowsHide: true })
   assert.equal(deadProcess.status, 0)
-  const db = new DatabaseSync(join(store.directory, 'workflows.sqlite'))
-  db.prepare('UPDATE workflow_sessions SET owner = ?').run(deadProcess.pid)
-  db.close()
+  const path = join(store.directory, 'workflow-sessions', 'interrupted-run.json')
+  const session = JSON.parse(readFileSync(path, 'utf8'))
+  writeFileSync(path, JSON.stringify({ ...session, owner: deadProcess.pid }))
   const reopened = new Store(store.directory, [workflow])
   try {
     assert.deepEqual(reopened.workflows(), [])

@@ -3,7 +3,7 @@ import { existsSync, lstatSync, mkdirSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Workflow } from '../shared/types'
 import { HttpError } from './http'
-import { alphaDirectory } from './paths'
+import { alphaDirectory, databasePath } from './paths'
 import { parseWorkflow } from './workflow'
 import { checkedDirectory, readWorkflows, type WorkflowFiles } from './workflow-files'
 
@@ -34,7 +34,7 @@ export function projectWorkflowDirectory(workspace: string, create = false, stag
   if (!lstatSync(directory).isDirectory()) throw new HttpError(409, '项目配置目录无效。')
   // A workspace can contain the application's global data directory (typically ~).
   const isolated = join(directory, 'project-workflows')
-  const target = existsSync(join(directory, 'workflows.sqlite')) || checkedDirectory(isolated)
+  const target = existsSync(databasePath(directory)) || checkedDirectory(isolated)
     ? isolated : join(directory, 'workflows')
   return create || staged?.hasChanges(target) || checkedDirectory(target) ? target : undefined
 }

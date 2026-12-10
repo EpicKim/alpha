@@ -1,23 +1,32 @@
-import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import { JsonFiles } from './json-files.js'
 import { dataDirectory } from './paths.js'
+import { tryFileLock } from './file-lock.js'
 
-export function disabledSettings(prefix: string): Set<string> {
-  const path = join(dataDirectory(), 'workflows.sqlite')
-  if (!existsSync(path)) return new Set()
-  const db = new DatabaseSync(path, { readOnly: true })
-  try {
-    const rows = db.prepare('SELECT key FROM settings WHERE key GLOB ?').all(prefix + '*')
-    return new Set(rows.map(row => String(row.key).slice(prefix.length)))
-  } finally { db.close() }
+export function settingsPath(directory: string) { return join(directory, 'alpha-settings.json') }
+export function readSettings(files: JsonFiles, directory: string) {
+  const flags = files.read<string[]>(settingsPath(directory))
+  if (flags === undefined) return new Set<string>()
+  if (!Array.isArray(flags) || !flags.every(flag => typeof flag === 'string')) throw new Error('alpha-settings.json 格式无效。')
+  return new Set(flags)
 }
-
+export function lockSettings(directory: string) {
+  const release = tryFileLock(join(directory, 'settings.lock'))
+  if (!release) throw new Error('其他进程正在修改设置，请重试。')
+  return release
+}
+export function disabledSettings(prefix: string): Set<string> {
+  const flags = readSettings(new JsonFiles(), dataDirectory())
+  return new Set([...flags].filter(key => key.startsWith(prefix)).map(key => key.slice(prefix.length)))
+}
 export function setSettingEnabled(prefix: string, id: string, enabled: boolean) {
-  const db = new DatabaseSync(join(dataDirectory(), 'workflows.sqlite'))
+  const directory = dataDirectory(), files = new JsonFiles()
+  const release = lockSettings(directory)
   try {
-    db.exec('PRAGMA busy_timeout = 5000')
-    const sql = enabled ? 'DELETE FROM settings WHERE key = ?' : 'INSERT OR IGNORE INTO settings (key) VALUES (?)'
-    db.prepare(sql).run(prefix + id)
-  } finally { db.close() }
+    const flags = readSettings(files, directory)
+    if (enabled) flags.delete(prefix + id)
+    else flags.add(prefix + id)
+    files.stage(settingsPath(directory), [...flags].sort())
+    files.commit(() => {})
+  } finally { release() }
 }

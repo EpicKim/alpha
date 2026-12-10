@@ -542,7 +542,7 @@ test('editing a relay retracts only the undelivered suffix, even during node set
     assert.deepEqual(run.subagents[1].pendingInstructions?.map(note => note.messageId), ['keep', 'edit', 'suffix'])
     releaseFirst()
     await until(() => secondStarted)
-    const db = new DatabaseSync(join(store.directory, 'workflows.sqlite'))
+    const db = new DatabaseSync(join(store.directory, 'chats.sqlite'))
     try {
       db.exec("CREATE TRIGGER reject_edit BEFORE UPDATE ON manager_chats BEGIN SELECT RAISE(ABORT, 'test rollback'); END")
       assert.throws(() => manager.edit('withdraw', 'edit', 'replacement', '撤回'), /test rollback/)
@@ -866,7 +866,7 @@ test('manager and workflow exchange relative files in the default chat workspace
 test('assistant write failure rolls back workflow creation and run, and a fresh request can recover', async t => {
   const { manager, store, executions } = fixture(t, async () => ({ ...launch, projectDependency: 'scripts/release.ts' }))
   const project = realpathSync.native(mkdtempSync(join(store.directory, 'release-')))
-  const db = new DatabaseSync(join(store.directory, 'workflows.sqlite'))
+  const db = new DatabaseSync(join(store.directory, 'chats.sqlite'))
   try {
     db.exec(`CREATE TRIGGER reject_manager_reply BEFORE UPDATE ON manager_chats WHEN NEW.status = 'ready'
       BEGIN SELECT RAISE(ABORT, 'private database diagnostic'); END`)
@@ -907,7 +907,7 @@ test('shutdown and crash recovery preserve pending user messages and ignore late
   store.saveChat(pending)
   const dead = spawnSync(process.execPath, ['-e', ''], { windowsHide: true })
   assert.equal(dead.status, 0)
-  const db = new DatabaseSync(join(store.directory, 'workflows.sqlite'))
+  const db = new DatabaseSync(join(store.directory, 'chats.sqlite'))
   db.prepare('UPDATE manager_chats SET owner = ? WHERE id = ?').run(dead.pid, 'one')
   db.close()
   const recovered = new Store(store.directory, [])

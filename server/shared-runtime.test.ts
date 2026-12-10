@@ -3,11 +3,34 @@ import { fork, type ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { createServer, request } from 'node:http'
+import { DatabaseSync } from 'node:sqlite'
+import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { SharedRuntime } from './shared-runtime'
+
+if (process.argv[2] !== '--runtime-worker') test('upgrade waits for the old owner before retiring empty SQLite lock files', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'alpha-old-owner-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const path = join(directory, 'runtime-lock.sqlite')
+  const legacy = new DatabaseSync(path)
+  new DatabaseSync(join(directory, 'memory-state.sqlite')).close()
+  const runtime = new SharedRuntime(directory, async () => {}, async () => {})
+  try {
+    legacy.exec('BEGIN IMMEDIATE')
+    await assert.rejects(runtime.prepare(), /请先退出/)
+    assert.ok(existsSync(path))
+    legacy.close()
+    assert.ok(await runtime.prepare())
+    assert.equal(existsSync(path), false)
+    assert.equal(existsSync(join(directory, 'memory-state.sqlite')), false)
+  } finally {
+    if (legacy.isOpen) legacy.close()
+    await runtime.close(async () => {})
+  }
+})
 
 if (process.argv[2] === '--runtime-worker') {
   const runtime = new SharedRuntime(process.argv[3], async () => {}, async (req, res) => {

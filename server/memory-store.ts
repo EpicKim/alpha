@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { mkdir, open, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import { tryFileLock } from './file-lock.js'
 import { setTimeout as delay } from 'node:timers/promises'
 import { memoryLimit, type MemorySettings } from '../shared/memory-settings.js'
 import { HttpError } from './http.js'
@@ -52,17 +52,13 @@ async function writeText(path: string, content: string) {
   } finally { await rm(temp, { force: true }) }
 }
 
-// SQLite serializes updates across processes.
-// Markdown remains the source of truth, including edits made outside the application.
-async function acquire(db: DatabaseSync) {
+async function acquire(path: string) {
   const deadline = Date.now() + 5000
   for (;;) {
-    try { db.exec('BEGIN EXCLUSIVE'); return }
-    catch (error) {
-      if ((error as { errcode?: number }).errcode !== 5) throw error
-      if (Date.now() >= deadline) throw new MemoryError(503, '记忆正在被其他进程更新，请稍后重试。')
-      await delay(20)
-    }
+    const release = tryFileLock(path)
+    if (release) return release
+    if (Date.now() >= deadline) throw new MemoryError(503, '记忆正在被其他进程更新，请稍后重试。')
+    await delay(20)
   }
 }
 
@@ -72,16 +68,14 @@ async function transact(directory: string, update?: (current: MemorySettings) =>
   const work = async () => {
     try {
       await mkdir(directory, { recursive: true, mode: 0o700 })
-      const db = new DatabaseSync(join(directory, 'memory-state.sqlite'))
+      const release = await acquire(join(directory, 'memory.lock'))
       try {
-        await acquire(db)
         const existing = await readText(path)
         const current = snapshot(path, existing ?? '')
         const next = update ? update(current) : current.content
         if (existing !== next) await writeText(path, next)
-        db.exec('COMMIT')
         return next === current.content ? current : snapshot(path, next)
-      } finally { db.close() }
+      } finally { release() }
     } catch (error) {
       if (error instanceof MemoryError) throw error
       const code = (error as NodeJS.ErrnoException).code

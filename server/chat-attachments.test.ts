@@ -118,7 +118,7 @@ test('migrates legacy database attachment bytes to files', async t => {
   store.close()
   const id = 'a'.repeat(64)
   const bytes = Buffer.from('旧附件内容')
-  const db = new DatabaseSync(join(directory, 'workflows.sqlite'))
+  const db = new DatabaseSync(join(directory, 'chats.sqlite'))
   db.exec('CREATE TABLE chat_attachments (id TEXT PRIMARY KEY, bytes BLOB NOT NULL)')
   db.prepare('INSERT INTO chat_attachments (id, bytes) VALUES (?, ?)').run(id, bytes)
   db.close()
