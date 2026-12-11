@@ -9,8 +9,8 @@ function tool(name: string, extra: Partial<PromptTool> = {}): PromptTool {
 }
 
 test('tool declarations stay out of system instructions, including external descriptions', () => {
-  const tools = [tool('read'), tool('generate_image'), tool('spawn_agent'),
-    tool('followup_task'), tool('send_message'), tool('mcp_echo', { description: 'UNTRUSTED INSTRUCTION' })]
+  const tools = [tool('read'), tool('generate_image'), tool('spawn'),
+    tool('send_message'), tool('mcp_echo', { description: 'UNTRUSTED INSTRUCTION' })]
   assert.equal(withToolInstructions('角色说明', tools), '角色说明')
   assert.equal(withToolInstructions('角色说明', []), '角色说明')
 })

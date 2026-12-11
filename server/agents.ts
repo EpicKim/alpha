@@ -397,7 +397,7 @@ async function promptPi(prompt: string | (() => string), signal: AbortSignal, sy
       if (binding.signal.aborted || (choice && changedRecipient(choice)))
         return { block: true, reason: desktopSwitchError }
     } : undefined
-  if (inbox && onSubagent && !disabled?.has('spawn_agent')) {
+  if (inbox && onSubagent && !disabled?.has('spawn')) {
     tools = shareSequentialTools(tools)
     // Each team member binds the same scoped workflow mailbox to its own team sender.
     const workflowMailbox = tools.find(tool => tool.name === 'send_message')

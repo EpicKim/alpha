@@ -23,7 +23,7 @@ interface CompletionRequest {
 }
 
 type Reply = string | { id: string; name: 'memory'; args: MemoryChange }
-  | { id: string; name: 'spawn_agent'; args: { task: string; fork_turns?: number } }
+  | { id: string; name: 'spawn'; args: { task: string; fork_turns?: number } }
 
 function completion(reply: Reply) {
   const delta = typeof reply === 'string' ? { content: reply } : { tool_calls: [{
@@ -78,7 +78,7 @@ test('alpha answers a second user message while its helper is blocked, then repo
     }
     if (content.includes('Side question')) return completion('Side answer.')
     if (last.role === 'tool') return completion('The helper is working.')
-    return completion({ id: 'dispatch', name: 'spawn_agent', args: { task: 'Count the fixtures', fork_turns: 0 } })
+    return completion({ id: 'dispatch', name: 'spawn', args: { task: 'Count the fixtures', fork_turns: 0 } })
   })
   const store = new Store(data, [])
   const manager = new Manager(store, new Runner(store, executeAgent))
@@ -131,7 +131,7 @@ test('four staggered duplicate finals are reviewed without adding chat bubbles',
     const { messages } = await req.json() as CompletionRequest
     const last = messages.at(-1)!
     const content = JSON.stringify(last.content)
-    const dispatch = (n: number) => completion({ id: `dispatch-${n}`, name: 'spawn_agent', args: { task: `Check number ${n}` } })
+    const dispatch = (n: number) => completion({ id: `dispatch-${n}`, name: 'spawn', args: { task: `Check number ${n}` } })
     if (last.role === 'tool') {
       const n = Number(last.tool_call_id?.split('-')[1]) + 1
       return n < gates.length ? dispatch(n) : completion(delivered)
@@ -191,10 +191,10 @@ test('a second helper inherits the actual user request as well as the first help
     const content = JSON.stringify(last.content)
     if (last.role === 'tool') return completion('Waiting for the helper.')
     if (content.includes('FINAL_ANSWER')) return completion(content.includes(evidence)
-      ? { id: 'second', name: 'spawn_agent', args: { task: 'Verify the finding.' } } : 'ALPHA_REPORT_UPDATE\nVerified.')
+      ? { id: 'second', name: 'spawn', args: { task: 'Verify the finding.' } } : 'ALPHA_REPORT_UPDATE\nVerified.')
     if (content.includes('Verify the finding.')) { secondRequest = request; return completion('Confirmed.') }
     if (content.includes('Locate the proof.')) return completion(evidence)
-    return completion({ id: 'first', name: 'spawn_agent', args: { task: 'Locate the proof.' } })
+    return completion({ id: 'first', name: 'spawn', args: { task: 'Locate the proof.' } })
   })
   const store = new Store(data, []), manager = new Manager(store, new Runner(store, executeAgent))
   try {
@@ -227,7 +227,7 @@ test('new helper sees the preceding turn’s direct report but not older or nest
     const request = await req.json() as CompletionRequest
     const last = request.messages.at(-1)!
     const content = JSON.stringify(last.content)
-    const spawn = (task: string, turns = 0) => completion({ id: task, name: 'spawn_agent', args: { task, fork_turns: turns } })
+    const spawn = (task: string, turns = 0) => completion({ id: task, name: 'spawn', args: { task, fork_turns: turns } })
     if (last.role === 'tool') return completion('Waiting.')
     if (content.includes('FINAL_ANSWER')) return completion(content.includes('nested-private') ? 'verified-direct' : 'ALPHA_REPORT_UPDATE\nDone.')
     if (content.includes('first-question')) return spawn('old-worker')
@@ -349,7 +349,7 @@ test('manager and Runner specialist share durable memory across workspaces and f
       }
 
       replies.push({ id: 'replace', name: 'memory', args: { action: 'replace', old_text: added, content: replacement } },
-        { id: 'delegate', name: 'spawn_agent', args: { task: 'Check preferences.' } },
+        { id: 'delegate', name: 'spawn', args: { task: 'Check preferences.' } },
         'Helper finished.')
       const task = await runSpecialist('Update the digest preference.', 'Specialist finished.')
       assert.equal(task.subagents?.[0].output, 'Helper finished.')
@@ -392,7 +392,7 @@ test('manager and Runner specialist share durable memory across workspaces and f
       assert.equal(requests.length, 2)
       for (const request of requests.splice(0)) assertSnapshot(request, [seed], false)
 
-      replies.push({ id: 'delegate', name: 'spawn_agent', args: { task: 'Read preferences.' } }, 'Helper finished.')
+      replies.push({ id: 'delegate', name: 'spawn', args: { task: 'Read preferences.' } }, 'Helper finished.')
       await runSpecialist('Read preferences with the tool disabled.', 'Specialist finished.')
       const readOnlyRequests = requests.splice(0)
       assert.ok(readOnlyRequests.length >= 3)

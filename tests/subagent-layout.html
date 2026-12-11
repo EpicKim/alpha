@@ -14,7 +14,7 @@ function Preview() {
   const [done, finish] = useState(false)
   const status = done ? 'succeeded' : 'running'
   const subagents = tasks.map((task, i) => ({ task, agentAddress: `/alpha/math-${i + 1}`, subagentId: `helper-${i}`, parentToolCallId: `call-${i}`, startedAt: new Date().toISOString(), status, output: done ? results[i] : undefined }))
-  const activities = subagents.map(helper => ({ at: helper.startedAt, message: '委派 subagent', tool: { id: helper.parentToolCallId, name: 'spawn_agent', state: status } }))
+  const activities = subagents.map(helper => ({ at: helper.startedAt, message: '委派 subagent', tool: { id: helper.parentToolCallId, name: 'spawn', state: status } }))
   const owner = { subagents, activities }
   return h(SubagentView, { owners: [owner] }, h('main', { style: { maxWidth: '680px', margin: '32px auto', padding: '0 16px' } },
     h('button', { onClick: () => finish(!done) }, done ? '重新运行' : '完成三个任务'),

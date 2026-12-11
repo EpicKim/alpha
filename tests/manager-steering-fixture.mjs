@@ -62,7 +62,7 @@ const provider = createServer(async (req, res) => {
     const owner = /subagent 验收角色:(alpha|beta)/.exec(input)?.[1] || 'manager'
     if (finalNotice) text = ['slow', 'fast'].map(speed => input.includes(`helper-test:${owner}:${speed}:result`) ? `已收到 ${owner}/${speed}` : '缺少结果').join('；')
     if (text && !text.includes('缺少结果') && JSON.stringify(instructions ?? '').includes('ALPHA_REPORT_UPDATE')) text = 'ALPHA_REPORT_UPDATE\n' + text
-    if (!finalNotice) [call, extraCall] = ['slow', 'fast'].map(speed => ({ name: 'spawn_agent', arguments: JSON.stringify({ task: `helper-test:${owner}:${speed}` }) }))
+    if (!finalNotice) [call, extraCall] = ['slow', 'fast'].map(speed => ({ name: 'spawn', arguments: JSON.stringify({ task: `helper-test:${owner}:${speed}` }) }))
   } else if (manager && input.includes('edit-case:')) {
     const marker = [...input.matchAll(/edit-case:([a-z]+)/g)].at(-1)?.[1]
     kind = 'edit'; text = '编辑测试回复 ' + marker

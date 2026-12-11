@@ -420,7 +420,7 @@ Body of ${id}`)
     const say = (text: string) => ({ type: 'message', role: 'assistant', id: 'msg', content: [{ type: 'output_text', text }] })
     const items: (ReturnType<typeof say> | ReturnType<typeof call>)[] = child ? output ? [say(input.includes('workspace-proof') ? tag + ':read' : 'missing file')] : [call('read', { path: 'proof.txt' })]
       : output ? [say(input.includes(tag + ':read') ? 'received ' + tag + ':read' : 'Waiting for the report.')]
-      : [call('spawn_agent', { task: tag + ' read proof.txt' })]
+      : [call('spawn', { task: tag + ' read proof.txt' })]
     if (child && !output && tools.includes('read_skill')) {
       items.push(call('read_skill', { id: tag === 'case-specialist1' ? skillIds[1] : skillIds[0] }, 2))
     }
@@ -509,7 +509,7 @@ Body of ${id}`)
     for (const { input, tools } of children) {
       assert.deepEqual(tools.toSorted(), requests.find(req => !req.child && req.input.includes('case-' + role))!.tools.toSorted())
       assert.ok(input.includes('current-turn-context'))
-      assert.ok(tools.includes('spawn_agent'))
+      assert.ok(tools.includes('spawn'))
       assert.ok(tools.includes('shell'))
       assert.ok(tools.includes('write'))
     }

@@ -21,10 +21,10 @@ window.fetch = (url, options) => {
 const record = used => ({ requests: 1, trend: [used], latest: { model: 'fixture', capacity: 10000, used, measured: true,
   items: [{ kind: 'chat', name: 'conversation', tokens: used, count: 1 }] } })
 const chat = { id: 'context', messages: [{ runId: 'flow', contextWindow: record(1000), subagents: [
-  { memberId: 'child', agentAddress: '/root/review', contextWindow: record(2000) },
-  { memberId: 'child', agentAddress: '/root/review', contextWindow: record(3000) },
-  { memberId: 'other', agentAddress: '/root/review', contextWindow: record(4000) },
-  { memberId: 'waiting', agentAddress: '/root/waiting' },
+  { subagentId: 'child', agentAddress: '/root/review', contextWindow: record(2000) },
+  { subagentId: 'child', agentAddress: '/root/review', contextWindow: record(3000) },
+  { subagentId: 'other', agentAddress: '/root/review', contextWindow: record(4000) },
+  { subagentId: 'waiting', agentAddress: '/root/waiting' },
 ] }] }
 const $ = selector => document.querySelector(selector)
 const root = createRoot($('#root'))
@@ -32,7 +32,7 @@ const render = (nodeStatus, helperStatus, chatStatus = 'pending') => {
   const message = chat.messages[0]
   const subagents = message.subagents.map((helper, index) => ({ ...helper, status: index === 1 ? helperStatus : 'succeeded' }))
   const node = { subagentId: 'node', agentAlias: '主 Agent', status: nodeStatus, contextWindow: record(5000),
-    subagents: nodeStatus === 'paused' ? [{ memberId: 'nested', status: 'running' }] : [] }
+    subagents: nodeStatus === 'paused' ? [{ subagentId: 'nested', status: 'running' }] : [] }
   flushSync(() => root.render(React.createElement(ManagerPreview, {
     chat: { ...chat, status: chatStatus, messages: [{ ...message, subagents }] },
     runs: [{ id: 'flow', subagents: [node] }],

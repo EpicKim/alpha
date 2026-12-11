@@ -269,10 +269,8 @@ export class Store {
       this.db.exec("UPDATE OR REPLACE settings SET key='disabled-capability:alpha:alpha_control' WHERE key='disabled-capability:alpha:create_project'")
       // Merge previous role switches conservatively: either disabled flag wins.
       const mergeSwitch = this.db.prepare('UPDATE OR REPLACE settings SET key = ? WHERE key IN (?, ?)')
-      for (const id of Object.keys(capabilities)) {
-        const oldId = id === 'spawn_agent' ? 'spawn' : id
-        mergeSwitch.run('disabled-tool:' + id, 'disabled-capability:alpha:' + oldId, 'disabled-capability:subagent:' + oldId)
-      }
+      for (const id of Object.keys(capabilities))
+        mergeSwitch.run('disabled-tool:' + id, 'disabled-capability:alpha:' + id, 'disabled-capability:subagent:' + id)
       this.migrateStorage()
       restoreToolErrors(this.db)
       renameBrowserActivities(this.db)

@@ -82,7 +82,6 @@ export interface AgentProgress {
   liveTextOffset?: number
 }
 export interface SubagentRun extends AgentProgress {
-  memberId?: string
   subagentId: string
   agentAddress?: string
   historyScope?: string

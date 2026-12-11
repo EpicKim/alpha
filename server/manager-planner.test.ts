@@ -198,14 +198,14 @@ experimental_bearer_token="test-planner-fixture-key"`,
   const planningTools = requests[0].tools?.map(tool => tool.function.name) ?? []
   assert.ok(planningTools.includes('memory'))
   assert.ok(planningTools.includes('create_workflow'))
-  for (const name of ['read', 'write', 'shell', 'spawn_agent', 'followup_task', 'send_message', 'browser_use']) {
+  for (const name of ['read', 'write', 'shell', 'spawn', 'send_message', 'browser_use']) {
     assert.ok(planningTools.includes(name), name)
   }
   const schema = (name: string) => requests[0].tools!.find(tool => tool.function.name === name)!.function.parameters
-  const spawnSchema = schema('spawn_agent')
+  const spawnSchema = schema('spawn')
   assert.deepEqual(spawnSchema.required, ['task'])
   assert.ok('fork_turns' in spawnSchema.properties)
-  for (const name of ['followup_task', 'send_message']) assert.ok(schema(name).required?.includes('agent_id'), name)
+  assert.ok(schema('send_message').required?.includes('agent_id'))
   assert.match(JSON.stringify(requests[0]), /此前的结论/)
   assert.match(JSON.stringify(requests[0]), /面向华东地区/)
   assert.match(JSON.stringify(requests[0]), /数据专员/)

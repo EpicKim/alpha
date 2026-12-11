@@ -234,7 +234,7 @@ export function ManagerContext({ chat, runs = [] }: { chat: ManagerChat | null; 
   }
   let hasRunningSubagent = false
   function addHelper(helper: SubagentRun) {
-    addSource(helper.memberId ?? helper.subagentId, helper.agentAddress ?? helper.subagentId, helper.contextWindow)
+    addSource(helper.subagentId, helper.agentAddress ?? helper.subagentId, helper.contextWindow)
   }
   for (const message of chat?.messages ?? []) {
     if (message.contextWindow) sources.get('')!.history.push(message.contextWindow)

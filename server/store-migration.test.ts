@@ -239,7 +239,7 @@ test('merges disabled role capabilities into shared tool switches', t => {
   for (const key of ['alpha:memory', 'subagent:spawn', 'subagent:memory', 'alpha:alpha_control']) insert.run('disabled-capability:' + key)
   new Store(directory, []).close()
   assert.deepEqual(flags(directory).filter(key => key.startsWith('disabled-tool:')),
-    ['disabled-tool:alpha_control', 'disabled-tool:memory', 'disabled-tool:spawn_agent'])
+    ['disabled-tool:alpha_control', 'disabled-tool:memory', 'disabled-tool:spawn'])
   assert.equal(flags(directory).find(key => key.startsWith('disabled-capability:')), undefined)
 })
 
