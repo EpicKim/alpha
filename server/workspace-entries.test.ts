@@ -44,6 +44,27 @@ test('explorer creates nested entries, renames files and moves a populated folde
   assert.equal(await readFile(join(root, 'more/nested/file'), 'utf8'), '')
 })
 
+test('explorer deletes files and folders without following links outside the project', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'alpha-explorer-delete-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const root = join(directory, 'project')
+  await mkdir(join(root, 'folder/nested'), { recursive: true })
+  await writeFile(join(root, 'file.txt'), 'file')
+  await writeFile(join(root, 'folder/nested/item.txt'), 'item')
+  await writeFile(join(directory, 'outside.txt'), 'outside')
+  await symlink(directory, join(root, 'external'), process.platform === 'win32' ? 'junction' : 'dir')
+  const change = (path: string) => changeWorkspaceEntry({ workspacePath: root, action: 'delete', path })
+
+  assert.deepEqual(change('file.txt'), { path: 'file.txt' })
+  await assert.rejects(lstat(join(root, 'file.txt')), { code: 'ENOENT' })
+  assert.deepEqual(change('folder'), { path: 'folder' })
+  await assert.rejects(lstat(join(root, 'folder')), { code: 'ENOENT' })
+  assert.equal(await readFile(join(directory, 'outside.txt'), 'utf8'), 'outside')
+  assert.deepEqual(change('external'), { path: 'external' })
+  assert.equal(await readFile(join(directory, 'outside.txt'), 'utf8'), 'outside')
+  assert.throws(() => change('.git/config'))
+})
+
 test('explorer mutations preserve colliding entries and stay inside the project', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'alpha-explorer-'))
   t.after(() => rm(directory, { recursive: true, force: true }))

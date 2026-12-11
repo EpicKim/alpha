@@ -173,3 +173,12 @@ button.directory-row:hover { background: var(--wash); }
 .directory-edit { padding-left: 23px; }
 .directory-edit input { width: 100%; min-width: 0; padding: 2px 4px; border: 1px solid var(--accent); border-radius: 4px; outline: none; background: var(--paper); color: var(--ink); }
 .directory-error { padding: 4px 8px; color: #943f35; overflow-wrap: anywhere; }
+.modal.directory-delete-dialog { width: min(760px, calc(100% - 28px)); border-radius: 20px; }
+.directory-delete-dialog > .modal-heading { padding: 18px 26px; }
+.directory-delete-dialog > .modal-heading h2 { font-size: 19px; }
+.directory-delete-body { padding: 28px 30px 6px; }
+.directory-delete-body p { margin: 0; color: var(--ink); font-size: 16px; line-height: 1.65; overflow-wrap: anywhere; }
+.directory-delete-dialog > .form-actions { justify-content: flex-end; padding: 18px 26px; }
+.directory-delete-dialog > .form-actions .btn { min-width: 96px; min-height: 40px; font-size: 14px; }
+.btn.directory-delete-confirm { border-color: transparent; background: #943f35; color: #fff; }
+.btn.directory-delete-confirm:not(:disabled):hover { border-color: transparent; background: #7f342d; }

@@ -27,3 +27,4 @@ export interface WorkspaceEntry {
 export type WorkspaceEntryMutation =
   | { action: 'createFile' | 'createFolder'; path: string }
   | { action: 'move'; path: string; target: string }
+  | { action: 'delete'; path: string }

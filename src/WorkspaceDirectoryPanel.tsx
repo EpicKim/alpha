@@ -3,6 +3,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type DragEvent, ty
 import { ChevronDown, ChevronRight, File, FilePlus2, Folder, FolderOpen, FolderPlus, Link2 } from 'lucide-react'
 import type { WorkspaceEntry, WorkspaceEntryMutation } from '../shared/workspace'
 import { FilePreview } from './FilePreview'
+import { Modal } from './ui'
 import { api } from './workspace'
 import { WorkspaceMenu } from './WorkspaceMenu'
 import { usePanelExpansion, WorkspacePanel } from './WorkspacePanel'
@@ -100,6 +101,7 @@ function DirectoryExplorer({ workspacePath }: { workspacePath: string }) {
   const [edit, setEdit] = useState<Edit | null>(null)
   const [preview, setPreview] = useState('')
   const [menu, setMenu] = useState<{ x: number; y: number; item: Item | null } | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<Item | null>(null)
   const [cut, setCut] = useState<Item | null>(null)
   const [drag, setDrag] = useState<Item | null>(null)
   const [over, setOver] = useState<string | null>(null)
@@ -157,17 +159,27 @@ function DirectoryExplorer({ workspacePath }: { workspacePath: string }) {
     setError('')
     try {
       const { path } = await api<{ path: string }>('/workspaces/entries', 'PUT', { workspacePath, ...change })
-      setExpanded(current => {
-        const next = new Set<string>()
-        for (const entry of current) {
-          next.add(change.action === 'move' && within(entry, change.path) ? path + entry.slice(change.path.length) : entry)
+      if (change.action === 'delete') {
+        setExpanded(current => new Set([...current].filter(entry => !within(entry, change.path))))
+        if (selected && within(selected.path, change.path)) {
+          select(null)
+          tree.current?.focus({ preventScroll: true })
         }
-        for (let folder = parent(path); folder; folder = parent(folder)) next.add(folder)
-        return next
-      })
-      if (change.action === 'move' && cut && within(cut.path, change.path)) setCut(null)
+        if (cut && within(cut.path, change.path)) setCut(null)
+        if (preview && within(preview, change.path)) setPreview('')
+      } else {
+        setExpanded(current => {
+          const next = new Set<string>()
+          for (const entry of current) {
+            next.add(change.action === 'move' && within(entry, change.path) ? path + entry.slice(change.path.length) : entry)
+          }
+          for (let folder = parent(path); folder; folder = parent(folder)) next.add(folder)
+          return next
+        })
+        if (change.action === 'move' && cut && within(cut.path, change.path)) setCut(null)
+        focusItem({ path, kind })
+      }
       setEdit(null)
-      focusItem({ path, kind })
       window.dispatchEvent(new CustomEvent('workspace-files-changed', { detail: workspacePath }))
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t('文件操作失败', 'File operation failed'))
@@ -192,6 +204,16 @@ function DirectoryExplorer({ workspacePath }: { workspacePath: string }) {
   }
   function move(item: Item | null, folder: string) {
     if (item && canMove(item, folder)) void apply({ action: 'move', path: item.path, target: join(folder, basename(item.path)) }, item.kind)
+  }
+  function remove(item: Item | null) {
+    if (!item || busy) return
+    setDeleteTarget(item)
+  }
+  function confirmRemove() {
+    if (!deleteTarget || busy) return
+    const target = deleteTarget
+    setDeleteTarget(null)
+    void apply({ action: 'delete', path: target.path }, target.kind)
   }
   function dropHandlers(folder: string) {
     return {
@@ -328,9 +350,21 @@ function DirectoryExplorer({ workspacePath }: { workspacePath: string }) {
       ...(target ? [
         { label: t('重命名', 'Rename'), shortcut: '↵', action: () => startEdit('rename', target) },
         { label: t('剪切', 'Cut'), action: () => setCut(target) },
+        { label: t('删除', 'Delete'), action: () => remove(target) },
       ] : []),
       { label: t('粘贴', 'Paste'), action: () => move(cut, container(target)), disabled: !canMove(cut, container(target)) },
     ]} />}
+    {deleteTarget && <Modal className="directory-delete-dialog" title={t('确认删除', 'Confirm deletion')} onClose={() => setDeleteTarget(null)}>
+      <div className="directory-delete-body">
+        <p>{deleteTarget.kind === 'folder'
+          ? t(`确定要删除文件夹「${basename(deleteTarget.path)}」及其全部内容吗？`, `Delete folder “${basename(deleteTarget.path)}” and all its contents?`)
+          : t(`确定要删除文件「${basename(deleteTarget.path)}」吗？`, `Delete file “${basename(deleteTarget.path)}”?`)}</p>
+      </div>
+      <footer className="form-actions">
+        <button type="button" className="btn" onClick={() => setDeleteTarget(null)}>{t('取消', 'Cancel')}</button>
+        <button type="button" className="btn directory-delete-confirm" onClick={confirmRemove}>{t('删除', 'Delete')}</button>
+      </footer>
+    </Modal>}
     {preview && <FilePreview path={preview} workspace={workspacePath} onClose={() => setPreview('')} />}
   </>
 }

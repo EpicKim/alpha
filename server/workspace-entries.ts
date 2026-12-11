@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
-import { lstatSync, mkdirSync, rmdirSync, writeFileSync } from 'node:fs'
-import { isAbsolute, join, toNamespacedPath } from 'node:path'
+import { lstatSync, mkdirSync, realpathSync, rmSync, rmdirSync, writeFileSync } from 'node:fs'
+import { isAbsolute, join, relative, sep, toNamespacedPath } from 'node:path'
 import { getSystemErrorName, promisify } from 'node:util'
 import koffi from 'koffi'
 import { HttpError } from './http'
@@ -84,11 +84,25 @@ export async function revealWorkspaceEntry(body: Record<string, unknown>) {
   await promisify(execFile)('/usr/bin/open', ['-R', path])
 }
 
+function assertEntryParentInside(root: string, target: string) {
+  const parent = realpathSync.native(join(target, '..'))
+  const fromRoot = relative(root, parent)
+  if (isAbsolute(fromRoot) || fromRoot === '..' || fromRoot.startsWith('..' + sep))
+    throw new HttpError(400, '文件或文件夹超出当前工作区。')
+}
+
 export function changeWorkspaceEntry(body: Record<string, unknown>): { path: string } {
   const root = resolveWorkspacePath(body.workspacePath)
   if (!root) throw new HttpError(400, '请选择工作区。')
   const createdParents: string[] = []
   try {
+    if (body.action === 'delete') {
+      const target = entryPath(root, body.path)
+      assertEntryParentInside(root, target)
+      lstatSync(target)
+      rmSync(target, { recursive: true })
+      return { path: body.path as string }
+    }
     if (body.action === 'move') {
       const source = entryPath(root, body.path)
       const target = entryPath(root, body.target)
