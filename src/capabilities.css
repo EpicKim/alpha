@@ -1,5 +1,7 @@
+.capability-copy { flex: 1; min-width: 0; }
 .capability-name { display: grid; gap: 3px; }
 .capability-name strong { font-size: 14px; font-weight: 500; }
 .capability-name code { color: var(--muted); font-size: 12px; }
+.capability-copy p { margin-top: 5px; }
 .capability-settings > p { padding: 16px 20px; color: var(--muted); }
 .capability-settings > [role='alert'] { color: #a13535; }

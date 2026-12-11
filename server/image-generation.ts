@@ -21,11 +21,13 @@ function format(bytes: Buffer) {
   return type
 }
 
+export const generateImageDescription = 'Generate an image or edit a local reference using the configured Alpha image model. Return the Markdown image in your reply.'
+
 export async function imageTools(cwd: string): Promise<PromptTool<typeof parameters>[]> {
   if (!canOfferImageTool(await readCatalog())) return []
   return [{
     name: 'generate_image', label: '生成图片', parameters,
-    description: 'Generate an image or edit a local reference using the configured Alpha image model. Return the Markdown image in your reply.',
+    description: generateImageDescription,
     async execute(_id, { prompt, reference }, turnSignal) {
       const timeout = AbortSignal.timeout(600_000)
       const signal = turnSignal ? AbortSignal.any([timeout, turnSignal]) : timeout

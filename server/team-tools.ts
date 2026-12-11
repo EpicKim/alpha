@@ -4,6 +4,8 @@ import { Inbox } from './live-agent'
 import { forkContext } from './team-context'
 import { spawnSpec, spawnSubagent, type Execute, type StartSubagent } from './subagents'
 
+export const sendMessageDescription = 'Send a legible message to a running teammate without starting a new task or triggering a turn.'
+
 interface Member {
   id: string; inbox: Inbox; recipient: () => string; history: () => AgentMessage[]
 }
@@ -51,7 +53,7 @@ export function teamTools(root: Member, scope: string, lifetime: AbortSignal,
     } }
     const send: AgentTool<typeof sendParams> = {
       name: 'send_message', label: '向队友发消息', parameters: sendParams,
-      description: 'Send a legible message to a running teammate without starting a new task or triggering a turn.',
+      description: sendMessageDescription,
       async execute(_call, { agent_id, message }, signal) {
         signal?.throwIfAborted()
         if (!message?.trim()) throw new Error('Please provide a message.')

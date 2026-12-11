@@ -1,4 +1,5 @@
 import { capabilities, type CapabilitySettings } from '../shared/capabilities.js'
+import { capabilityDescriptions } from './capability-prompts.js'
 import { disabledSettings, setSettingEnabled } from './switch-settings.js'
 import { HttpError } from './http.js'
 
@@ -6,7 +7,7 @@ const prefix = 'disabled-tool:'
 export const disabledCapabilities = () =>
   new Set([...disabledSettings(prefix)].filter(id => Object.hasOwn(capabilities, id)))
 export function capabilitySettings(): CapabilitySettings {
-  return { disabled: [...disabledCapabilities()] }
+  return { disabled: [...disabledCapabilities()], descriptions: capabilityDescriptions() }
 }
 
 export function updateCapability(change: Record<string, unknown>) {

@@ -24,11 +24,14 @@ const parameters = Type.Object({
   task: Type.Optional(Type.String({ minLength: 1, maxLength: 65536, description: '仅当用户要求立即启动新项目时提供完整交接任务。省略则仅创建空工作区。' })),
 }, { additionalProperties: false })
 
+export const alphaControlDescription = (root: string) =>
+  `查询或修改 Alpha 设置（界面语言、当前 Agent 回复语言、开发开关），在 ${root} 创建工作区，或用 chat.create 将当前消息转交到同项目的新会话（无需其他参数）。每条用户消息最多创建一个工作区。`
+
 type CreateWorkspace = (name: string, task?: string) => { name: string; chatId: string; workspacePath: string; taskStarted: boolean }
 export function alphaControlTool(store: Store, workspace: string | undefined, root: string, create: CreateWorkspace, createChat?: (toolCallId: string) => { chatId: string; taskStarted: boolean }): PromptTool {
   return {
     name: 'alpha_control', label: '管理 Alpha', parameters,
-    description: `查询或修改 Alpha 设置（界面语言、当前 Agent 回复语言、开发开关），在 ${root} 创建工作区，或用 chat.create 将当前消息转交到同项目的新会话（无需其他参数）。每条用户消息最多创建一个工作区。`,
+    description: alphaControlDescription(root),
     // The SDK coerces values (including null and 0) before execute. Require the
     // original JSON types for settings writes and workspace creation.
     prepareArguments(args) {

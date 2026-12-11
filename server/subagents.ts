@@ -21,9 +21,10 @@ export function shareSequentialTools(tools: AgentTool[]): AgentTool[] {
 }
 
 const parameters = Type.Object({ name: Type.Optional(Type.String({ minLength: 1, maxLength: 48, description: 'Short, human-readable task name, e.g. review.' })), task: Type.String({ minLength: 1, maxLength: 65536 }), fork_turns: Type.Optional(Type.Integer({ minimum: 0 })) })
+export const spawnDescription = 'Create a sub-agent only when the user or applicable AGENTS.md or skill instructions explicitly request delegation or parallel agent work. Requests for thorough investigation alone do not authorize delegation. fork_turns selects how many recent conversation turns to copy (default 0). Returns its agent_id immediately; its final answer is delivered automatically.'
 export const spawnSpec = {
     name: 'spawn', label: '委派 subagent', parameters,
-    description: 'Create a sub-agent only when the user or applicable AGENTS.md or skill instructions explicitly request delegation or parallel agent work. Requests for thorough investigation alone do not authorize delegation. fork_turns selects how many recent conversation turns to copy (default 0). Returns its agent_id immediately; its final answer is delivered automatically.',
+    description: spawnDescription,
 }
 export function spawnSubagent(scope: string, parent: AbortSignal, start: StartSubagent, execute: Execute,
   redact: (text: string) => string, report: (result: Promise<string>) => void): AgentTool<typeof parameters> {

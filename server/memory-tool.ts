@@ -10,10 +10,12 @@ const parameters = Type.Object({
   old_text: Type.Optional(Type.String({ description: 'Exact text identifying the existing memory to replace or remove.' })),
 }, { additionalProperties: false })
 
+export const memoryToolDescription = `Maintain the user's shared long-term memory (${memoryLimit} characters total). Save facts useful in future sessions, such as the user's preferred reply language, usual development environment, or recurring delivery agreements. Leave task progress, troubleshooting notes and credentials out of memory. Use add with content for one concise entry. For replace or remove, copy literal old_text identifying exactly one entry (prefer its full text). Replace changes the entire matched entry to content. Remove deletes the entire matched entry. Entries are separated by a line containing §. On a conflict, use the returned current entries to review the change before retrying.`
+
 export function memoryTool(knownContent: string, directory?: string): AgentTool<typeof parameters> {
   return {
     name: 'memory', label: '更新长期记忆', executionMode: 'sequential', parameters,
-    description: `Maintain the user's shared long-term memory (${memoryLimit} characters total). Save facts useful in future sessions, such as the user's preferred reply language, usual development environment, or recurring delivery agreements. Leave task progress, troubleshooting notes and credentials out of memory. Use add with content for one concise entry. For replace or remove, copy literal old_text identifying exactly one entry (prefer its full text). Replace changes the entire matched entry to content. Remove deletes the entire matched entry. Entries are separated by a line containing §. On a conflict, use the returned current entries to review the change before retrying.`,
+    description: memoryToolDescription,
     async execute(_id, change, signal) {
       signal?.throwIfAborted()
       try {

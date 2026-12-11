@@ -98,6 +98,8 @@ export function skillCatalog(skills: Skill[]) {
   return skills.map(({ id, description }) => ({ id, description }))
 }
 
+export const readSkillDescription = 'Read the instructions of an available skill by ID.'
+
 export function skillTools(catalog: Skill[]): PromptTool[] {
   if (!catalog.length) return []
   const disabled = disabledSkillIds()
@@ -105,7 +107,7 @@ export function skillTools(catalog: Skill[]): PromptTool[] {
   if (!skills.length) return []
   const parameters = Type.Object({ id: Type.String() })
   const tool: PromptTool<typeof parameters> = {
-    name: 'read_skill', label: '读取 Skill', description: 'Read the instructions of an available skill by ID.', parameters,
+    name: 'read_skill', label: '读取 Skill', description: readSkillDescription, parameters,
     skillCatalog: skills.map(({ id, description, file }) => ({ id, description, location: file })),
     async execute(_call, { id }, signal) {
       const skill = skills.find(item => item.id === id)
