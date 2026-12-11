@@ -149,7 +149,7 @@ async function shadowedContext(dirs: string[], files: ProjectContext[], signal: 
 }
 
 export async function workspacePrompt(cwd: string | undefined, signal: AbortSignal) {
-  const location = cwd ? '\n工作目录：' + JSON.stringify(cwd) : ''
+  const location = cwd ? '\n工作目录：' + JSON.stringify(cwd) + '（shell 每条命令都在此目录启动，相对路径以此为基准，无需 cd 到该目录）' : ''
   const home = homedir()
   const agentDir = process.env.PI_CODING_AGENT_DIR || join(home, '.pi', 'agent')
   const globalDir = resolve(agentDir === '~' ? home : /^~[\\/]/.test(agentDir) ? join(home, agentDir.slice(2)) : agentDir)

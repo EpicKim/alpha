@@ -39,6 +39,8 @@ test('project context loads global then root-to-cwd instructions, respecting pri
   if (process.platform !== 'win32') await symlink(join(cwd, 'private.txt'), join(cwd, 'AGENTS.md'))
   await writeFile(join(cwd, 'CLAUDE.md'), 'nested')
   assert.deepEqual((await entries(cwd)).map(entry => entry.content), ['global override', 'parent', 'repo override', 'nested'])
+  const prompt = await workspacePrompt(cwd, AbortSignal.timeout(5000))
+  assert.equal(prompt.split('\n')[1], '工作目录：' + JSON.stringify(cwd) + '（shell 每条命令都在此目录启动，相对路径以此为基准，无需 cd 到该目录）')
   assert.deepEqual((await entries()).map(entry => entry.content), ['global override'])
   assert.deepEqual((await entries(globalDir)).map(entry => entry.content), ['global override', 'parent'])
 
