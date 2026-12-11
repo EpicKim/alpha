@@ -19,13 +19,14 @@ function result(text: string, resultSummary: string) {
 }
 
 export function managerTerminal(cwd: string): PromptTool<typeof parameters> {
-  const workspace = JSON.stringify(cwd.replaceAll('\\', '/'))
+  // Keep the description free of the workspace path so the tool block stays identical
+  // across workspaces and keeps its prompt cache entry. The path lives in the prompt.
   return {
     name: 'shell', label: '执行终端命令', executionMode: 'sequential', parameters,
     description: (process.platform === 'win32'
       ? 'Run a command directly in the host Windows PowerShell 5.1 as the current user, from the selected workspace. '
       : 'Run a shell command outside the sandbox in YOLO mode or inside the workspace sandbox by default in Ask mode. ') +
-      `Every command starts in the working directory ${workspace} and relative paths already resolve there, so do not prefix commands with cd into that directory. ` +
+      'Every command starts in this session\'s working directory and relative paths already resolve there, so do not prefix commands with cd into that directory. ' +
       'In Ask mode, set sandbox_permissions="require_escalated" and justification when the command must write outside the workspace; the user approves it before the command runs unsandboxed. ' +
       'Foreground commands have a five-minute timeout. Use background=true for servers, watchers or longer jobs; start the actual command without shell backgrounding. ' +
       'Prefer one command per call over chaining commands with echo "=== ... ===" separators.',
