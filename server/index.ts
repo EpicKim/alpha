@@ -1,4 +1,5 @@
 import { scheduleScope } from '../shared/schedule'
+import { startModelsDevCatalog } from './models-dev.js'
 import { deleteSchedule, pauseSchedule, saveSchedule, scheduleView, startScheduler } from './scheduler'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { automaticImageRoute, canOfferImageTool } from './image-route.js'
@@ -75,6 +76,7 @@ async function openRuntime() {
   store = new Store(dataDirectory(), seedWorkflows)
   try {
     startupImport = undefined
+    await startModelsDevCatalog()
     await autoImportProviders()
     attachAccessGrantStore(store)
     configureRtk(() => store.rtkEnabled)

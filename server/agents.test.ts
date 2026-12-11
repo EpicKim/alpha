@@ -832,7 +832,8 @@ test('custom import persists per-model capabilities and forwards the selected Re
   const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`
   const body = { name: 'Fixture', protocol: 'openai-responses', baseUrl, key: 'fixture-key', models: ['reasoner', 'basic', 'manual'] }
   const source = await saveCustomProvider(body)
-  const expected = [{ id: 'reasoner', efforts: ['low', 'xhigh', 'max'] }, { id: 'basic', efforts: [] }, { id: 'manual', efforts: [] }]
+  const expected = [{ id: 'reasoner', efforts: ['low', 'xhigh', 'max'], effortsSource: 'provider' },
+    { id: 'basic', efforts: [], effortsSource: 'provider' }, { id: 'manual', efforts: [], effortsSource: 'unknown' }]
   assert.deepEqual((await readPiConfig(source))?.importedModels, expected)
   listStatus = 503
   await saveCustomProvider({ ...body, key: '' }, source)
@@ -844,6 +845,91 @@ test('custom import persists per-model capabilities and forwards the selected Re
   assert.deepEqual(payloads.map(item => [item.model, item.reasoning?.effort]), [
     ['reasoner', 'xhigh'], ['reasoner', 'max'], ['reasoner', undefined], ['basic', undefined],
   ])
+})
+
+test('models.dev fills unknown OpenAI efforts, preserves explicit denials and sends selected effort', async t => {
+  const dir = await fixtureDir(t)
+  setEnv(t, { ALPHA_DATA_DIR: dir })
+  const ids = ['gpt-6.1-terra', 'gpt-6.2-sol']
+  let metadata: object[] = ids.map(id => ({ id }))
+  const payloads: { model: string; reasoning?: { effort: string } }[] = []
+  const server = createServer(async (req, res) => {
+    if (req.method === 'GET') { res.end(JSON.stringify({ data: metadata })); return }
+    let body = ''
+    for await (const chunk of req) body += chunk.toString()
+    payloads.push(JSON.parse(body))
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    const item = { type: 'message', id: 'msg', role: 'assistant', content: [{ type: 'output_text', text: 'OK' }] }
+    res.end([
+      { type: 'response.created', response: { id: 'resp' } },
+      { type: 'response.output_item.added', item }, { type: 'response.output_item.done', item },
+      { type: 'response.completed', response: { id: 'resp', status: 'completed' } },
+    ].map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''))
+  })
+  t.after(() => server.close())
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`
+  const body = { name: 'Relay', protocol: 'openai-responses', baseUrl, key: 'fixture-key', models: ids }
+  const source = await saveCustomProvider(body)
+  const levels = ['low', 'medium', 'high', 'xhigh', 'max']
+  const picker = async () => managerModels(await discoverAgents(false)).models.map(({ id, efforts }) => [id, efforts])
+  assert.deepEqual(await picker(), ids.map(id => [id, levels]))
+  assert.equal(await executeAgent({ agent: 'pi', source, model: ids[0], reasoningEffort: 'max',
+    prompt: 'Reply OK', cwd: dir, signal: AbortSignal.timeout(5000) }), 'OK')
+  assert.deepEqual(payloads.map(p => p.reasoning?.effort), ['max'])
+
+  metadata = [{ id: ids[0], reasoning: false }, { id: ids[1], supported_reasoning_levels: ['low'] }]
+  await saveCustomProvider(body, source)
+  assert.deepEqual(await picker(), [[ids[0], []], [ids[1], ['low']]])
+  metadata = ids.map(id => ({ id }))
+  await saveCustomProvider(body, source)
+  assert.deepEqual(await picker(), [[ids[0], []], [ids[1], ['low']]], 'missing metadata must not erase explicit provider limits')
+})
+
+test('legacy imported empty OpenAI efforts use the offline catalog without changing selection', async t => {
+  const dir = await fixtureDir(t)
+  setEnv(t, { ALPHA_DATA_DIR: dir })
+  const ids = ['gpt-6.1-terra', 'gpt-6.2-sol']
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ data: ids.map(id => ({ id })) }))
+  const source = await saveCustomProvider({ name: 'OpenAI', protocol: 'openai-responses',
+    baseUrl: 'https://api.openai.com/v1', key: 'fixture-key', models: ids })
+  await setEnabledModels(source, [ids[1]])
+  const path = join(dir, 'pi.json')
+  const saved = JSON.parse(await readFile(path, 'utf8'))
+  saved.configs[0].modelCapabilitiesVersion = 3
+  saved.configs[0].importedModels = ids.map(id => ({ id, efforts: [] }))
+  await writeFile(path, JSON.stringify(saved))
+  const config = await readPiConfig(source)
+  assert.deepEqual(config?.enabledModels, [ids[1]])
+  assert.deepEqual(config?.importedModels.map(m => m.efforts), ids.map(() => ['low', 'medium', 'high', 'xhigh', 'max']))
+  assert.deepEqual(managerModels(await discoverAgents(false)).models.map(m => [m.id, m.efforts]),
+    [[ids[1], ['low', 'medium', 'high', 'xhigh', 'max']]])
+})
+
+test('legacy imported providers read unknown efforts from the catalog and keep a list they reported', async t => {
+  const dir = await fixtureDir(t)
+  setEnv(t, { ALPHA_DATA_DIR: dir })
+  const ids = ['MiniMax-M4', 'MiniMax-M3']
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ data: ids.map(id => ({ id })) }))
+  const source = await saveCustomProvider({ name: 'MiniMax', protocol: 'openai-completions',
+    baseUrl: 'https://api.minimaxi.com/v1', key: 'fixture-key', models: ids })
+  const path = join(dir, 'pi.json')
+  const legacy = async (efforts?: (id: string) => string[]) => {
+    const saved = JSON.parse(await readFile(path, 'utf8'))
+    saved.configs[0].modelCapabilitiesVersion = 3
+    saved.configs[0].importedModels = ids.map(id => ({ id, ...(efforts && { efforts: efforts(id) }) }))
+    await writeFile(path, JSON.stringify(saved))
+    return (await readPiConfig(source))?.importedModels.map(model => [model.id, model.efforts])
+  }
+  assert.deepEqual(await legacy(() => []),
+    [[ids[0], ['low', 'medium', 'high', 'xhigh', 'max']], [ids[1], []]], 'an empty legacy list is unknown, not a denial')
+  assert.deepEqual(await legacy(id => id === ids[0] ? ['high'] : []), [[ids[0], ['high']], [ids[1], []]],
+    'a legacy list the import did report stays authoritative')
+  assert.deepEqual(await legacy(),
+    [[ids[0], ['low', 'medium', 'high', 'xhigh', 'max']], [ids[1], []]], 'a legacy entry without an efforts key reads as unknown')
+  const models = managerModels(await discoverAgents(false)).models
+  assert.deepEqual(models.map(model => Object.keys(model)), models.map(() => ['id', 'efforts', 'source', 'sourceName']))
 })
 
 test('Responses import enriches listed models from the Codex catalog and retains efforts on refresh failure', async t => {

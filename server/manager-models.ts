@@ -28,7 +28,7 @@ export function modelOptions(pi: Pick<Discovery['agents'][number], 'defaultModel
   const defaultModel = pi.defaultModel ?? ''
   const catalog = getModels(provider)
   const known = catalog.find(model => model.id === defaultModel)
-  const models = [...(pi.importedModels ?? [])]
+  const models = (pi.importedModels ?? []).map(({ id, efforts }) => ({ id, efforts }))
   if (!models.length && (!defaultModel || known)) {
     models.push(...catalog.map(model => ({
       id: model.id, efforts: standardReasoningEfforts.filter(level => getSupportedThinkingLevels(model).includes(level)),

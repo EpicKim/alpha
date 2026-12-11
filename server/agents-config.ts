@@ -14,11 +14,12 @@ import { modelId, stringField } from './workflow.js'
 import { imageCandidate, cacheImageListing, type ImageCandidate } from './image-auto.js'
 import { dataDirectory } from './paths.js'
 import { getModel, getModels, type Model } from '@mariozechner/pi-ai'
+import { modelsDevEfforts } from './models-dev.js'
 
 import { desktopCredentials } from './claude-desktop-config.js'
 export type { SourceId } from '../shared/types.js'
 type WireApi = CustomProviderProtocol | 'openai-codex-responses'
-type ImportedModel = { id: string; efforts: ReasoningEffort[]; input?: Model<WireApi>['input']; contextWindow?: number }
+type ImportedModel = { id: string; efforts: ReasoningEffort[]; effortsSource?: 'provider' | 'verified' | 'unknown'; input?: Model<WireApi>['input']; contextWindow?: number }
 export interface Credentials {
   importedModels?: ImportedModel[]
   accountId?: string
@@ -283,7 +284,7 @@ export async function credentials(source: LocalSourceId, includeCatalog = false)
 interface PiConfig extends Credentials {
   imageInputOverrides?: ImageInputOverrides
   enabledModels?: string[]
-  modelCapabilitiesVersion?: 3
+  modelCapabilitiesVersion?: 3 | 4
   name?: string
   version: 1
   source: SourceId
@@ -602,7 +603,7 @@ export async function saveCustomProvider(body: Table, existingId?: CustomSourceI
       headers.Authorization = null
       headers['x-api-key'] = key
     }
-    const snapshot: SavedConfig = { version: 1, source, name, key, thinkingLevel: 'off', modelCapabilitiesVersion: 3,
+    const snapshot: SavedConfig = { version: 1, source, name, key, thinkingLevel: 'off', modelCapabilitiesVersion: 4,
       model: { ...model(ids[0], protocol, url.href, headers),
         // OpenAI-compatible chat servers need not implement OpenAI's storage or strict tool schema options.
         ...(protocol === 'openai-completions' && providerPresets.some(item => item.protocol === protocol && item.baseUrl === url.href.replace(/\/+$/, '')) && {
@@ -612,7 +613,16 @@ export async function saveCustomProvider(body: Table, existingId?: CustomSourceI
         const saved = previousModels.get(id)
         const contextWindow = lookup?.windows.get(id) ?? saved?.contextWindow
         const input = lookup?.inputs.get(id) ?? saved?.input
-        return { id, efforts: capabilities.get(id) ?? saved?.efforts ?? verifiedCapabilities(protocol, url, id)?.efforts ?? [],
+        const advertised = capabilities.get(id)
+        const verified = verifiedCapabilities(protocol, url, id)?.efforts
+        // The provider's own answer wins; a model it says nothing about is unknown
+        // again, so the catalog may answer what an import could not, and an import
+        // that does state levels keeps them when a refresh fails to.
+        const previousKnown = saved?.effortsSource === 'provider' || saved?.effortsSource === 'verified'
+        const effortsSource: NonNullable<ImportedModel['effortsSource']> = advertised !== undefined ? 'provider' :
+          previousKnown ? saved!.effortsSource ?? 'provider' : verified ? 'verified' : 'unknown'
+        const efforts = advertised ?? (previousKnown ? saved!.efforts : undefined) ?? verified ?? []
+        return { id, efforts, effortsSource,
           ...(input && { input }),
           ...(contextWindow && { contextWindow }) }
       }) }
@@ -725,7 +735,22 @@ export async function readCatalog(): Promise<Catalog> {
   if (saved.version === 2 && Array.isArray(saved.configs) && !saved.configs.length && saved.defaultSource === null)
     return { version: 2, defaultSource: null, configs: [], imageOff: saved.imageOff === true }
   if (saved.version === 2 && Array.isArray(saved.configs) && isSource(saved.defaultSource)) {
-    const configs = saved.configs.map(value => savedSettings(table(value)))
+    const configs = saved.configs.map(value => {
+      const entry = savedSettings(table(value))
+      if (!isCustomSource(entry.source)) return entry
+      const baseUrl = typeof entry.model.baseUrl === 'string' ? entry.model.baseUrl : ''
+      return { ...entry, importedModels: entry.importedModels.map(item => {
+        // Imports before effortsSource recorded a list but not where it came from,
+        // and wrote an empty one both for a model that doesn't reason and for one
+        // whose levels were unknown. What they did report stays authoritative; an
+        // empty list is read as unknown and answered by the catalog, as an import
+        // that found no levels of its own marks the model.
+        const efforts = Array.isArray(item.efforts) ? item.efforts : []
+        if (item.effortsSource === 'provider' || item.effortsSource === 'verified' || (!item.effortsSource && efforts.length))
+          return { ...item, efforts, effortsSource: item.effortsSource ?? 'provider' as const }
+        return { ...item, efforts: modelsDevEfforts(baseUrl, item.id) ?? efforts, effortsSource: 'unknown' as const }
+      }) }
+    })
     if (configs.some(config => config.source === saved.defaultSource) &&
         new Set(configs.map(config => config.source)).size === configs.length)
       {
