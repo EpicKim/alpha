@@ -5,7 +5,34 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import PreviewCode from '../src/PreviewCode'
 import { serveDist } from './http'
+
+test('script previews highlight shell shebangs and PowerShell while keeping the original lines', () => {
+  for (const [name, text] of [
+    ['start', '#!/bin/bash\n  echo "$HOME" >&2\n'],
+    ['run', '#!/usr/bin/env bash\n  echo $HOME\n'],
+    ['launch', '#!/usr/bin/env -S bash -eu\n  echo $HOME\n'],
+    ['start.ps1', 'function Start-App {\r\n  Write-Host "$PSScriptRoot"\r\n}\r\n'],
+  ]) {
+    const html = renderToStaticMarkup(createElement(PreviewCode, { name, text, targetIndex: 1 }))
+    assert.match(html, /<mark>[^\n]*hljs-variable[^\n]*<\/mark>/, name)
+    assert.equal(html.replace(/<[^>]*>/g, ''), renderToStaticMarkup(text), name)
+  }
+})
+
+test('script highlighting leaves PostScript and plain text alone', () => {
+  for (const [name, text] of [
+    ['print.ps', '%!PS-Adobe-3.0\n(Hello) show'],
+    ['notes.txt', '#!/bin/bash\necho $HOME'],
+    ['notes', 'Example:\n#!/bin/bash\necho $HOME'],
+  ]) {
+    const html = renderToStaticMarkup(createElement(PreviewCode, { name, text, targetIndex: -1 }))
+    assert.doesNotMatch(html, /hljs-/, name)
+  }
+})
 
 test('file previews resolve workspace text and reject cross-site, binary and oversized reads', async t => {
   const workspace = await mkdtemp(join(tmpdir(), 'alpha-preview-'))

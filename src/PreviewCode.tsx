@@ -1,13 +1,18 @@
 import { Fragment, useLayoutEffect, useMemo, useRef, type ReactNode } from 'react'
 import { common, createLowlight } from 'lowlight'
+import powershell from 'highlight.js/lib/languages/powershell'
 import type { ElementContent, RootContent } from 'hast'
 
+const shellShebang = /^#![ \t]*(?:\/\S*\/)?(?:env[ \t]+(?:-S[ \t]+)?)?(?:bash|sh|zsh)(?:\s|$)/
 const syntax = createLowlight(common)
+// The grammar's `ps` alias conflicts with the PostScript file extension.
+syntax.register('powershell', hljs => ({ ...powershell(hljs), aliases: ['ps1', 'pwsh'] }))
 syntax.registerAlias({ javascript: ['cjs', 'mjs'], typescript: ['cts', 'mts'], xml: ['vue', 'svelte'], bash: ['zsh'] })
 
 function codeLines(text: string, name: string): ReactNode[][] | undefined {
-  const extension = name.toLowerCase().split('.').pop()!
-  if (!syntax.registered(extension) || ['txt', 'text', 'plaintext'].includes(extension) || text.length > 200_000) return
+  if (text.length > 200_000) return
+  const language = !name.includes('.') && shellShebang.test(text) ? 'bash' : name.toLowerCase().split('.').pop()!
+  if (!syntax.registered(language) || ['txt', 'text', 'plaintext'].includes(language)) return
   const lines: ReactNode[][] = [[]]
   function visit(node: RootContent | ElementContent, classes: string) {
     if (node.type === 'element') {
@@ -23,7 +28,7 @@ function codeLines(text: string, name: string): ReactNode[][] | undefined {
     }
   }
   try {
-    for (const node of syntax.highlight(extension, text).children) visit(node, '')
+    for (const node of syntax.highlight(language, text).children) visit(node, '')
   } catch {
     // Keep the source readable if a grammar cannot parse this input.
     return undefined
