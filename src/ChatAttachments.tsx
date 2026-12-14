@@ -3,14 +3,25 @@ import { FileText, X } from 'lucide-react'
 import { isImageAttachment, maxAttachments, type AttachmentUpload, type ChatAttachment } from '../shared/chat-attachments'
 import { PreviewLink } from './FilePreview'
 import { AttachmentImage } from './Media'
+import { zipFolder } from './zip-folder'
 import './chat-attachments.css'
 
 type DraftAttachment = AttachmentUpload & { size: number }
 export type ComposerAttachment = DraftAttachment | ChatAttachment
 
-export async function readAttachments(files: File[], existing: ComposerAttachment[]): Promise<DraftAttachment[]> {
+export async function readAttachments(files: File[] | DataTransferItem[], existing: ComposerAttachment[]): Promise<DraftAttachment[]> {
   if (files.length + existing.length > maxAttachments) throw new Error(t('每条消息最多添加 4 个附件。', 'You can add up to 4 attachments per message.'))
-  return Promise.all(files.map(async file => {
+  // Capture every source synchronously while the drop event still grants access.
+  const sources = files.map(item => {
+    if (item instanceof File) return item
+    const entry = item.webkitGetAsEntry()
+    if (entry?.isDirectory) return entry as FileSystemDirectoryEntry
+    const file = item.getAsFile()
+    if (!file) throw new Error(t('附件读取失败。', 'Unable to read attachment.'))
+    return file
+  })
+  return Promise.all(sources.map(async source => {
+    const file = source instanceof File ? source : await zipFolder(source)
     const data = await new Promise<string>((resolve, reject) => {
       const reader = new FileReader()
       reader.onerror = () => reject(new Error(t('附件读取失败。', 'Unable to read attachment.')))

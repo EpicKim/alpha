@@ -8,6 +8,8 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
+import { unzipSync } from 'fflate'
+import { zipFolder } from '../src/zip-folder'
 import { attachmentBlocks, recentAttachments, saveAttachments } from './chat-attachments'
 import { workspaceTools } from './agents-tools'
 import { withFileAccess } from './file-access'
@@ -21,6 +23,50 @@ import { Inbox, liveManager } from './live-agent'
 const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jxZkAAAAASUVORK5CYII='
 const image = { name: '屏幕截图.png', type: 'image/png', data }
 const text = { name: 'notes.txt', type: 'text/plain', data: Buffer.from('附件里的单词：珊瑚').toString('base64') }
+
+function directory(name: string, ...pages: FileSystemEntry[][]) {
+  return {
+    name, isDirectory: true,
+    createReader() {
+      let index = 0
+      return { readEntries(done: FileSystemEntriesCallback) { done(pages[index++] ?? []) } }
+    },
+  } as FileSystemDirectoryEntry
+}
+
+test('a dropped directory becomes one ZIP with every page, nested files and empty folders', async () => {
+  const file = (name: string) => ({ name, file(done: FileCallback) { done(new File([name], name)) } }) as FileSystemFileEntry
+  const firstPage = Array.from({ length: 100 }, (_, index) => file(`${index}.log`))
+  const folder = directory('213092', firstPage, [directory('日志', [file('尾页.txt')]), directory('empty')])
+  const zip = await zipFolder(folder)
+  assert.equal(zip.name, '213092.zip')
+  const entries = unzipSync(new Uint8Array(await zip.arrayBuffer()))
+  assert.equal(Object.keys(entries).length, 104)
+  for (const entry of firstPage) assert.equal(new TextDecoder().decode(entries['213092/' + entry.name]), entry.name)
+  assert.equal(new TextDecoder().decode(entries['213092/日志/尾页.txt']), '尾页.txt')
+  assert.equal(entries['213092/empty/'].length, 0)
+})
+
+test('an unreadable file fails the whole directory attachment', async () => {
+  const failed = { name: 'locked', file(_: FileCallback, fail: ErrorCallback) { fail(new DOMException()) } } as FileSystemFileEntry
+  await assert.rejects(zipFolder(directory('logs', [directory('ok')], [failed])), /logs/)
+})
+
+test('a stalled directory reader times out and releases the pending upload', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const folder = directory('stalled')
+  folder.createReader = () => ({ readEntries() {} })
+  const result = assert.rejects(zipFolder(folder), /stalled.*(?:超时|timed out)/)
+  t.mock.timers.tick(30_000)
+  await result
+})
+
+test('long folder names fit the attachment limit without changing the archived directory', async () => {
+  const name = 'a'.repeat(195) + '📁logs'
+  const zip = await zipFolder(directory(name))
+  assert.equal(zip.name, 'a'.repeat(195) + '.zip')
+  assert.deepEqual(Object.keys(unzipSync(new Uint8Array(await zip.arrayBuffer()))), [name + '/'])
+})
 
 test('validates attachments and retains only scoped references in messages across reopen', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'alpha-attachments-'))

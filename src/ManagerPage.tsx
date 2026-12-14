@@ -348,7 +348,7 @@ function Conversation({ id, summary, workspacePath, onSummary, onNewChat, onSele
   const { items: attachments, reading: readingFiles } = useSyncExternalStore(subscribeAttachments, attachmentSnapshot)
   const filePicker = useRef<HTMLInputElement>(null)
 
-  async function addFiles(files: File[]) {
+  async function addFiles(files: File[] | DataTransferItem[]) {
     const draft = attachmentSnapshot()
     if (draft.reading || !files.length || sendingNow.current || resuming || needsFirstRead) return
     updateAttachmentDraft(id, { ...draft, reading: true })
@@ -691,7 +691,11 @@ function Conversation({ id, summary, workspacePath, onSummary, onNewChat, onSele
             setPane(null)
           }} />}
         <div className="mgr-composer" onDragOver={e => { if (e.dataTransfer.types.includes('Files')) e.preventDefault() }}
-          onDrop={e => { if (e.dataTransfer.files.length) { e.preventDefault(); void addFiles([...e.dataTransfer.files]) } }}>
+          onDrop={e => {
+            if (!e.dataTransfer.types.includes('Files')) return
+            e.preventDefault()
+            void addFiles([...e.dataTransfer.items].filter(item => item.kind === 'file'))
+          }}>
           <ChatAttachments chatId={id} items={attachments} remove={sending || resuming || readingFiles ? undefined : index => updateAttachmentDraft(id, { items: attachments.filter((_, i) => i !== index), reading: false }, !!attempt.current)} />
           <WorkflowMentionInput id="mgr-input" workspacePath={chat?.workspacePath ?? workspacePath} workflows={props.workflows} workflowId={workflowId}
             onWorkflow={next => {
@@ -713,6 +717,7 @@ function Conversation({ id, summary, workspacePath, onSummary, onNewChat, onSele
                 <FlowIcon size={16} aria-hidden="true" />
               </button>)}
             </div>}
+            {readingFiles && <span role="status">{t('正在读取附件…', 'Reading attachments…')}</span>}
             {models.ready && !modelChoice?.agent && modelChoice && <span className="mgr-agent-warning">{t('尚未配置 Agent', 'No agent configured')}</span>}
             <div className="mgr-compose-actions">
               {controlButton}{(!controlButton || draft.trim() || attachments.length > 0) && <button className="mgr-send" aria-label={t('发送消息', 'Send message')} title={t('发送消息', 'Send message')} disabled={(!draft.trim() && !attachments.length) || readingFiles || sending || !!resuming || needsFirstRead || !hasManagerAgent || missingWorkflow}><ArrowUp size={17} /></button>}
