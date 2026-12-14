@@ -24,11 +24,26 @@ npm run alpha -- agents
 npm run alpha -- agent <id> --git --json
 ```
 
+## Project layout
+
+| Directory | Contents |
+| --- | --- |
+| `src/` | React UI and bundled images in `src/assets/` |
+| `public/` | Static files copied directly into the web build |
+| `server/` | Local API, agent runtime and colocated `*.test.ts` files |
+| `shared/` | Types and logic shared by the UI and server |
+| `bin/` | Alpha CLI |
+| `electron/`, `scripts/` | Desktop entry point and platform helpers |
+| `tests/` | Quick test entry point, browser checks and fixtures |
+| `dist/` | Generated web app |
+| `output/` | Local desktop builds, launcher logs and test artifacts |
+
 ## Development
 
 | Command | Purpose |
 | --- | --- |
-| `npm test` | Run the test suite |
+| `npm test` | Run the fast local regression checks |
+| `npm run test:all` | Run the complete server test suite |
 | `npm run build` | Type-check and build the web app |
 | `npm run desktop` | Open the Electron app while the dev server is running |
 | `npm run desktop:mac` | Build a macOS `.dmg` on a Mac |

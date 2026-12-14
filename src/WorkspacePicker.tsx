@@ -310,7 +310,7 @@ export function WorkspaceRail({ providerMissing, brand, history, summaries, deta
       renameSucceeded.current = true
     }} onClose={() => setRenamePath('')} />}
     {preview && detail !== null && <Modal className="agent-avatar-preview" title={t(`${workspaceAgentName(detail)} 的头像`, `Avatar for ${workspaceAgentName(detail)}`)} onClose={() => setPreview(false)}>
-      {detail ? <AgentAvatar path={detail} /> : <img src={new URL('../outputs/xiao-a-silver-avatar.png', import.meta.url).href} alt={t('小A的银灰狼娘头像', 'Xiao A’s silver wolf avatar')} />}
+      {detail ? <AgentAvatar path={detail} /> : <img src={new URL('./assets/xiao-a-silver-avatar.png', import.meta.url).href} alt={t('小A的银灰狼娘头像', 'Xiao A’s silver wolf avatar')} />}
     </Modal>}
     {trashOpen && <Modal className="agent-trash-modal" title={t('回收箱', 'Trash')} onClose={() => setTrashOpen(false)}>
       <div className="agent-trash-toolbar">
