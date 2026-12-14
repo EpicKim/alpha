@@ -5,7 +5,7 @@ import { resolveManagerChoice, type ManagerChoice, type ManagerModels } from '..
 import { api } from './workspace'
 import { clearDraftSelection, draftSelection, pendingSelection, restoreSelections, saveSelection } from './manager-choice-writes'
 
-export function useChatModelChoice(id: string, draft: boolean, workspacePath: string, saved?: ManagerChoice) {
+export function useChatModelChoice(id: string, draft: boolean, workspacePath: string, saved?: ManagerChoice, modelsVersion?: unknown) {
   const [catalog, setCatalog] = useState<ManagerModels>()
   const [initialSelection] = useState(pendingSelection)
   const [localDraft, setLocalDraft] = useState<ManagerChoice>()
@@ -21,7 +21,7 @@ export function useChatModelChoice(id: string, draft: boolean, workspacePath: st
       setError('')
     }).catch(err => { if (active) setError(err.message) })
     return () => { active = false }
-  }, [attempt, id, workspacePath])
+  }, [attempt, id, modelsVersion, workspacePath])
 
   useEffect(() => { if (!draft && localDraft) clearDraftSelection(id) }, [id, draft, localDraft])
   const restoringChat = !catalog && initialSelection?.id === id && !initialSelection.draft

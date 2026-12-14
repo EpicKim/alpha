@@ -11,7 +11,7 @@ import { latestMessagePreview, type ManagerChat, type ManagerMessage, type Manag
 import type { ManagerChoice } from '../shared/manager-models'
 import { workflowSubagentAlias } from '../shared/agent-alias'
 import { runSummaryText } from '../shared/run-summary'
-import type { Run, Workflow } from '../shared/types'
+import type { Discovery, Run, Workflow } from '../shared/types'
 import type { AnswerRun } from './RunQuestions'
 import { SubagentDots, SubagentView } from './Subagents'
 import { AgentMarkdown } from './AgentMarkdown'
@@ -38,6 +38,7 @@ import './manager-popups.css'
 
 interface ManagerProps {
   providerReminder?: string
+  modelCatalogVersion?: Discovery['configs']
   onRead: (id: string, replyId: string) => Promise<void>
   runs: Run[]
   workflows: Workflow[]
@@ -367,7 +368,7 @@ function Conversation({ id, summary, workspacePath, onSummary, onNewChat, onSele
   refresh.current = props.onRefresh
   const scope = chatScope({ id, workspacePath })
   const scheduled = scope === scheduleScope
-  const models = useChatModelChoice(id, !summary && !chat, scope, chat?.modelChoice)
+  const models = useChatModelChoice(id, !summary && !chat, scope, chat?.modelChoice, props.modelCatalogVersion)
   const needsFirstRead = !!summary && !chat
   const modelChoice = needsFirstRead ? undefined : models.choice
   const [choiceFailure, setChoiceFailure] = useState<{ next: ManagerChoice; message: string }>()

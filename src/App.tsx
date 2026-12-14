@@ -294,7 +294,7 @@ export default function App() {
       <div className="main-column">
         <main className="manager-main" aria-label={t('对话', 'Chats')}>
           {route === 'manager' && errorBanner}
-            {ws.agents && <ManagerPage providerReminder={ws.agents.providerReminder} onAgentDetail={setAgentDetail}
+            {ws.agents && <ManagerPage providerReminder={ws.agents.providerReminder} modelCatalogVersion={ws.agents.configs} onAgentDetail={setAgentDetail}
               summaries={summaries} setSummaries={setSummaries}
               runs={ws.runs}
               workflows={ws.workflows}
