@@ -1,10 +1,12 @@
+import { execFile } from 'node:child_process'
 import { open, type FileHandle } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { isAbsolute } from 'node:path'
+import { promisify } from 'node:util'
 import { HttpError, json, readObject, validateRequest } from './http'
-import { resolveLocalFile } from './media'
+import { resolveLocalEntry } from './media'
 
 const project = fileURLToPath(new URL('../', import.meta.url))
 const maxBytes = 1024 * 1024
@@ -29,19 +31,34 @@ async function excerptRange(handle: FileHandle, size: number, target: number) {
   return { start, end: position, firstLine }
 }
 
-export async function filePreviewRequest(req: IncomingMessage, res: ServerResponse, chatWorkspace?: (id: string) => string) {
+async function openInFinder(path: string) {
+  if (process.platform !== 'darwin') throw new HttpError(400, 'Finder 仅适用于 macOS。')
+  await promisify(execFile)('/usr/bin/open', ['-a', 'Finder', path], { timeout: 10000 })
+}
+
+export async function filePreviewRequest(
+  req: IncomingMessage, res: ServerResponse, chatWorkspace?: (id: string) => string, openFolder = openInFinder,
+) {
   try {
     validateRequest(req)
     if (req.method !== 'POST') throw new HttpError(405, '不支持此请求方法。')
     if (req.headers['sec-fetch-site'] !== 'same-origin') throw new HttpError(403, '请在工作台内查看文件。')
-    const { path, workspace, line, chat } = await readObject(req)
+    const { path, workspace, line, chat, openDirectory } = await readObject(req)
     if (typeof path !== 'string') throw new HttpError(400, '缺少文件路径。')
     const root = typeof chat === 'string' && chatWorkspace
       ? chatWorkspace(chat)
       : typeof workspace === 'string' && isAbsolute(workspace) ? workspace : project
     const name = path.startsWith('~/') ? homedir() + path.slice(1) : path
-    const file = await resolveLocalFile(name, [root])
+    const file = await resolveLocalEntry(name, [root])
     if (file.external && !isAbsolute(name) && !/^file:/i.test(name)) throw new HttpError(403, '文件超出当前工作区。')
+    if (file.directory) {
+      if (openDirectory !== true) throw new HttpError(415, '请选择文本文件。')
+      try { await openFolder(file.path) } catch (error) {
+        if (error instanceof HttpError) throw error
+        throw new HttpError(500, '无法在 Finder 中打开文件夹。')
+      }
+      return json(res, 200, { opened: true })
+    }
     const handle = await open(file.path, 'r')
     try {
       const info = await handle.stat()

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { mkdtemp, rm, truncate, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, symlink, truncate, writeFile } from 'node:fs/promises'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -9,6 +9,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import PreviewCode from '../src/PreviewCode'
 import { serveDist } from './http'
+import { filePreviewRequest } from './file-preview'
 
 test('script previews highlight shell shebangs and PowerShell while keeping the original lines', () => {
   for (const [name, text] of [
@@ -34,6 +35,40 @@ test('script highlighting leaves PostScript and plain text alone', () => {
   }
 })
 
+test('chat links open directories only on explicit clicks and keep file previews inline', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'alpha-link-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const workspace = join(root, 'project')
+  const downloads = join(root, 'Downloads', '213092')
+  await mkdir(downloads, { recursive: true })
+  await mkdir(workspace)
+  await mkdir(join(workspace, '章节 1'))
+  await writeFile(join(workspace, 'notes'), 'hello')
+  await symlink(downloads, join(workspace, 'outside'), process.platform === 'win32' ? 'junction' : 'dir')
+  const opened: string[] = []
+  const server = createServer((req, res) => void filePreviewRequest(req, res, () => workspace, async path => {
+    opened.push(path)
+    if (path === workspace) throw new Error('Finder failed')
+  }))
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())))
+  const url = 'http://127.0.0.1:' + (server.address() as AddressInfo).port + '/file-preview.json'
+  const click = (path: string, site = 'same-origin') => fetch(url, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'Sec-Fetch-Site': site },
+    body: JSON.stringify({ chat: 'chat', path, openDirectory: true }),
+  })
+  assert.deepEqual(await (await click(downloads)).json(), { opened: true })
+  assert.deepEqual(await (await click(encodeURIComponent('章节 1'))).json(), { opened: true })
+  assert.deepEqual(await (await click('notes')).json(), { text: 'hello' })
+  assert.equal((await click('outside')).status, 403)
+  assert.equal((await click(downloads, 'cross-site')).status, 403)
+  assert.equal((await click('missing')).status, 404)
+  const failure = await click(workspace)
+  assert.equal(failure.status, 500)
+  assert.deepEqual(await failure.json(), { error: '无法在 Finder 中打开文件夹。' })
+  assert.deepEqual(opened, [downloads, join(workspace, '章节 1'), workspace])
+})
+
 test('file previews resolve workspace text and reject cross-site, binary and oversized reads', async t => {
   const workspace = await mkdtemp(join(tmpdir(), 'alpha-preview-'))
   t.after(() => rm(workspace, { recursive: true, force: true }))
@@ -54,6 +89,7 @@ test('file previews resolve workspace text and reject cross-site, binary and ove
 
   assert.deepEqual(await (await preview(encodeURIComponent(name))).json(), { text: '第一行\n第二行' })
   assert.equal((await preview(name, 'cross-site')).status, 403)
+  assert.equal((await preview(workspace)).status, 415)
   assert.equal((await preview('binary')).status, 415)
   const full = await preview('large')
   assert.equal(full.status, 413)

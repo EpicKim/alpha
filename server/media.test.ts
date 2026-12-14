@@ -87,6 +87,8 @@ test('rejects escapes from the workspace, unknown types and missing files', asyn
   assert.equal((await fetch(base + encodeURIComponent(join(root, 'outside.png')))).status, 403)
   assert.equal((await fetch(base + encodeURIComponent(join(root, 'outside.png')), sameOrigin)).status, 200)
   assert.equal((await fetch(base + encodeURIComponent('notes.txt'))).status, 415)
+  await mkdir(join(root, 'folder.png'))
+  assert.equal((await fetch(base + encodeURIComponent('folder.png'))).status, 404)
   assert.equal((await fetch(base + encodeURIComponent('outputs/missing.png'))).status, 404)
   assert.equal((await fetch(base.split('?')[0])).status, 400)
 })

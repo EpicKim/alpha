@@ -31,11 +31,11 @@ function requestedPath(value: string) {
 }
 
 /**
- * Resolves the requested media file. Relative references stay inside the conversation workspace and the
+ * Resolves a local file or directory. Relative references stay inside the conversation workspace and the
  * project; absolute paths and file URLs may point anywhere on disk, matching the Codex chat viewer.
  * `external` marks files outside both roots, which the request handler only serves to the app itself.
  */
-export async function resolveLocalFile(value: unknown, roots: Array<string | undefined>) {
+export async function resolveLocalEntry(value: unknown, roots: Array<string | undefined>) {
   if (typeof value !== 'string' || !value.trim() || value.length > 4096) throw new HttpError(400, '缺少文件路径。')
   const allowed: string[] = []
   for (const root of roots) {
@@ -66,12 +66,13 @@ export async function resolveLocalFile(value: unknown, roots: Array<string | und
   if (!target) throw new HttpError(404, '文件不存在。')
   const external = !allowed.some(root => insideRoot(root, target))
   const info = await stat(target).catch(() => undefined)
-  if (!info?.isFile()) throw new HttpError(404, '文件不存在。')
-  return { path: target, size: info.size, external }
+  if (!info?.isFile() && !info?.isDirectory()) throw new HttpError(404, '文件不存在。')
+  return { path: target, size: info.size, external, directory: info.isDirectory() }
 }
 
 export async function resolveMediaPath(value: unknown, roots: Array<string | undefined>) {
-  const file = await resolveLocalFile(value, roots)
+  const file = await resolveLocalEntry(value, roots)
+  if (file.directory) throw new HttpError(404, '文件不存在。')
   // This is a filesystem path: #, ? and percent escapes are literal filename characters.
   const extension = extname(file.path).slice(1).toLowerCase()
   const type = Object.hasOwn(mediaContentTypes, extension) ? mediaContentTypes[extension] : undefined

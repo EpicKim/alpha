@@ -7,6 +7,7 @@ import { flushSync } from 'react-dom'
 import { ManagerGitPanel } from '../src/ManagerGitPanel.tsx'
 import { WorkspaceDirectoryPanel } from '../src/WorkspaceDirectoryPanel.tsx'
 import { AgentMarkdown } from '../src/AgentMarkdown.tsx'
+import { PreviewLink } from '../src/FilePreview.tsx'
 import { PanelWorkspace } from '../src/WorkspacePanel.tsx'
 import { ManagerPreview } from '../src/ManagerPreview.tsx'
 import { mockPreferences } from './preference-fixture.js'
@@ -22,6 +23,8 @@ const longText = '目录原文' + 'a'.repeat(5000)
 const entries = Array.from({ length: 48 }, (_, i) => ({ group: 'unstaged', status: 'M', path: 'file-' + i + '.txt' }))
 entries[3].status = 'U'
 let fileVersion = 'first-save'
+let openedFolders = 0
+let finishOpen
 const dirs = new Map([['src', 'folder']])
 for (const {path} of entries) {
   dirs.set(path, 'file')
@@ -29,9 +32,16 @@ for (const {path} of entries) {
 }
 window.fetch = async (url, init) => {
   if (url === '/api/manager/dependencies/ego-lite') return Response.json({state: 'ready'})
+  if (url === '/fixture/attachment') return new Response('附件正文')
   const body = JSON.parse(init.body)
   if (url === '/file-preview.json') {
     if (body.path === 'src/file-0.txt' && body.workspace === '/fixture') return Response.json({text:longText})
+    if (body.path === '/Downloads/213092' && body.openDirectory === true) {
+      openedFolders++
+      await new Promise(resolve => { finishOpen = resolve })
+      if (openedFolders === 2) return Response.json({error: '无法在 Finder 中打开文件夹。'}, {status: 500})
+      return Response.json({opened:true})
+    }
     if (body.path === './script.py') return Response.json({text:'# module\nreturn 42'})
     throw Error('文件预览路径有误')
   }
@@ -79,13 +89,15 @@ function Fixture({chat}) {
   return h('div', {className: 'mgr-page', style: {width: '960px'}},
     h('div', {className: 'mgr-body' + (split ? ' mgr-split' : ''), style: {height: '540px', flex: 'none'}},
       h('div', {className: 'mgr-workspace-panels'}, git, h(WorkspaceDirectoryPanel, {workspacePath:'/fixture'})),
-      h('div', {className: 'mgr-conversation'}, h(AgentMarkdown, {text: `[脚本](script.py:2) · [网页](${location.origin}/fonts/dm-serif-text/OFL.txt)`})),
+      h('div', {className: 'mgr-conversation'}, h(React.Activity, {mode: chat.hidden ? 'hidden' : 'visible'},
+        h(AgentMarkdown, {text: `[脚本](script.py:2) · [打开下载文件夹](/Downloads/213092) · [网页](${location.origin}/fonts/dm-serif-text/OFL.txt)`}),
+        h(PreviewLink, {href:'原文%20.txt', attachmentUrl:'/fixture/attachment'}, '附件'))),
       split && h('aside', {className: 'mgr-specialists'}),
       h(ManagerPreview, {chat})))
 }
 const root = createRoot(document.querySelector('#root'))
 let mount = 0
-const initialWork = split ? 'work:initial' : null
+const initialWork = '/fixture'
 const render = (chat, work = initialWork) => flushSync(() => root.render(h(PanelWorkspace.Provider, {value: work}, h(Fixture, {key: mount, chat}))))
 render(previewChat)
 const find = selector => document.querySelector(selector)
@@ -129,6 +141,29 @@ async function checkGitScroll() {
   await checkBottom()
   heading.click()
   await wait('.mgr-git[data-expanded="false"]:not(:has(.git-file-open))')
+}
+async function checkFolderLink() {
+  const selector = '.mgr-conversation [title="/Downloads/213092"]'
+  for (let i = 1; i <= 3; i++) {
+    const link = await wait(selector)
+    link.click()
+    await wait(selector + '[aria-busy="true"]')
+    link.click()
+    render({...previewChat, hidden: true})
+    render(previewChat)
+    if (openedFolders !== i || find('dialog:modal')) throw Error('目录链接不应重复请求或闪现弹窗')
+    finishOpen()
+    await wait(selector + '[aria-busy="false"]')
+    if (i === 2) {
+      if ((await wait('dialog:modal [role="status"]')).textContent !== '无法在 Finder 中打开文件夹。') throw Error('目录打开失败提示')
+      find('dialog button[aria-label="关闭"]').click()
+      await wait('body:not(:has(dialog[open]))')
+    } else if (find('dialog:modal')) throw Error('对话目录链接应直接打开文件夹')
+  }
+  find('.mgr-conversation [title="原文%20.txt"]').click()
+  if ((await wait('dialog:modal pre')).textContent !== '附件正文' || !find('dialog').textContent.includes('原文%20.txt')) throw Error('附件预览')
+  find('dialog button[aria-label="关闭"]').click()
+  await wait('body:not(:has(dialog[open]))')
 }
 async function checkPanels() {
   const heading = await wait('.mgr-git > button')
@@ -174,6 +209,8 @@ async function checkPanels() {
     find('.mgr-preview > button').click()
     await wait('.mgr-preview[data-expanded="true"]')
     showCall(end, end)
+    // Successful calls keep their stream until the server sends the final frame and ends it.
+    if (end === 'succeeded') streams.at(-1).dispatchEvent(new Event('ended'))
     await wait('.mgr-preview .workspace-panel-label small[title="暂无画面"]')
     if (!streams.at(-1)?.closed) throw Error('调用结束后预览仍在订阅')
     if (!find('.mgr-preview[data-expanded="true"]')) throw Error('调用结束后预览意外关闭')
@@ -320,18 +357,24 @@ async function checkPanels() {
   mount++
   render(previewChat, 'work:next')
   await expectPanels([panels[2]])
-  render(previewChat, null)
+  render(previewChat, initialWork)
+  await expectPanels([panels[0], panels[1], panels[3]])
+  render(previewChat, 'work:next')
   await expectPanels([panels[2]])
   find('.mgr-preview > button').click()
   await expectPanels([])
   mount++
-  render(previewChat, null)
+  render(previewChat, 'work:next')
   await expectPanels([])
   find('#result').textContent = 'PASS · 冲突解决后暂存、过期丢弃确认、空文件夹拖放、目录操作与面板布局'
 }
 try {
   await checkGitScroll()
   if (params.has('git-scroll')) find('#result').textContent = 'PASS · 展开源代码滚到底部、手动上滚、快速重新展开'
-  else await checkPanels()
+  else {
+    await checkFolderLink()
+    if (params.has('folder-link')) find('#result').textContent = 'PASS · 对话目录链接'
+    else await checkPanels()
+  }
 } catch (error) { find('#result').textContent = 'FAIL · ' + error.message }
 </script></html>
