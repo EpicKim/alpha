@@ -15,7 +15,7 @@ import { changeRtk, configureRtk, readRtkStatus } from './rtk'
 import { managerModels, managerTurnChoice } from './manager-models'
 import { A2AServer } from './a2a-server'
 import { configurePi, discoverAgents, executeAgent, managerSkills, saveStartupImportMessage } from './agents'
-import { importLocalProvidersIfNeeded, readCatalog, fetchProviderModels, removeProvider, saveCustomProvider, setEnabledModels, setDefaultSource, setImageRoute } from './agents-config'
+import { importLocalProvidersIfNeeded, readCatalog, fetchProviderModels, refreshProviderModels, removeProvider, saveCustomProvider, setEnabledModels, setDefaultSource, setImageRoute } from './agents-config'
 import { HttpError, json, readObject, serveDist, validateRequest } from './http'
 import { configureWindowsTerminal, sandboxUnavailable } from './command-sandbox'
 import type { ManagerPermissions } from '../shared/file-access'
@@ -425,6 +425,10 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
   if (resource === 'providers' && isSource(id) && action === 'enabled-models' && !rest.length && method === 'PUT') {
     const { models, imageInputOverrides } = await readObject(req)
     await setEnabledModels(id, models, imageInputOverrides)
+    return json(res, 200, await discoverAgents())
+  }
+  if (resource === 'providers' && isSource(id) && action === 'models' && !rest.length && method === 'POST') {
+    await refreshProviderModels(id)
     return json(res, 200, await discoverAgents())
   }
   if (pathname === '/api/providers/models' && method === 'POST')

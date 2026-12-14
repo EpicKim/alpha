@@ -6,7 +6,7 @@ import test from 'node:test'
 import { completeSimple } from '@mariozechner/pi-ai'
 import { seedWorkflows } from '../shared/seed.js'
 import { configurePi, discoverAgents, executeAgent } from './agents.js'
-import { fetchProviderModels, readCatalog, readPiConfig, rememberImageSource, removeProvider, saveCustomProvider, setEnabledModels, setDefaultSource, setImageRoute } from './agents-config.js'
+import { fetchProviderModels, readCatalog, readPiConfig, refreshProviderModels, rememberImageSource, removeProvider, saveCustomProvider, setEnabledModels, setDefaultSource, setImageRoute } from './agents-config.js'
 import { managerModels } from './manager-models.js'
 import { parseWorkflow } from './workflow.js'
 
@@ -85,6 +85,61 @@ test('custom providers keep separate identities, credentials and models through 
   assert.equal(catalog.imageHeld, undefined)
   assert.equal(await readPiConfig(), null)
   await assert.rejects(removeProvider(first), /不存在/)
+})
+
+test('refreshing a custom provider replaces its supported models and retains valid selections', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'alpha-model-refresh-'))
+  const previousDir = process.env.ALPHA_DATA_DIR
+  process.env.ALPHA_DATA_DIR = dir
+  t.after(async () => {
+    if (previousDir === undefined) delete process.env.ALPHA_DATA_DIR
+    else process.env.ALPHA_DATA_DIR = previousDir
+    await rm(dir, { recursive: true, force: true })
+  })
+  let models = [{ id: 'old' }, { id: 'keep' }]
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ data: models }))
+  const source = await saveCustomProvider({ name: 'Relay', protocol: 'openai-responses', baseUrl: 'https://relay.invalid/v1', key: 'fixture', models: ['old', 'keep'] })
+  await setEnabledModels(source, ['keep'])
+  models = [{ id: 'keep' }, { id: 'new' }]
+  await refreshProviderModels(source)
+  const updated = await readPiConfig(source)
+  assert.deepEqual(updated?.importedModels.map(model => model.id), ['keep', 'new'])
+  assert.deepEqual(updated?.enabledModels, ['keep'])
+  assert.equal(updated?.model.id, 'keep')
+  models = Array.from({ length: 257 }, (_, index) => ({ id: 'model-' + index }))
+  await assert.rejects(refreshProviderModels(source), /超过 256/)
+  assert.deepEqual((await readPiConfig(source))?.importedModels.map(model => model.id), ['keep', 'new'])
+})
+
+test('refreshing a provider rejects a concurrent configuration change', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'alpha-model-refresh-race-'))
+  const previousDir = process.env.ALPHA_DATA_DIR
+  process.env.ALPHA_DATA_DIR = dir
+  t.after(async () => {
+    if (previousDir === undefined) delete process.env.ALPHA_DATA_DIR
+    else process.env.ALPHA_DATA_DIR = previousDir
+    await rm(dir, { recursive: true, force: true })
+  })
+  let refreshStarted = false
+  let releaseRefresh!: () => void
+  const refreshGate = new Promise<void>(resolve => { releaseRefresh = resolve })
+  let calls = 0
+  t.mock.method(globalThis, 'fetch', async () => {
+    calls++
+    if (calls === 2) {
+      refreshStarted = true
+      await refreshGate
+      return Response.json({ data: [{ id: 'refreshed' }] })
+    }
+    return Response.json({ data: [{ id: 'initial' }] })
+  })
+  const source = await saveCustomProvider({ name: 'Relay', protocol: 'openai-responses', baseUrl: 'https://relay.invalid/v1', key: 'fixture', models: ['initial'] })
+  const refresh = refreshProviderModels(source)
+  while (!refreshStarted) await new Promise(resolve => setTimeout(resolve, 0))
+  await saveCustomProvider({ name: 'Changed', protocol: 'openai-responses', baseUrl: 'https://changed.invalid/v1', key: 'changed-fixture', models: ['changed'] }, source)
+  releaseRefresh()
+  await assert.rejects(refresh, /配置已变化/)
+  assert.equal((await readPiConfig(source))?.model.id, 'changed')
 })
 
 test('model discovery uses provider auth, follows Anthropic cursors and keeps saved credentials on their origin', async t => {

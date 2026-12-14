@@ -476,6 +476,10 @@ export default function App() {
                 ws.setAgents(await api<Discovery>('/providers/' + encodeURIComponent(id) + '/enabled-models', 'PUT', { models, imageInputOverrides }))
                 notify(t('模型设置已更新', 'Model settings updated'))
               }}
+              refreshModels={async id => {
+                ws.setAgents(await api<Discovery>('/providers/' + encodeURIComponent(id) + '/models', 'POST'))
+                notify(t('供应商模型已更新', 'Provider models updated'))
+              }}
               saveProvider={async (id, data) => {
                 const path = id ? '/providers/' + encodeURIComponent(id) : '/providers'
                 ws.setAgents(await api<Discovery>(path, id ? 'PUT' : 'POST', data))

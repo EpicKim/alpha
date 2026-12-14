@@ -23,6 +23,7 @@ interface Props {
   configure: (id: string) => Promise<void>
   setDefault: (id: string) => Promise<void>
   saveModels: (id: string, models: string[] | undefined, imageInputOverrides?: ImageInputOverrides) => Promise<void>
+  refreshModels: (id: string) => Promise<void>
   refresh: () => Promise<void>
   saveProvider: (id: string | null, draft: ProviderDraft) => Promise<void>
   removeProvider: (id: string) => Promise<void>
@@ -205,7 +206,7 @@ function ImageRouteEditor({ discovery, close, saved }: { discovery: Discovery; c
 
 type Dialog = { kind: 'image' | 'import' | 'create' } | { kind: 'details' | 'edit' | 'remove'; id: string }
 
-export function AgentsPage({ discovery, updateDiscovery, configure, setDefault, saveModels, refresh, saveProvider, removeProvider }: Props) {
+export function AgentsPage({ discovery, updateDiscovery, configure, setDefault, saveModels, refreshModels, refresh, saveProvider, removeProvider }: Props) {
   const [query, setQuery] = useState('')
   const [overrideDraft, setOverrideDraft] = useState<ImageInputOverrides | null>(null)
   const [selection, setSelection] = useState<string[] | null>(null)
@@ -335,6 +336,8 @@ export function AgentsPage({ discovery, updateDiscovery, configure, setDefault, 
         <span className="spacer" />
         {selected.source !== discovery.selectedSource && <button className="btn" disabled={!!busy}
           onClick={() => void action('default', () => setDefault(selected.source), true)}>{t('设为默认', 'Set as default')}</button>}
+        {isCustomSource(selected.source) && <button className="btn" disabled={!!busy}
+          onClick={() => void action('refresh-models', () => refreshModels(selected.source))}>{busy === 'refresh-models' ? t('更新中…', 'Updating…') : t('更新模型', 'Refresh models')}</button>}
         {isCustomSource(selected.source)
           ? <button className="btn primary" disabled={!!busy} onClick={() => show({ kind: 'edit', id: selected.source })}>{t('编辑供应商', 'Edit provider')}</button>
           : <button className="btn primary" disabled={!!busy || !discovery.sources.find(s => s.id === selected.source)?.available}

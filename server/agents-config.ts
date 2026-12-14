@@ -578,6 +578,29 @@ export async function lookupProviderModels(protocol: CustomProviderProtocol, bas
   }
 }
 
+type ProviderLookup = Awaited<ReturnType<typeof lookupProviderModels>>
+
+function customModelEntries(ids: string[], lookup: ProviderLookup | undefined, previousModels: Map<string, ImportedModel>, protocol: CustomProviderProtocol, url: URL) {
+  const capabilities = new Map(lookup?.capabilities.map(item => [item.id, item.efforts]))
+  return ids.map(id => {
+    const saved = previousModels.get(id)
+    const contextWindow = lookup?.windows.get(id) ?? saved?.contextWindow
+    const input = lookup?.inputs.get(id) ?? saved?.input
+    const advertised = capabilities.get(id)
+    const verified = verifiedCapabilities(protocol, url, id)?.efforts
+    // The provider's own answer wins. A model it says nothing about is unknown
+    // again, so the catalog may answer what an import could not, and an import
+    // that does state levels keeps them when a refresh fails to.
+    const previousKnown = saved?.effortsSource === 'provider' || saved?.effortsSource === 'verified'
+    const effortsSource: NonNullable<ImportedModel['effortsSource']> = advertised !== undefined ? 'provider' :
+      previousKnown ? saved!.effortsSource ?? 'provider' : verified ? 'verified' : 'unknown'
+    const efforts = advertised ?? (previousKnown ? saved!.efforts : undefined) ?? verified ?? []
+    return { id, efforts, effortsSource,
+      ...(input && { input }),
+      ...(contextWindow && { contextWindow }) }
+  })
+}
+
 export async function saveCustomProvider(body: Table, existingId?: CustomSourceId) {
   const source: CustomSourceId = existingId ?? `custom-${randomUUID()}`
   const name = stringField(body.name, '供应商名称', 100).trim()
@@ -589,7 +612,6 @@ export async function saveCustomProvider(body: Table, existingId?: CustomSourceI
   const original = (await readCatalog()).configs.find(entry => entry.source === source)
   const key = providerKey(original, existingId, url, newKey)
   const lookup = await lookupProviderModels(protocol, url, key, ids).catch(() => undefined)
-  const capabilities = new Map(lookup?.capabilities.map(item => [item.id, item.efforts]))
   await updateCatalog(catalog => {
     const previous = catalog.configs.find(entry => entry.source === source)
     if (providerKey(previous, existingId, url, newKey) !== key)
@@ -609,27 +631,41 @@ export async function saveCustomProvider(body: Table, existingId?: CustomSourceI
         ...(protocol === 'openai-completions' && providerPresets.some(item => item.protocol === protocol && item.baseUrl === url.href.replace(/\/+$/, '')) && {
           compat: { supportsStore: false, supportsDeveloperRole: false, supportsStrictMode: false },
         }),
-      }, importedModels: ids.map(id => {
-        const saved = previousModels.get(id)
-        const contextWindow = lookup?.windows.get(id) ?? saved?.contextWindow
-        const input = lookup?.inputs.get(id) ?? saved?.input
-        const advertised = capabilities.get(id)
-        const verified = verifiedCapabilities(protocol, url, id)?.efforts
-        // The provider's own answer wins; a model it says nothing about is unknown
-        // again, so the catalog may answer what an import could not, and an import
-        // that does state levels keeps them when a refresh fails to.
-        const previousKnown = saved?.effortsSource === 'provider' || saved?.effortsSource === 'verified'
-        const effortsSource: NonNullable<ImportedModel['effortsSource']> = advertised !== undefined ? 'provider' :
-          previousKnown ? saved!.effortsSource ?? 'provider' : verified ? 'verified' : 'unknown'
-        const efforts = advertised ?? (previousKnown ? saved!.efforts : undefined) ?? verified ?? []
-        return { id, efforts, effortsSource,
-          ...(input && { input }),
-          ...(contextWindow && { contextWindow }) }
-      }) }
+      }, importedModels: customModelEntries(ids, lookup, previousModels, protocol, url) }
     return { ...catalog, defaultSource: catalog.defaultSource ?? source,
       configs: previous ? catalog.configs.map(entry => entry.source === source ? retainSelection(snapshot, previous) : entry) : [...catalog.configs, snapshot] }
   })
   return source
+}
+
+export async function refreshProviderModels(source: SourceId) {
+  if (!isCustomSource(source)) throw new HttpError(400, '只有自定义供应商支持重新拉取模型。')
+  const catalog = await readCatalog()
+  const current = catalog.configs.find(entry => entry.source === source)
+  if (!current) throw new HttpError(404, '供应商不存在。')
+  if (!('key' in current)) throw new HttpError(400, '供应商缺少 API Key。')
+  const protocol = current.model.api
+  if (protocol === 'openai-codex-responses') throw new HttpError(400, '当前供应商协议不支持重新拉取模型。')
+  const url = new URL(current.model.baseUrl)
+  const baseUrl = current.model.baseUrl
+  const key = current.key
+  const lookup = await lookupProviderModels(protocol, url, key, current.importedModels.map(item => item.id))
+  if (lookup.truncated) throw new HttpError(409, '供应商返回超过 256 个模型，请在编辑供应商时确认模型列表。')
+  const ids = lookup.models
+  await updateCatalog(nextCatalog => {
+    const previous = nextCatalog.configs.find(entry => entry.source === source)
+    if (!previous || !('key' in previous) || previous.model.api !== protocol || previous.model.baseUrl !== baseUrl || previous.key !== key)
+      throw new HttpError(409, '供应商配置已变化，请重新打开后重试。')
+    const previousModels = new Map(previous.importedModels.map(item => [item.id, item]))
+    const first = ids[0]
+    const input = lookup.inputs.get(first)
+    const snapshot: SavedConfig = { ...previous,
+      model: { ...previous.model, id: first, name: first,
+        ...(lookup.windows.get(first) && { contextWindow: lookup.windows.get(first) }),
+        ...(input && { input }) },
+      importedModels: customModelEntries(ids, lookup, previousModels, protocol, url) }
+    return { ...nextCatalog, configs: nextCatalog.configs.map(entry => entry.source === source ? retainSelection(snapshot, previous) : entry) }
+  })
 }
 
 export async function removeProvider(source: SourceId) {
