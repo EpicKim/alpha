@@ -557,13 +557,19 @@ test('Codex subscriptions use the account session and official Codex Responses e
   assert.equal(discovery.selectedSource, 'codex')
   const snapshot = await readFile(join(dir, 'pi.json'), 'utf8')
   assert.ok(!snapshot.includes(first) && !snapshot.includes('fixture-refresh'))
-  const renewed = await signIn('fixture-account', expires + 3600)
+  const sessions: string[] = []
+  let account = 'fixture-account'
+  let renewed = await signIn(account, expires + 3600)
   t.mock.method(globalThis, 'WebSocket', function () { throw new Error('Offline test') })
   const fetch = t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     assert.equal(String(url), 'https://chatgpt.com/backend-api/codex/responses')
     const headers = new Headers(init.headers)
     assert.equal(headers.get('authorization'), 'Bearer ' + renewed)
-    assert.equal(headers.get('chatgpt-account-id'), 'fixture-account')
+    assert.equal(headers.get('chatgpt-account-id'), account)
+    const session = JSON.parse(String(init.body)).prompt_cache_key
+    assert.ok(session)
+    assert.equal(headers.get('session_id'), session)
+    sessions.push(session)
     const item = { type: 'message', id: 'm1', role: 'assistant', content: [{ type: 'output_text', text: '订阅已连接' }] }
     const events = [{ type: 'response.output_item.added', item }, { type: 'response.output_item.done', item },
       { type: 'response.completed', response: { id: 'r1', status: 'completed' } }]
@@ -578,10 +584,10 @@ test('Codex subscriptions use the account session and official Codex Responses e
   await configurePi('codex')
   assert.deepEqual((await readPiConfig())?.importedModels[0].input, ['text', 'image'])
   assert.equal((await readPiConfig())?.contextWindowFor(newer.slug), 96000)
-  async function desktopWith(model: string) {
+  async function desktopWith(model: string, chatId = 'chat-a') {
     return liveManager.run({ choice: { agent: 'pi', source: 'codex', model } }, () =>
       executeManagerTask('pi', 'desktop only', dir, AbortSignal.timeout(5000), {
-        chatId: model, desktopOnly: true, browserTools: [], desktopFactory(_provider, images) {
+        chatId, desktopOnly: true, browserTools: [], desktopFactory(_provider, images) {
           assert.equal(images, true)
           return [{ name: 'fixture_window', label: '模拟窗口', parameters: Type.Object({}), description: 'Test window',
             async execute() { throw new Error('unexpected desktop call') } }]
@@ -589,6 +595,17 @@ test('Codex subscriptions use the account session and official Codex Responses e
       }))
   }
   assert.equal(await desktopWith(newer.slug), '订阅已连接')
+  renewed = await signIn(account, expires + 7200)
+  await desktopWith(newer.slug)
+  await desktopWith(newer.slug, 'chat-b')
+  await desktopWith('gpt-5.4')
+  assert.match(sessions[1], /^[a-f0-9]{64}$/)
+  assert.equal(sessions[1], sessions[2])
+  assert.notEqual(sessions[1], sessions[3])
+  assert.notEqual(sessions[1], sessions[4])
+  const pricing = await readPiConfig()
+  assert.ok(pricing && pricing.costFor('gpt-5.4').cacheRead > 0)
+  assert.equal(pricing.costFor(newer.slug).cacheRead, 0)
   await assert.rejects(desktopWith(textOnly.slug), /所选模型不支持图片/)
   // Unknown subscription IDs used to inherit all capabilities of gpt-5.4.
   await writeFile(join(dir, 'config.toml'), 'model="unknown-codex-model"')
@@ -600,14 +617,18 @@ test('Codex subscriptions use the account session and official Codex Responses e
   await assert.rejects(executeManagerTask('pi', 'desktop only', dir, AbortSignal.timeout(5000), {
     chatId: 'unknown-model', desktopOnly: true, browserTools: [], desktopFactory() { assert.fail('must reject before creating tools') },
   }), /无法确认所选模型支持图片/)
-  assert.equal(fetch.mock.callCount(), 2)
+  assert.equal(fetch.mock.callCount(), 5)
   setEnv(t, { CLAUDE_CONFIG_DIR: dir, CLAUDE_DESKTOP_CONFIG_DIR: dir, ANTHROPIC_API_KEY: undefined,
     ANTHROPIC_AUTH_TOKEN: undefined, CLAUDE_CODE_USE_VERTEX: undefined, CLAUDE_CODE_USE_BEDROCK: undefined,
     CLAUDE_CODE_USE_FOUNDRY: undefined })
-  await signIn('another-account', expires)
+  account = 'another-account'
+  renewed = await signIn(account, expires)
   await importLocalProvidersIfNeeded()
   await assert.rejects(readPiConfig, /账号已切换/)
-  await signIn('fixture-account', 1)
+  await configurePi('codex')
+  await desktopWith(newer.slug)
+  assert.notEqual(sessions[1], sessions[5])
+  await signIn(account, 1)
   await assert.rejects(readPiConfig, /过期/)
   await writeFile(join(dir, 'settings.json'), JSON.stringify({ env: { ANTHROPIC_API_KEY: 'fixture-claude' } }))
   await importLocalProvidersIfNeeded()
@@ -635,6 +656,13 @@ experimental_bearer_token="gateway-only"`
   assert.equal(imported.model.id, 'relay/test')
   assert.equal(imported.key, 'gateway-only')
   assert.deepEqual(imported.importedModels.map(m => m.id), ['relay/test'])
+  const saved = JSON.parse(await readFile(join(dir, 'pi.json'), 'utf8'))
+  const prices = { input: 1, output: 2, cacheRead: 0.1, cacheWrite: 1.25 }
+  saved.configs[0].model.cost = prices
+  await writeFile(join(dir, 'pi.json'), JSON.stringify(saved))
+  const gateway = await readPiConfig('codex')
+  assert.deepEqual(gateway?.model.cost, prices)
+  assert.equal(gateway?.costFor('gpt-5.4').cacheRead, 0)
   await writeFile(join(dir, 'config.toml'), settings.replace('gateway.json', 'missing.json'))
   await assert.rejects(importPiConfig('codex'), /模型目录/)
   assert.deepEqual((await readPiConfig('codex'))?.importedModels.map(item => item.id), ['relay/test'])

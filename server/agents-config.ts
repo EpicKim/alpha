@@ -800,7 +800,7 @@ export async function readCatalog(): Promise<Catalog> {
   throw new Error('Pi 配置无效，请检查 pi.json。')
 }
 
-export async function readPiConfig(source?: SourceId, nodeModel?: string): Promise<(PiConfig & { contextWindowFor: (id: string) => number }) | null> {
+export async function readPiConfig(source?: SourceId, nodeModel?: string): Promise<(PiConfig & { contextWindowFor: (id: string) => number; costFor: (id: string) => Model<WireApi>['cost'] }) | null> {
   const catalog = await readCatalog()
   if (nodeModel) {
     const options = catalog.configs.map(entry => ({ source: entry.source, ...providerModels(entry) }))
@@ -814,17 +814,24 @@ export async function readPiConfig(source?: SourceId, nodeModel?: string): Promi
   // Input modalities describe the saved model, not every enabled model.
   const provider = config.model.api === 'openai-codex-responses' ? 'openai-codex' : config.model.api === 'anthropic-messages' ? 'anthropic' : 'openai'
   const catalogModels = getModels(provider)
+  const nativeFor = (id: string) => catalogModels.find(entry => entry.id === id && entry.baseUrl.replace(/\/+$/, '') === config.model.baseUrl.replace(/\/+$/, ''))
+  const costFor = (id: string) => {
+    const native = nativeFor(id)
+    if (native) return native.cost
+    // Unknown subscription models use a template whose prices belong to another model.
+    if (provider !== 'openai-codex' && id === config.model.id && config.model.cost) return config.model.cost
+    return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+  }
   const contextWindowFor = (id: string) => {
     const advertised = config.importedModels.find(entry => entry.id === id)?.contextWindow
-    const native = catalogModels.find(entry => entry.id === id && entry.baseUrl.replace(/\/+$/, '') === config.model.baseUrl.replace(/\/+$/, ''))
-    return positiveWindow(advertised) ?? native?.contextWindow ??
+    return positiveWindow(advertised) ?? nativeFor(id)?.contextWindow ??
       (config.model.id === id ? positiveWindow(config.model.contextWindow) : undefined) ?? defaultContextWindow
   }
-  const model: PiConfig['model'] = { ...config.model, contextWindow: contextWindowFor(defaultId),
+  const model: PiConfig['model'] = { ...config.model, cost: costFor(defaultId), contextWindow: contextWindowFor(defaultId),
     ...(defaultId !== config.model.id && { id: defaultId, name: defaultId,
       input: catalogModels.find(item => item.id === defaultId)?.input ?? ['text'] }) }
-  if (!('accountId' in config)) return { ...config, model, contextWindowFor }
+  if (!('accountId' in config)) return { ...config, model, costFor, contextWindowFor }
   const session = subscriptionSession(await codexAuth())
   if (session.accountId !== config.accountId) throw new Error('Codex 登录账号已切换，请重新导入配置。')
-  return { ...config, model, contextWindowFor, key: session.token }
+  return { ...config, model, costFor, contextWindowFor, key: session.token }
 }
