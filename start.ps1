@@ -1,6 +1,5 @@
 $ErrorActionPreference = 'Stop'
 $node = (Get-Command node.exe).Source
-$electron = (Get-Item -LiteralPath (Join-Path $PSScriptRoot 'node_modules\electron\dist\electron.exe')).FullName
 $entry = Join-Path $PSScriptRoot 'server\index.ts'
 $logDir = Join-Path $PSScriptRoot 'output\launcher'
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
@@ -21,6 +20,11 @@ function Get-Listener {
 $lock = [IO.File]::Open((Join-Path $logDir 'start.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
 Push-Location -LiteralPath $PSScriptRoot
 try {
+    # Electron installs its runtime on first use and prints the path last.
+    $electron = & $node -p "require('electron')" | Select-Object -Last 1
+    if ($LASTEXITCODE -ne 0 -or !$electron -or !(Test-Path -LiteralPath $electron -PathType Leaf)) {
+        throw 'Could not resolve the Electron executable.'
+    }
     $old = @(Get-Listener)
     if ($old.Count) {
         $service = Get-CimInstance Win32_Process -Filter "ProcessId = $($old[0])"
