@@ -6,6 +6,7 @@ import test from 'node:test'
 import { getModel, type AssistantMessage, type ToolResultMessage } from '@mariozechner/pi-ai'
 import type { ManagerChat, ManagerMessage } from '../shared/manager'
 import { normalModelHistory, subagentHistory } from './model-history'
+import { saveAttachments } from './chat-attachments'
 import { describeContext } from './context-window'
 import { forkContext } from './team-context'
 import { Store } from './store'
@@ -152,4 +153,72 @@ test('fork lookback includes reports only from the owning turns, regardless of c
   assert.doesNotMatch(JSON.stringify(forkContext(wire, 1)), /proof-older|proof-archived/)
   assert.match(JSON.stringify(forkContext(wire, 2)), /proof-older/)
   assert.doesNotMatch(JSON.stringify(forkContext(wire, 2)), /proof-archived/)
+})
+
+test('native final answers preserve signatures only for the same visible reply and recipient', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'alpha-final-'))
+  const store = new Store(directory, [])
+  t.after(async () => { store.close(); await rm(directory, { recursive: true, force: true }) })
+  const model = getModel('openai', 'gpt-4o')
+  const messages: ManagerMessage[] = [{ role: 'assistant', id: 'reply', text: 'done', createdAt: '' }]
+  const history = normalModelHistory(store, 'chat', '/repo', messages, () => 'user', [], { replyId: () => 'reply' })
+  const answer: AssistantMessage = { role: 'assistant', api: model.api, model: model.id, provider: model.provider,
+    content: [{ type: 'text', text: 'done', textSignature: '{"v":1,"id":"msg_original","phase":"final_answer"}' }],
+    usage: { input: 1, output: 1, totalTokens: 2, cacheRead: 0, cacheWrite: 0, cost: { input: 0, output: 0, total: 0, cacheRead: 0, cacheWrite: 0 } },
+    stopReason: 'stop', timestamp: 1 }
+  const read = (recipient = 'recipient') => history.replay(recipient, model, { messages: [] })
+  history.record('recipient', answer, [], value => value.replace('original', 'hidden'))
+  assert.doesNotMatch(JSON.stringify(read()), /textSignature/)
+  messages[0].text = 'redacted'
+  history.record('recipient', answer, [], value => value.replace('done', 'redacted'))
+  assert.doesNotMatch(JSON.stringify(read()), /textSignature/, 'a redacted final must not retain its original signature')
+  messages[0].text = 'done'
+  history.record('recipient', answer, [], value => value)
+  assert.deepEqual(read(), [answer])
+  messages[0].text = '中文'.repeat(1000)
+  const chinese = { ...answer, content: [{ ...answer.content[0], type: 'text' as const, text: messages[0].text }] }
+  history.record('zh', chinese, [], value => value)
+  const small = { ...model, contextWindow: 4096, maxTokens: 2048 }
+  assert.ok(JSON.stringify(history.replay('zh', small, { messages: [] })).includes('msg_original'), 'charge UTF-8 text only once')
+  messages[0].text = 'done'
+  assert.doesNotMatch(JSON.stringify(read('other')), /textSignature/)
+  messages[0].text = 'updated'
+  assert.doesNotMatch(JSON.stringify(read()), /textSignature|done/)
+  store.forgetModelSteps('chat', ['reply'])
+  messages[0].text = 'done'
+  assert.doesNotMatch(JSON.stringify(read()), /textSignature/)
+})
+
+test('tool history leaves room for appends after overflow and keeps the same complete prefix', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'alpha-window-'))
+  const store = new Store(directory, [])
+  t.after(async () => { store.close(); await rm(directory, { recursive: true, force: true }) })
+  const append = (timestamp: number) => store.saveModelStep('chat', 'user', '/repo', 'model', 5000, JSON.stringify([{ timestamp }]))
+  const read = (budget = 40000) => store.modelSteps('chat', ['user'], '/repo', 'model', budget)
+    .steps.get('user')?.map(batch => batch[0].timestamp)
+  for (let i = 1; i <= 9; i++) append(i)
+  assert.deepEqual(read(), [4, 5, 6, 7, 8, 9])
+  assert.deepEqual(read(31000), [4, 5, 6, 7, 8, 9])
+  append(10)
+  assert.deepEqual(read(39800), [4, 5, 6, 7, 8, 9, 10])
+  assert.deepEqual(read(65000), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+  assert.deepEqual(read(50000), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 'discard an obsolete cut after the budget grows')
+  store.forgetModelSteps('chat', ['user'])
+  for (let i = 1; i <= 9; i++) append(i)
+  assert.deepEqual(read(34000), [5, 6, 7, 8, 9])
+  assert.deepEqual(read(31000), [5, 6, 7, 8, 9], 'a tighter budget must not restore trimmed batches')
+})
+
+test('re-uploading the same file does not restore attachments across workspace or turn boundaries', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'alpha-attachment-window-'))
+  const store = new Store(directory, [])
+  t.after(async () => { store.close(); await rm(directory, { recursive: true, force: true }) })
+  const attachments = saveAttachments([{ name: 'file.txt', type: 'text/plain', data: 'YWJj' }], store, [])!
+  const user = (id: string, workspacePath = '/repo'): ManagerMessage => ({ id, role: 'user', workspacePath, text: id, createdAt: '' })
+  const read = (messages: ManagerMessage[]) => normalModelHistory(store, 'chat', '/repo', messages, () => 'now', [], {
+    replyId: () => 'reply', attachments, workspacePath: '/repo',
+  }).replay('model', getModel('openai', 'gpt-4o'), { messages: [] }).map(m => Array.isArray(m.content))
+  const upload = { ...user('first'), attachments }
+  assert.deepEqual(read([upload, user('other', '/other'), { ...user('last'), attachments }]), [false, false, true])
+  assert.deepEqual(read([upload, ...Array.from({ length: 5 }, (_, i) => user(String(i)))]), Array(6).fill(false))
 })

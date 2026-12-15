@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { Context, Usage } from '@mariozechner/pi-ai'
 import type { ContextItem, ContextKind, ContextSnapshot } from '../shared/context-window'
 
@@ -89,4 +89,54 @@ export function applyUsage(snapshot: ContextSnapshot, usage: Usage): ContextSnap
     return { ...item, tokens }
   })
   return { ...snapshot, used, measured: true, cacheRead: usage.cacheRead, items }
+}
+
+// Compare Pi's serialized inputs, before any WebSocket delta is applied. Keep
+// only digests in memory and advance the baseline on successful responses.
+const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value) ?? '').digest('base64url')
+const lastInputs = new Map<string, { session: string; system: string; tools: string; settings: string; messages: string[] }>()
+
+// Pi moves the ephemeral breakpoint to the latest message, wrapping plain
+// text in a block when needed. Ignore just this transport metadata, never
+// fields with the same name inside a tool payload.
+function messageDigest(message: { content?: unknown } | null) {
+  if (!Array.isArray(message?.content)) return digest(message)
+  const blocks = message.content.map(block => {
+    if (block?.cache_control?.type !== 'ephemeral') return block
+    const { cache_control: _control, ...content } = block
+    return content
+  })
+  const [only] = blocks
+  const content = blocks.length === 1 && only?.type === 'text' && Object.keys(only).length === 2 && typeof only.text === 'string'
+    ? only.text : blocks
+  return digest({ ...message, content })
+}
+
+export function capturePrefix(chat: string, session: string, payload: unknown) {
+  if (!payload || typeof payload !== 'object') return
+  const data = payload as Record<string, unknown>
+  const items = data.input ?? data.messages
+  if (!Array.isArray(items)) return
+  const first = items[0]
+  const inline = first?.role === 'system' || first?.role === 'developer'
+  const next = {
+    session, system: digest([data.instructions, data.system, inline ? first : undefined]),
+    tools: digest(data.tools),
+    settings: digest([data.reasoning, data.reasoning_effort, data.thinking, data.output_config,
+      data.enable_thinking, data.chat_template_kwargs, data.tool_choice]),
+    messages: (inline ? items.slice(1) : items).map(messageDigest),
+  }
+  return (): ContextSnapshot['prefixChange'] => {
+    const previous = lastInputs.get(chat)
+    lastInputs.delete(chat)
+    lastInputs.set(chat, next)
+    if (lastInputs.size > 64) lastInputs.delete(lastInputs.keys().next().value!)
+    if (!previous) return
+    if (previous.session !== session) return 'route'
+    if (previous.system !== next.system) return 'system'
+    if (previous.tools !== next.tools) return 'tools'
+    if (previous.settings !== next.settings) return 'settings'
+    const index = previous.messages.findIndex((hash, i) => hash !== next.messages[i])
+    return index < 0 ? 'unchanged' : index + 1
+  }
 }

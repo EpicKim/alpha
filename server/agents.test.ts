@@ -17,6 +17,8 @@ import { workspaceTools } from './agents-tools.js'
 import { assistantText, redactKeys } from './agents-output.js'
 import { InputRequired } from './clarification.js'
 import { Store } from './store'
+import { normalModelHistory } from './model-history'
+import type { ManagerMessage } from '../shared/manager'
 import { replyLanguageKey } from '../shared/alpha-settings'
 import { alphaControlTool } from './alpha-control'
 import { setSettingEnabled } from './switch-settings'
@@ -1211,4 +1213,44 @@ for (const workspaceBound of [false, true]) test(`new project handoff from ${wor
     assert.ok(requests.every(item => item.tools.includes('alpha_control')))
     assert.ok(requests.every(item => !/工作区 Agent，名称为|the primary agent/.test(item.instructions)))
   } finally { await manager.shutdown(); runner.cancelAll(); store.close() }
+})
+
+test('Responses keeps prior wire input, signed final messages and cache routing across turns', async t => {
+  const dir = await fixtureDir(t)
+  setEnv(t, { ALPHA_DATA_DIR: dir })
+  const store = new Store(dir, [])
+  t.after(() => store.close())
+  const id = 'prefix-model'
+  await writeFile(join(dir, 'pi.json'), JSON.stringify({ version: 2, defaultSource: 'codex', configs: [{
+    version: 1, source: 'codex', importedModels: [{ id, efforts: [] }], key: 'fixture-key', thinkingLevel: 'off',
+    model: { id, name: id, api: 'openai-responses', provider: 'openai', baseUrl: 'http://127.0.0.1:5566/test-model/v1',
+      reasoning: false, input: ['text'], contextWindow: 128000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
+  }] }))
+  const bodies: { input: { id?: string; phase?: string }[]; prompt_cache_key: string }[] = []
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    bodies.push(JSON.parse(String(init.body)))
+    const item = { type: 'message', id: 'msg_native_' + bodies.length, phase: 'final_answer', role: 'assistant',
+      content: [{ type: 'output_text', text: 'answer' }] }
+    const events = [{ type: 'response.output_item.added', item }, { type: 'response.output_item.done', item },
+      { type: 'response.completed', response: { status: 'completed', usage: { input_tokens: 3000, output_tokens: 1 } } }]
+    return new Response(events.map(event => 'data: ' + JSON.stringify(event) + '\n\n').join(''),
+      { headers: { 'content-type': 'text/event-stream' } })
+  })
+  const previous: ManagerMessage[] = []
+  const changes: unknown[] = []
+  const live: LiveManager = { onContext: snapshot => { if (snapshot.measured) changes.push(snapshot.prefixChange) } }
+  for (const user of ['one', 'two', 'three']) {
+    const replyId = user + '-reply'
+    const history = normalModelHistory(store, 'chat', dir, previous, () => user, [], { replyId: () => replyId })
+    const answer = await liveManager.run(live, () => executeManagerTask('pi', user, dir, AbortSignal.timeout(5000), {
+      chatId: 'chat', browserTools: [], desktopFactory: () => [], history,
+    }))
+    previous.push({ role: 'user', id: user, text: user, createdAt: '' }, { role: 'assistant', id: replyId, text: answer, createdAt: '' })
+  }
+  assert.ok(bodies[0].prompt_cache_key)
+  assert.equal(new Set(bodies.map(item => item.prompt_cache_key)).size, 1)
+  assert.equal(bodies[1].input.at(-2)?.id, 'msg_native_1')
+  assert.equal(bodies[1].input.at(-2)?.phase, 'final_answer')
+  assert.deepEqual(bodies[2].input.slice(0, bodies[1].input.length), bodies[1].input)
+  assert.deepEqual(changes.slice(1), ['unchanged', 'unchanged'])
 })

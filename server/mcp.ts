@@ -136,7 +136,7 @@ export async function withMcpTools<T>(target: 'manager' | McpSubagentTarget | un
       if (entry.status === 'rejected') unavailable.push(configs[i].name)
       else tools.push(...entry.value.tools.map(tool => agentTool(configs[i], tool, entry.value.client, signal)))
     })
-    return await run(tools, unavailable)
+    return await run(tools.sort((a, b) => a.name.localeCompare(b.name)), unavailable.sort())
   } finally {
     await Promise.allSettled(connections.flatMap(entry => entry.status === 'fulfilled' ? [entry.value.close()] : []))
   }

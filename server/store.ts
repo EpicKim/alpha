@@ -920,32 +920,64 @@ export class Store {
     return new Set(rows.flatMap(({ receipt }) => typeof receipt === 'string' && receipt.startsWith(prefix) ? [receipt.slice(prefix.length)] : []))
   }
 
-  saveModelStep(chat: string, userId: string, workspace: string, recipient: string, cost: number, body: string) {
+  saveModelStep(chat: string, userId: string, workspace: string, recipient: string, cost: number, body: string, kind: 'tools' | 'answer' = 'tools') {
     this.db.prepare('INSERT INTO manager_model_steps (chat,user_id,workspace,recipient,cost,body) VALUES (?,?,?,?,?,?)')
-      .run(chat, userId, workspace, recipient, cost, body)
+      .run(chat, userId, workspace, kind === 'answer' ? 'answer:' + recipient : recipient, cost, body)
   }
 
-  modelSteps(chat: string, userIds: string[], workspace: string, recipient: string, budget: number) {
+  // Keep a cut between complete batches across requests. Only row numbers are
+  // cached here. Every read still checks chat, workspace, recipient and owners.
+  private historyCuts = new Map<string, { first: number; budget: number }>()
+
+  modelSteps(chat: string, userIds: string[], workspace: string, recipient: string, budget: number, kind: 'tools' | 'answer' = 'tools') {
     const steps = new Map<string, Message[][]>()
     let omitted = false
     if (!userIds.length) return { steps, omitted, remaining: budget }
     // Select sizes first. A large image from an older turn must not be materialized to enforce the budget.
-    // Old and new rows store UTF-16 lengths less base64. Add UTF-8 expansion at read time.
-    // SQLite counts Unicode code points, which gives a conservative extra byte for surrogate pairs.
-    const rows = this.db.prepare(`SELECT rowid, user_id, cost + octet_length(body) - length(body) AS cost,
+    // Tool batches need UTF-8 expansion over their stored UTF-16 lengths. For
+    // answers we already store the byte cost beyond the public transcript.
+    const cost = kind === 'answer' ? 'cost' : 'cost + octet_length(body) - length(body)'
+    const rows = this.db.prepare(`SELECT rowid, user_id, ${cost} AS cost,
       octet_length(body) AS size FROM manager_model_steps
       WHERE chat=? AND workspace=? AND recipient=? AND user_id IN (SELECT value FROM json_each(?))
-      ORDER BY rowid DESC`).iterate(chat, workspace, recipient, JSON.stringify(userIds))
+      ORDER BY rowid DESC`).iterate(chat, workspace, kind === 'answer' ? 'answer:' + recipient : recipient, JSON.stringify(userIds))
     const fetch = this.db.prepare('SELECT body FROM manager_model_steps WHERE rowid=?')
-    let bytesLeft = 12 * 1024 * 1024
+    const key = JSON.stringify([chat, workspace, recipient])
+    const limit = budget
+    const byteLimit = 12 * 1024 * 1024
+    let bytesLeft = byteLimit
+    let cut = kind === 'tools' ? this.historyCuts.get(key) : undefined
+    if (cut && limit > cut.budget * 1.25) {
+      this.historyCuts.delete(key)
+      cut = undefined
+    }
+    const selected = []
     for (const row of rows) {
       // Keep a contiguous suffix. Skipping a newer read could present an obsolete value as the latest.
+      if (cut && Number(row.rowid) < cut.first) {
+        omitted = true
+        break
+      }
       if (Number(row.cost) > budget || Number(row.size) > bytesLeft) {
         omitted = true
+        if (kind === 'tools' && limit >= 32000 && selected.length > 1) {
+          // Free a quarter of the window at once rather than losing a batch
+          // on every append. Always retain the newest batch if it fits.
+          while (selected.length > 1 && (budget < limit / 4 || bytesLeft < byteLimit / 4)) {
+            const dropped = selected.pop()!
+            budget += Number(dropped.cost)
+            bytesLeft += Number(dropped.size)
+          }
+          this.historyCuts.set(key, { first: Number(selected.at(-1)!.rowid), budget: limit })
+          if (this.historyCuts.size > 256) this.historyCuts.delete(this.historyCuts.keys().next().value!)
+        }
         break
       }
       budget -= Number(row.cost)
       bytesLeft -= Number(row.size)
+      selected.push(row)
+    }
+    for (const row of selected) {
       const id = String(row.user_id)
       const list = steps.get(id) ?? []
       list.push(decode<Message[]>(fetch.get(row.rowid)!))
@@ -973,8 +1005,13 @@ export class Store {
   }
 
   forgetModelSteps(chat: string, removed: string[]) {
+    this.resetHistoryCuts(chat)
     this.db.prepare('DELETE FROM manager_model_steps WHERE chat=? AND user_id IN (SELECT value FROM json_each(?))')
       .run(chat, JSON.stringify(removed))
+  }
+
+  private resetHistoryCuts(chat: string) {
+    for (const key of this.historyCuts.keys()) if (JSON.parse(key)[0] === chat) this.historyCuts.delete(key)
   }
 
   deleteChat(id: string) {
@@ -983,6 +1020,7 @@ export class Store {
       WHERE c.id = ? AND r.status IN ('running', 'queued', 'waiting') LIMIT 1`).get(this.sessionStatuses(), id)
     if (activeRun) throw new HttpError(409, '请先暂停正在执行的工作流，再删除对话。')
     this.db.prepare('DELETE FROM manager_context_text WHERE chat = ?').run(id)
+    this.resetHistoryCuts(id)
     this.db.prepare('DELETE FROM manager_model_steps WHERE chat = ?').run(id)
     this.db.prepare('DELETE FROM manager_chats WHERE id = ?').run(id)
   }

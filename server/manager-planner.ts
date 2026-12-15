@@ -423,14 +423,14 @@ export async function prepareNormalTurn({ messages, discovery, runs, memory, sig
     .filter(message => message.role === 'user').map(message => message.id)
   const historySummary = compacted.memory?.text
   const linked = linkedRuns(messages, runs)
-  const prior = { historySummary, runs: linked.map(runSummary) }
-  const input = historySummary || linked.length
-    ? '历史对话与运行记录（产物的相对路径以对应运行的 directory 为准）\n' + JSON.stringify(prior) + '\n\n本轮用户消息\n' + lastUser.text
+  const historyHeader = historySummary && JSON.stringify({ historySummary })
+  const input = linked.length
+    ? '历史对话与运行记录（产物的相对路径以对应运行的 directory 为准）\n' + JSON.stringify({ runs: linked.map(runSummary) }) + '\n\n本轮用户消息\n' + lastUser.text
     : lastUser.text
   const context: WorkflowContext = { available: discovery.agents.filter(item => item.available),
     selectedSource: discovery.selectedSource, configs: discovery.configs, runs: linked, lastUserText: lastUser.text,
     messages: [...compacted.recent], historySummary }
-  return { input, historyMessages, archivedUserIds, ...workflowCreation(context) }
+  return { input, historyHeader, historyMessages, archivedUserIds, ...workflowCreation(context) }
 }
 
 export async function planTurn({ execution, acceptSteering, attachmentContent, messages, memory, saveMemory, discovery, runs, signal, onActivity, workspacePath, workflows = [], selectedWorkflowId }: Request & { execution: ManagerExecution }): Promise<PlannerDecision> {

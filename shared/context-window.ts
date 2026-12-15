@@ -14,6 +14,7 @@ export interface ContextSnapshot {
   used: number
   measured: boolean
   cacheRead?: number
+  prefixChange?: 'route' | 'system' | 'tools' | 'settings' | 'unchanged' | number
   items: ContextItem[]
 }
 

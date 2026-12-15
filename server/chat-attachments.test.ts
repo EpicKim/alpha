@@ -249,6 +249,8 @@ test('normal alpha answers or uses tools in one Pi session, and selected workflo
   manager.send('chat', 'two', '再读一下 answer.txt', workspace, undefined, true)
   assert.equal((await ready()).messages.at(-1)?.text, '读到了文件。')
   assert.equal(requests.length, 3)
+  const initialMessages = JSON.parse(requests[0]).messages
+  assert.deepEqual(JSON.parse(requests[1]).messages.slice(0, initialMessages.length), initialMessages)
   const afterRead = JSON.parse(requests[2]).messages
   assert.match(requests[1], /附件里写的是珊瑚/)
   assert.equal(afterRead.at(-2).tool_calls[0].function.name, 'read')
@@ -268,6 +270,7 @@ test('normal alpha answers or uses tools in one Pi session, and selected workflo
   assert.equal(created.workflowSave, 'saved')
   assert.equal(store.workflow(created.workflowId!).workspacePath, await realpath(workspace))
   assert.equal(requests.length, 5)
+  assert.deepEqual(JSON.parse(requests[3]).messages.slice(0, afterRead.length), afterRead)
   const replay = JSON.parse(requests[3]).messages.filter((message: { role: string }) => message.role === 'tool')
   assert.equal(replay.filter((item: { tool_call_id: string }) => item.tool_call_id === afterRead.at(-1).tool_call_id).length, 1)
   assert.match(JSON.stringify(replay), /来自工具的答案/)
@@ -310,6 +313,7 @@ test('normal alpha answers or uses tools in one Pi session, and selected workflo
   assert.ok(summaryRequests.every(body => !body.includes('来自工具的答案')))
   assert.match(requests.at(-1)!, /来自工具的答案/)
 
+  const summarizedInput = JSON.parse(requests.at(-1)!).messages
   const reopened = new Store(directory, [])
   const reopenedRunner = new Runner(reopened, executeAgent)
   const restored = new Manager(reopened, reopenedRunner)
@@ -319,6 +323,8 @@ test('normal alpha answers or uses tools in one Pi session, and selected workflo
     restored.send('chat', 'restored', '继续查证', workspace, undefined, true)
     await ready(restored)
     const messages = JSON.parse(requests.at(-1)!).messages
+    // The linked run list changes after reopen. Only the current input should differ.
+    for (const [index, item] of summarizedInput.slice(0, -1).entries()) assert.deepEqual(messages[index], item)
     const evidence = messages.filter((message: { role: string; tool_call_id?: string }) =>
       message.role === 'tool' && message.tool_call_id === afterRead.at(-1).tool_call_id)
     assert.equal(evidence.length, 1)

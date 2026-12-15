@@ -1,8 +1,9 @@
 import { codeSnapshot, changedCode } from './turn-review.js'
 import { workspaceAgentName } from '../shared/workspace'
 import { createHash, randomUUID } from 'node:crypto'
-import { describeContext, applyUsage } from './context-window'
+import { describeContext, applyUsage, capturePrefix } from './context-window'
 import type { ContextSnapshot } from '../shared/context-window'
+import { markInternalMessage } from './message-source'
 import type { NormalModelHistory } from './model-history'
 import { shareSequentialTools, type StartSubagent } from './subagents.js'
 import type { AttachmentBlock } from './chat-attachments'
@@ -458,6 +459,7 @@ async function promptPi(prompt: string | (() => string), signal: AbortSignal, sy
   let withoutDesktop = withToolInstructions(systemPrompt, tools)
   tools = [...tools, ...desktop]
   let requestSnapshot: ContextSnapshot | undefined
+  let comparePrefix: ReturnType<typeof capturePrefix>
   let omitHistory = false
   const instance = new Agent({
     sessionId: sessionFor(recipientId(initial, selection.model)),
@@ -498,17 +500,27 @@ async function promptPi(prompt: string | (() => string), signal: AbortSignal, sy
           })
           recorder.onContext(requestSnapshot, true)
         }
-        return streamSimple(selected.model, context, { ...streamOptions, apiKey: next.key,
-          sessionId: sessionFor(recipient),
+        const sessionId = sessionFor(recipient)
+        comparePrefix = undefined
+        return streamSimple(selected.model, context, { ...streamOptions, apiKey: next.key, sessionId,
+          onPayload: async (payload, model) => {
+            const updated = await streamOptions?.onPayload?.(payload, model)
+            if (requestSnapshot && options.chatId)
+              comparePrefix = capturePrefix(options.chatId, sessionId, updated === undefined ? payload : updated)
+            return updated
+          },
           reasoning: selected.thinkingLevel === 'off' ? undefined : selected.thinkingLevel })
       }
       if (!options.history && !live.reportHistory) return open(current)
-      const withoutHistory = () => open({ ...current, systemPrompt: current.systemPrompt + '\n历史记录因容量限制已省略，涉及先前工具结果时请重新查证。' })
+      const header = options.history?.header
+      const prefix = header ? [markInternalMessage({ role: 'user' as const, content: header, timestamp: 0 })] : []
+      const active = prefix.length ? { ...current, messages: [...prefix, ...current.messages] } : current
+      const withoutHistory = () => open({ ...active, systemPrompt: current.systemPrompt + '\n历史记录因容量限制已省略，涉及先前工具结果时请重新查证。' })
       if (omitHistory) return withoutHistory()
-      const reports = live.reportHistory?.replay(recipient, selected.model, current) ?? []
-      const previous = options.history?.replay(recipient, selected.model, current, reports) ?? reports.map(report => report.message)
-      if (!previous.length) return open(current)
-      const first = open({ ...current, messages: [...previous, ...current.messages] })
+      const reports = live.reportHistory?.replay(recipient, selected.model, active) ?? []
+      const previous = options.history?.replay(recipient, selected.model, active, reports) ?? reports.map(report => report.message)
+      if (!previous.length) return open(active)
+      const first = open({ ...current, messages: [...prefix, ...previous, ...current.messages] })
       return retryHistoryOverflow(selected.model, first, streamOptions?.signal, () => {
         const latest = live.choice
         if ((latest?.source ?? initial.source) !== source || (latest ? latest.model || next.model.id : selection.model.id) !== id)
@@ -529,6 +541,10 @@ async function promptPi(prompt: string | (() => string), signal: AbortSignal, sy
   const stopRecording = (history || recorder?.onContext) && instance.subscribe(event => {
     if (requestSnapshot && event.type === 'message_end' && event.message.role === 'assistant') {
       const counted = applyUsage(requestSnapshot, event.message.usage)
+      if (event.message.stopReason !== 'error' && event.message.stopReason !== 'aborted') {
+        const prefixChange = comparePrefix?.()
+        if (prefixChange) counted.prefixChange = prefixChange
+      }
       if (counted.measured) recorder?.onContext?.(counted, false)
       requestSnapshot = undefined
     }

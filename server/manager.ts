@@ -551,7 +551,7 @@ export class Manager {
       const removedContextOwners = removed.filter(item => item.role === 'assistant')
         .flatMap(item => [item.id, ...(item.subagents ?? []).map(run => run.subagentId)])
       this.store.forgetContextText(id, removedContextOwners)
-      this.store.forgetModelSteps(id, removedUsers)
+      this.store.forgetModelSteps(id, removed.map(item => item.id))
       this.store.saveChat(next)
       return { chat: next, message, selected, cancellations, withdraw }
     })
@@ -767,8 +767,11 @@ export class Manager {
             return direct
           }
           acceptSteering(direct.kind === 'normal' ? direct.onSteer : undefined)
+          const attachments = recentAttachments(chat.messages)
           const history = direct.kind === 'normal'
-            ? normalModelHistory(this.store, chat.id, cwd, direct.historyMessages, () => userId, direct.archivedUserIds) : undefined
+            ? normalModelHistory(this.store, chat.id, cwd, direct.historyMessages, () => userId, direct.archivedUserIds, {
+              replyId: () => message.id, header: direct.historyHeader, workspacePath: requestUser.workspacePath, attachments,
+            }) : undefined
           const preferences = this.store.clientPreferences
           const languageForReply = replyLanguage(preferences[replyLanguageKey(scope)])
           const output = await withFileAccess(chat.id, turn.requestId, () => this.executeDirect('pi', direct.input, cwd, signal, {
@@ -784,7 +787,7 @@ export class Manager {
               appendText(message, noticeLanguage === 'en' ? 'I’ll review the changes now.\n\n' : '我现在开始审查本轮改动。\n\n')
               saveProgress()
             }),
-            onActivity, onText, attachmentContent: attachmentBlocks(this.store, recentAttachments(chat.messages)),
+            onActivity, onText, attachmentContent: attachmentBlocks(this.store, attachments),
           }), () => this.store.permissionMode)
           const created = direct.kind === 'normal' ? direct.getCreated() : undefined
           const question = !created && chat.workspacePath ? replyQuestion(output) : undefined

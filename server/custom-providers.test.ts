@@ -124,7 +124,9 @@ test('refreshing a provider rejects a concurrent configuration change', async t 
   let releaseRefresh!: () => void
   const refreshGate = new Promise<void>(resolve => { releaseRefresh = resolve })
   let calls = 0
-  t.mock.method(globalThis, 'fetch', async () => {
+  t.mock.method(globalThis, 'fetch', async (url: URL) => {
+    // Capability probes during the initial save are not model list refreshes.
+    if (url.searchParams.has('client_version')) return Response.json({ models: [] })
     calls++
     if (calls === 2) {
       refreshStarted = true

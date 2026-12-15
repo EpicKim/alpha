@@ -126,6 +126,17 @@ function Trend({ values, count }: { values: number[]; count: number }) {
     </svg><span>{count}{t(' 次请求', ' requests')}</span></footer>
 }
 
+function prefixNote(change: NonNullable<ContextSnapshot['prefixChange']>) {
+  if (typeof change === 'number') return t(`第 ${change} 条输入发生变化`, `Input item ${change} changed`)
+  return {
+    route: t('模型或账号已切换', 'Model or account changed'),
+    system: t('系统提示词已变化', 'System prompt changed'),
+    tools: t('工具定义已变化', 'Tool definitions changed'),
+    settings: t('请求设置已变化', 'Request settings changed'),
+    unchanged: t('与上次请求前缀一致', 'Previous input prefix preserved'),
+  }[change]
+}
+
 function ContextDetails({ snapshot, history, cache, previous, inspect }: {
   snapshot: ContextSnapshot; history: ReplyContext[]; cache?: ContextCache; previous: boolean; inspect: Inspect
 }) {
@@ -152,7 +163,7 @@ function ContextDetails({ snapshot, history, cache, previous, inspect }: {
         <p>{t('已用 ', 'Used ')}{percent(snapshot)}{t(' · 剩余 ', ' · remaining ')}{num(groups.free!)} token</p></div>
       <div className={previous ? 'ctx-previous-cache' : undefined}><label>{t('提示词缓存', 'Prompt cache')}</label><strong>{cache ? cachePercent(cache) : '—'}</strong>{cache && <span>{t(' 命中', ' hit rate')}</span>}
         <div className="ctx-cache-track"><i style={{ width: cache ? cachePercent(cache) : '0%' }} /></div>
-        <p>{cacheNote}</p></div>
+        <p>{cacheNote}</p>{!previous && snapshot.prefixChange && <p>{prefixNote(snapshot.prefixChange)}</p>}</div>
     </div>
     <WindowMap snapshot={snapshot} grid={grid} inspect={inspect} />
     <div className="ctx-map-footer"><div className="ctx-legend">{kinds.filter(k => groups[k]).map(k => <span key={k} style={color(k)}>

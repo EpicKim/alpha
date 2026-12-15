@@ -5,6 +5,7 @@ import { rootAgentAddress } from './team-context'
 import { markInternalMessage } from './message-source'
 import { subagentReport } from './subagents'
 import type { ManagerChat, ManagerMessage } from '../shared/manager'
+import { attachmentBlocks, recentAttachments } from './chat-attachments'
 import type { Store } from './store'
 
 function historyBudget(model: Model<Api>, context: Context) {
@@ -65,10 +66,28 @@ export function subagentHistory(store: Store, chat: ManagerChat, workspace: stri
 
 export type SubagentHistory = ReturnType<typeof subagentHistory>
 
-// User turns and final answers already live in manager_chats. Store the native tool batches
-// separately, so the public transcript stays small and contains no private tool payloads.
-export function normalModelHistory(store: Store, chat: string, cwd: string, previous: ManagerMessage[], userId: () => string, archivedUserIds: string[] = []) {
+// Native final messages are scoped separately from tool batches. They can only
+// replace an identical public answer and are never replayed after compaction.
+function answerText(message: AssistantMessage) {
+  return message.content.filter(part => part.type === 'text').map(part => part.text).join('\n').trim()
+}
+
+export function normalModelHistory(store: Store, chat: string, cwd: string, previous: ManagerMessage[], userId: () => string,
+  archivedUserIds: string[] = [], options?: { replyId: () => string; header?: string; workspacePath?: string; attachments?: ManagerMessage['attachments'] }) {
+  // Recreate attachment blocks only while the same files are still in scope.
+  const attachments = new Map<string, ReturnType<typeof attachmentBlocks>>()
+  if (options?.attachments?.length) {
+    // recentAttachments includes the current user in its six-turn window.
+    // Re-uploaded content can have the same id on either side of a switch.
+    const candidates = previous.filter(item => item.role === 'user').slice(-5)
+    const users = candidates.slice(candidates.findLastIndex(item => item.workspacePath !== options.workspacePath) + 1)
+    for (const [index, user] of users.entries()) {
+      const refs = recentAttachments(users.slice(0, index + 1))?.filter(ref => options.attachments?.some(item => item.id === ref.id))
+      if (refs?.length) attachments.set(user.id, attachmentBlocks(store, refs))
+    }
+  }
   return {
+    header: options?.header,
     replay(recipient: string, model: Model<Api>, context: Context, reports: HistoricalReport[] = []) {
       const reportMessages = reports.map(report => report.message)
       const budget = historyBudget(model, context) - reportMessages.reduce((cost, message) => cost + Buffer.byteLength(JSON.stringify(message)) + 96, 0)
@@ -80,7 +99,9 @@ export function normalModelHistory(store: Store, chat: string, cwd: string, prev
       function select(remaining: number) {
         let first = previous.length
         while (first > 0) {
-          const cost = Buffer.byteLength(previous[first - 1].text) + 96
+          const item = previous[first - 1]
+          const blocks = attachments.get(item.id)
+          const cost = Buffer.byteLength(item.text) + 96 + (blocks ? Buffer.byteLength(JSON.stringify(blocks)) : 0)
           if (cost > remaining) break
           remaining -= cost
           first--
@@ -91,8 +112,10 @@ export function normalModelHistory(store: Store, chat: string, cwd: string, prev
         return { recent, archived, replay }
       }
       let selection = select(budget)
+      let reservedNotice = false
       if (selection.replay.omitted && selection.replay.remaining < noticeCost) {
         if (budget < noticeCost) return reportMessages
+        reservedNotice = true
         selection = select(budget - noticeCost)
       }
       const { recent, archived, replay } = selection
@@ -115,11 +138,14 @@ export function normalModelHistory(store: Store, chat: string, cwd: string, prev
           byOwner.set(owner, group)
         }
       }
+      const answers = store.modelSteps(chat, recent.filter(item => item.role === 'assistant').map(item => item.id),
+        cwd, recipient, replay.remaining - (replay.omitted && !reservedNotice ? noticeCost : 0), 'answer').steps
       let streamedText = ''
       for (const message of recent) {
         const timestamp = Date.parse(message.createdAt) || 0
         if (message.role === 'user') {
-          history.push({ role: 'user', content: message.text, timestamp })
+          const blocks = attachments.get(message.id)
+          history.push({ role: 'user', content: blocks ? [{ type: 'text', text: message.text }, ...blocks] : message.text, timestamp })
           streamedText = ''
           for (const batch of replay.steps.get(message.id) ?? []) {
             history.push(...batch)
@@ -127,21 +153,28 @@ export function normalModelHistory(store: Store, chat: string, cwd: string, prev
             if (assistant.role === 'assistant')
               streamedText += assistant.content.filter(part => part.type === 'text').map(part => part.text).join('')
           }
-        } else if (message.text && message.text !== streamedText.trim()) {
-          history.push({ role: 'assistant', content: [{ type: 'text', text: message.text }],
+        } else if (message.text) {
+          const native = answers.get(message.id)?.at(-1)?.[0]
+          if (native?.role === 'assistant' && answerText(native) === message.text) history.push(native)
+          else if (message.text !== streamedText.trim()) history.push({ role: 'assistant', content: [{ type: 'text', text: message.text }],
             api: model.api, model: model.id, provider: model.provider, stopReason: 'stop', timestamp,
             usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
               cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } })
         }
         history.push(...byOwner.get(message.id) ?? [])
       }
-      if (replay.omitted)
-        history.push(markInternalMessage({ role: 'user', content: notice, timestamp: history.at(-1)?.timestamp ?? 0 }))
+      if (replay.omitted) {
+        const first = history[0]
+        history.splice(first?.role === 'user' ? 1 : 0, 0,
+          markInternalMessage({ role: 'user', content: notice, timestamp: first?.timestamp ?? 0 }))
+      }
       return history
     },
     record(recipient: string, message: AssistantMessage, results: ToolResultMessage[], redact: (value: string) => string) {
       const calls = message.content.filter(block => block.type === 'toolCall')
-      if (!calls.length || calls.length !== results.length ||
+      const final = !calls.length
+      if (final && (!options || !['stop', 'length'].includes(message.stopReason) || !answerText(message))) return
+      if (calls.length !== results.length ||
           !calls.every(call => results.some(result => result.toolCallId === call.id && result.toolName === call.name))) return
       // The native desktop approval and view token are for the current turn only.
       if (results.some(result => result.toolName === 'computer_use')) return
@@ -156,15 +189,19 @@ export function normalModelHistory(store: Store, chat: string, cwd: string, prev
           return value
         }
         const clean = redact(value)
-        if (clean !== value && (key.endsWith('Signature') || this.type === 'thinking')) invalidSignature = true
+        if (clean !== value && (final || key.endsWith('Signature') || this.type === 'thinking')) invalidSignature = true
         return clean
       })
       // Pixel input consumes far fewer model tokens than its base64 representation.
       if (invalidSignature) return
       const imageCount = imageBlocks.size
-      store.saveModelStep(chat, userId(), cwd, recipient, body.length - imageChars + 4000 * imageCount, body)
+      if (final) {
+        // The public text has already been charged to the history budget.
+        const cost = Buffer.byteLength(body) - Buffer.byteLength(answerText(message))
+        store.saveModelStep(chat, options!.replyId(), cwd, recipient, cost, body, 'answer')
+      } else store.saveModelStep(chat, userId(), cwd, recipient, body.length - imageChars + 4000 * imageCount, body)
     },
   }
 }
 
-export type NormalModelHistory = ReturnType<typeof normalModelHistory>
+export type NormalModelHistory = Omit<ReturnType<typeof normalModelHistory>, 'header'> & { header?: string }
