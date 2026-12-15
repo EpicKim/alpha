@@ -343,6 +343,67 @@ test('Windows targets a process image name and refuses paths or other apps', asy
   assert.equal(requests[1].frame?.windowId, 42)
 })
 
+function windowsSession(t: TestContext) {
+  const turn = new AbortController()
+  t.after(() => turn.abort())
+  const requests: Parameters<NonNullable<Deps['invokeWindows']>>[0][] = []
+  const [tool] = createWindowsDesktopTools(provider, true, turn.signal, {
+    async authorize() {},
+    async invoke(request) {
+      requests.push(request)
+      return { frame: reply(requests.length, request.app).frame!, image: 'iVBORw0KGgo1' }
+    },
+  })
+  const run = async (input: Record<string, unknown>) => viewOf(await tool.execute('test', { app: 'editor.exe', ...input } as never))
+  return { requests, run }
+}
+
+test('Windows keys support one chord, timed holds and single-use frames', async t => {
+  const { requests, run } = windowsSession(t)
+  let view = await run({ action: 'open' })
+  for (const [key, codes] of [['w', [87]], ['Shift+D', [16, 68]], ['Ctrl+Shift+S', [17, 16, 83]],
+    ['new', [17, 78]], ['tab', [9]], ['1', [49]], ['F12', [123]], ['alt+left', [18, 37]], ['space', [32]]] as const) {
+    const holdMs = key === 'w' ? 800 : undefined
+    const used = view
+    view = await run({ action: 'key', key, holdMs, view })
+    assert.deepEqual(requests.at(-1)?.codes, codes)
+    assert.equal(requests.at(-1)?.holdMs, holdMs)
+    await assert.rejects(run({ action: 'key', key, view: used }), /截图凭据/)
+  }
+})
+
+test('Windows pointer actions carry coordinates, modifiers, button and scroll units', async t => {
+  const { requests, run } = windowsSession(t)
+  let view = await run({ action: 'open' })
+  for (const action of [{ action: 'move' }, { action: 'click', button: 'right', count: 1 },
+    { action: 'click', button: 'left', count: 2, modifier: 'ctrl' }, { action: 'click', button: 'middle', count: 1, holdMs: 3000 },
+    { action: 'drag', button: 'right', toX: 99, toY: 79 }, { action: 'scroll', direction: 'down', ticks: 3 },
+    { action: 'scroll', direction: 'left', ticks: 1, modifier: 'shift' }]) {
+    view = await run({ ...action, view, x: 0, y: 0 })
+    const { frame, ...sent } = requests.at(-1)!
+    assert.equal(frame?.windowId, 42)
+    assert.deepEqual(sent, { ...action, app: 'editor.exe', x: 0, y: 0 })
+  }
+})
+
+test('Windows rejects bad holds, out-of-frame endpoints, sequences and system switching before dispatch', async t => {
+  const { requests, run } = windowsSession(t)
+  const view = await run({ action: 'open' })
+  for (const key of ['w+a', 'w,w', 'shift+shift+d', 'win+r', 'alt+tab', 'alt+F4', 'ctrl+esc', 'ctrl+shift+escape', 'F13', '']) {
+    await assert.rejects(run({ action: 'key', view, key }), /按键/)
+  }
+  for (const holdMs of [-1, 0, 1.5, 3001, NaN]) await assert.rejects(run({ action: 'key', key: 'w', holdMs, view }), /holdMs/)
+  for (const input of [{ action: 'click', button: 'other' }, { action: 'click', count: 2, holdMs: 5 },
+    { action: 'click', count: 3 }, { action: 'move', x: 100 }, { action: 'drag', toX: 30, toY: 80 },
+    { action: 'scroll', direction: 'up', ticks: 21 }, { action: 'scroll', direction: 'bad' }, { action: 'drag' }]) {
+    await assert.rejects(run({ view, x: 0, y: 0, ...input }))
+  }
+  assert.equal(requests.length, 1)
+  await run({ action: 'click', view, x: 0, y: 0 })
+  assert.equal(requests[1].button, 'left')
+  assert.equal(requests[1].count, 1)
+})
+
 test('Windows waits for capture readiness and only animates confirmed clicks', async t => {
   const turn = new AbortController()
   t.after(() => turn.abort())

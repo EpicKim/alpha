@@ -46,7 +46,15 @@ namespace Alpha
         public double? x { get; set; }
         public double? y { get; set; }
         public string text { get; set; }
-        public string key { get; set; }
+        public int[] codes { get; set; }
+        public int? holdMs { get; set; }
+        public double? toX { get; set; }
+        public double? toY { get; set; }
+        public string button { get; set; }
+        public string modifier { get; set; }
+        public int count { get; set; }
+        public string direction { get; set; }
+        public int ticks { get; set; }
         public DesktopFrame frame { get; set; }
     }
 
@@ -69,6 +77,10 @@ namespace Alpha
         const uint INPUT_KEYBOARD = 1;
         const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
         const uint MOUSEEVENTF_LEFTUP = 0x0004;
+        const uint MOUSEEVENTF_RIGHTDOWN = 0x0008, MOUSEEVENTF_RIGHTUP = 0x0010;
+        const uint MOUSEEVENTF_MIDDLEDOWN = 0x0020, MOUSEEVENTF_MIDDLEUP = 0x0040;
+        const uint MOUSEEVENTF_WHEEL = 0x0800, MOUSEEVENTF_HWHEEL = 0x1000;
+        const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
         const uint KEYEVENTF_KEYUP = 0x0002;
         const uint KEYEVENTF_UNICODE = 0x0004;
         const uint PW_RENDERFULLCONTENT = 2;
@@ -208,6 +220,12 @@ namespace Alpha
         static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
         [DllImport("kernel32.dll")]
         static extern uint GetCurrentThreadId();
+        [DllImport("kernel32.dll")]
+        static extern IntPtr GetStdHandle(int handle);
+        [DllImport("kernel32.dll")]
+        static extern bool PeekNamedPipe(IntPtr pipe, IntPtr buffer, uint size, IntPtr read, IntPtr available, IntPtr remaining);
+        [DllImport("user32.dll")]
+        static extern uint MapVirtualKey(uint code, uint mapType);
 
         class Target
         {
@@ -267,9 +285,8 @@ namespace Alpha
             if (frame == null || frame.app != request.app) throw new DesktopFailure("输入必须原样附带该应用上次返回的 frame。");
             CheckFrame(frame);
             if (target.Pid != frame.pid || WindowId(target.Window) != frame.windowId) throw new DesktopFailure(Stale);
-            POINT? point = action == "click" ? Map(frame, request.x, request.y) : (POINT?)null;
             Match(frame, target);
-            Post(request, frame, point);
+            Post(request, target);
             Thread.Sleep(200);
             return Settle(request.app, target);
         }
@@ -300,8 +317,18 @@ namespace Alpha
         {
             if (request == null) throw new DesktopFailure("需要一个 JSON 请求对象。");
             string action = request.action;
-            if (action != "open" && action != "inspect" && action != "click" && action != "type" && action != "key")
-                throw new DesktopFailure("不支持的 action；只接受 open、inspect、click、type、key。");
+            if (action != "open" && action != "inspect" && action != "click" && action != "type" && action != "key" &&
+                action != "move" && action != "scroll" && action != "drag") throw new DesktopFailure("不支持的窗口操作。");
+            if (request.holdMs.HasValue && ((action != "key" && !(action == "click" && request.count == 1)) ||
+                request.holdMs < 1 || request.holdMs > 3000)) throw new DesktopFailure("无效的长按请求。");
+            if (request.modifier != null && request.modifier != "ctrl" && request.modifier != "shift") throw new DesktopFailure("无效的修饰键。");
+            if ((action == "click" || action == "drag") && request.button != "left" && request.button != "right" && request.button != "middle")
+                throw new DesktopFailure("无效的鼠标按钮。");
+            if (action == "click" && request.count != 1 && request.count != 2) throw new DesktopFailure("无效的点击次数。");
+            if (action == "scroll" && (request.ticks < 1 || request.ticks > 20 || (request.direction != "left" && request.direction != "right" &&
+                request.direction != "up" && request.direction != "down"))) throw new DesktopFailure("无效的滚动请求。");
+            if (action == "key" && (request.codes == null || request.codes.Length < 1 || request.codes.Length > 4))
+                throw new DesktopFailure("无效的按键。");
             string app = request.app;
             if (string.IsNullOrEmpty(app) || app.Length > 200 || app.Trim(' ') != app || app == "." || app == ".." ||
                 app.IndexOfAny(new char[] { '\\', '/', ':', '*', '?', '"', '<', '>', '|', '\0' }) >= 0)
@@ -683,14 +710,14 @@ namespace Alpha
             if (!(x.Value >= 0) || !(y.Value >= 0) || x.Value >= frame.pixelWidth || y.Value >= frame.pixelHeight)
                 throw new DesktopFailure("点击位置不在 PNG 内；请按图像左上角起算的像素坐标重试。");
             POINT point;
-            point.X = (int)Math.Round(frame.x + (Math.Floor(x.Value) + 0.5) * frame.width / frame.pixelWidth);
-            point.Y = (int)Math.Round(frame.y + (Math.Floor(y.Value) + 0.5) * frame.height / frame.pixelHeight);
+            point.X = (int)Math.Floor(frame.x + (Math.Floor(x.Value) + 0.5) * frame.width / frame.pixelWidth);
+            point.Y = (int)Math.Floor(frame.y + (Math.Floor(y.Value) + 0.5) * frame.height / frame.pixelHeight);
             return point;
         }
 
         static bool ModifiersHeld()
         {
-            int[] keys = new int[] { 0x01, 0x02, 0x10, 0x11, 0x12, 0x5B, 0x5C };
+            int[] keys = new int[] { 0x01, 0x02, 0x04, 0x10, 0x11, 0x12, 0x5B, 0x5C };
             foreach (int key in keys)
                 if ((GetAsyncKeyState(key) & 0x8000) != 0) return true;
             return false;
@@ -737,49 +764,119 @@ namespace Alpha
             throw new DesktopFailure(Stale);
         }
 
-        static void Post(DesktopRequest request, DesktopFrame frame, POINT? point)
+        static void CheckActive(Target target, bool sustained)
         {
-            Target target = new Target();
-            target.Window = new IntPtr(frame.windowId);
-            target.Pid = (uint)frame.pid;
-            if (request.action == "click")
+            if (sustained && !PeekNamedPipe(GetStdHandle(-10), IntPtr.Zero, 0, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero))
+                throw new DesktopFailure("长按或拖拽已取消。");
+            if (!FocusInside(target.Window, target.Pid)) throw new DesktopFailure(Focus);
+        }
+
+        static void Hold(Target target, int milliseconds)
+        {
+            Stopwatch timer = Stopwatch.StartNew();
+            int remaining;
+            while ((remaining = milliseconds - (int)timer.ElapsedMilliseconds) > 0)
             {
-                if (!point.HasValue) throw new DesktopFailure(Stale);
-                if (!FocusInside(target.Window, target.Pid)) throw new DesktopFailure(Focus);
-                if (ModifiersHeld()) throw new DesktopFailure(Held);
-                MoveCursor(point.Value, target.Window);
-                List<INPUT> inputs = new List<INPUT>();
-                AddButton(inputs, MOUSEEVENTF_LEFTDOWN);
-                AddButton(inputs, MOUSEEVENTF_LEFTUP);
-                Send(inputs);
+                Thread.Sleep(Math.Min(20, remaining));
+                CheckActive(target, true);
+            }
+        }
+
+        static void Drag(Target target, POINT start, POINT end)
+        {
+            const int steps = 24;
+            POINT previous = start;
+            for (int i = 1; i <= steps; i++)
+            {
+                Thread.Sleep(12);
+                CheckActive(target, true);
+                POINT next = new POINT();
+                next.X = start.X + (end.X - start.X) * i / steps;
+                next.Y = start.Y + (end.Y - start.Y) * i / steps;
+                POINT actual;
+                if (!GetCursorPos(out actual) || actual.X != previous.X || actual.Y != previous.Y || !PointInside(target.Window, next))
+                    throw new DesktopFailure(Covered);
+                MoveCursor(next, target.Window);
+                previous = next;
+            }
+        }
+
+        static void Post(DesktopRequest request, Target target)
+        {
+            bool drag = request.action == "drag";
+            bool sustained = request.holdMs.HasValue || drag;
+            CheckActive(target, sustained);
+            if (ModifiersHeld()) throw new DesktopFailure(Held);
+            if (request.action == "type")
+            {
+                TypeText(request.text, target);
                 return;
             }
-            if (!FocusInside(target.Window, target.Pid)) throw new DesktopFailure(Focus);
-            if (ModifiersHeld()) throw new DesktopFailure(Held);
-            List<INPUT> events = new List<INPUT>();
+            List<INPUT> down = new List<INPUT>(), up = new List<INPUT>();
+            POINT point = new POINT(), end = new POINT();
             if (request.action == "key")
             {
-                string key = request.key;
-                int code;
-                bool control = false;
-                if (key == "new") { code = 0x4E; control = true; }
-                else if (key == "return") code = 0x0D;
-                else if (key == "tab") code = 0x09;
-                else if (key == "escape") code = 0x1B;
-                else if (key == "backspace") code = 0x08;
-                else if (key == "left") code = 0x25;
-                else if (key == "right") code = 0x27;
-                else if (key == "up") code = 0x26;
-                else if (key == "down") code = 0x28;
-                else throw new DesktopFailure("请指定支持的 key。");
-                if (control) AddKey(events, 0x11, false);
-                AddKey(events, code, false);
-                AddKey(events, code, true);
-                if (control) AddKey(events, 0x11, true);
-                Send(events);
+                foreach (int code in request.codes)
+                {
+                    if ((GetAsyncKeyState(code) & 0x8000) != 0) throw new DesktopFailure("目标按键已按下，请先松开。");
+                    AddKey(down, code, false);
+                    AddKey(up, code, true);
+                }
+            }
+            else
+            {
+                point = Map(request.frame, request.x, request.y);
+                if (drag)
+                {
+                    end = Map(request.frame, request.toX, request.toY);
+                    if (!PointInside(target.Window, end)) throw new DesktopFailure(Covered);
+                }
+                if (!PointInside(target.Window, point)) throw new DesktopFailure(Covered);
+                MoveCursor(point, target.Window);
+                if (request.action == "move") return;
+                if (request.modifier != null)
+                {
+                    int modifier = request.modifier == "ctrl" ? 17 : 16;
+                    AddKey(down, modifier, false);
+                    AddKey(up, modifier, true);
+                }
+                if (request.action == "scroll")
+                {
+                    bool horizontal = request.direction == "left" || request.direction == "right";
+                    bool positive = request.direction == "right" || request.direction == "up";
+                    AddMouse(down, horizontal ? MOUSEEVENTF_HWHEEL : MOUSEEVENTF_WHEEL, request.ticks * (positive ? 120 : -120));
+                }
+                else
+                {
+                    bool right = request.button == "right", middle = request.button == "middle";
+                    AddMouse(down, right ? MOUSEEVENTF_RIGHTDOWN : middle ? MOUSEEVENTF_MIDDLEDOWN : MOUSEEVENTF_LEFTDOWN);
+                    AddMouse(up, right ? MOUSEEVENTF_RIGHTUP : middle ? MOUSEEVENTF_MIDDLEUP : MOUSEEVENTF_LEFTUP);
+                }
+            }
+            up.Reverse();
+            CheckActive(target, sustained);
+            if (ModifiersHeld()) throw new DesktopFailure(Held);
+            if (!sustained)
+            {
+                // Queue taps atomically, including modifiers. Never retry the press.
+                down.AddRange(up);
+                if (request.action == "click" && request.count == 2) down.AddRange(down);
+                try { Send(down); }
+                catch (DesktopFailure) { Send(up); throw; }
                 return;
             }
-            string text = request.text;
+            try
+            {
+                Send(down);
+                if (drag) Drag(target, point, end);
+                else Hold(target, request.holdMs.Value);
+            }
+            finally { Send(up); }
+        }
+
+        static void TypeText(string text, Target target)
+        {
+            List<INPUT> events = new List<INPUT>();
             if (string.IsNullOrEmpty(text) || Encoding.UTF8.GetByteCount(text) > MAX_TEXT || text.IndexOf('\0') >= 0)
                 throw new DesktopFailure("text 不能为空、含 NUL 或超过 4096 字节；请分段输入。");
             // Keep each SendInput small: a full queue would drop the tail silently.
@@ -788,10 +885,11 @@ namespace Alpha
             {
                 chunk.Add(text[index]);
                 if (chunk.Count < 24) continue;
+                CheckActive(target, false);
                 EmitUnicode(events, chunk);
                 chunk.Clear();
             }
-            if (chunk.Count > 0) EmitUnicode(events, chunk);
+            if (chunk.Count > 0) { CheckActive(target, false); EmitUnicode(events, chunk); }
         }
 
         static void EmitUnicode(List<INPUT> events, List<char> chunk)
@@ -826,13 +924,13 @@ namespace Alpha
             if (!PointInside(window, actual)) throw new DesktopFailure(Covered);
         }
 
-        static void AddButton(List<INPUT> inputs, uint flags)
+        static void AddMouse(List<INPUT> inputs, uint flags, int delta = 0)
         {
             INPUT input = new INPUT();
             input.type = INPUT_MOUSE;
             input.data.mi.dx = 0;
             input.data.mi.dy = 0;
-            input.data.mi.mouseData = 0;
+            input.data.mi.mouseData = unchecked((uint)delta);
             input.data.mi.dwFlags = flags;
             input.data.mi.time = 0;
             input.data.mi.dwExtraInfo = IntPtr.Zero;
@@ -844,8 +942,9 @@ namespace Alpha
             INPUT input = new INPUT();
             input.type = INPUT_KEYBOARD;
             input.data.ki.wVk = (ushort)code;
-            input.data.ki.wScan = 0;
+            input.data.ki.wScan = (ushort)MapVirtualKey((uint)code, 0);
             input.data.ki.dwFlags = up ? KEYEVENTF_KEYUP : 0;
+            if ((code >= 33 && code <= 40) || code == 45 || code == 46) input.data.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
             input.data.ki.time = 0;
             input.data.ki.dwExtraInfo = IntPtr.Zero;
             inputs.Add(input);

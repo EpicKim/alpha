@@ -32,6 +32,8 @@ while (($read = $stdin.Read($buffer, 0, $buffer.Length)) -gt 0) {
     [Console]::Error.Write('请求过大；请勿回传 image，分段发送文本。')
     exit 1
   }
+  # Holds and drags use a newline instead of EOF so cancellation can close stdin.
+  if ($buffer[$read - 1] -eq 10) { break }
 }
 
 $result = [Alpha.Desktop]::RunJson($utf8.GetString($memory.ToArray()))
