@@ -248,7 +248,7 @@ function useGitRepository(workspacePath: string, session: GitSession, submodule 
         if (!message?.trim()) throw new Error(t('未能生成提交说明。', 'Could not generate a commit message.'))
         const snapshot = await request({ ...repo, action: 'commit', message })
         updateSnapshot(snapshot)
-        if (push && snapshot.ahead && snapshot.branch === branch) {
+        if (push && snapshot.ahead && !snapshot.behind && snapshot.branch === branch) {
           setAction(cacheKey, 'push')
           updateSnapshot(await request({ workspacePath, submodule, branch, action: 'push', ahead: snapshot.ahead }))
         }
@@ -284,11 +284,11 @@ function useGitRepository(workspacePath: string, session: GitSession, submodule 
   }
   function isSelected(item: GitChange) { return item.group === selected?.group && item.path === selected.path }
   const active = entries.find(isSelected)
-  const writeLabel = busy === 'commit' ? t('提交中…', 'Committing…') : busy === 'push' ? t('推送中…', 'Pushing…') : busy === 'pull' ? t('拉取中…', 'Pulling…') : ''
+  const writeLabel = busy === 'commit' ? t('提交中…', 'Committing…') : busy === 'push' ? t('推送中…', 'Pushing…') : ''
   const canCommit = scope.length > 0
-  const canPull = !hasChanges && !ahead && behind > 0 && !!pullTarget
-  const primaryLabel = canCommit ? t('提交', 'Commit') : canPull ? pullHint : t(`推送（${ahead}）`, `Push (${ahead})`)
-  const primaryAction = () => act(canCommit ? 'commit' : canPull ? 'pull' : 'push')
+  const canPull = !ahead && behind > 0 && !!pullTarget
+  const primaryLabel = canCommit ? t('提交', 'Commit') : t(`推送（${ahead}）`, `Push (${ahead})`)
+  const primaryAction = () => act(canCommit ? 'commit' : 'push')
   const content = <>
       {hasChanges && <GitFiles workspacePath={workspacePath} entries={entries} busy={!!busy} select={select} apply={(action, file) => {
         void act(action === 'discardFile' ? 'reviewDiscardFile' : action, file)
@@ -305,9 +305,12 @@ function useGitRepository(workspacePath: string, session: GitSession, submodule 
           {canCommit && <button type="button" title={t('丢弃全部改动', 'Discard all changes')} disabled={!!busy || !discardable.length} onClick={() => setReview({ action: 'discard', branch, detachedHead, scope: discardable })}>
             {busy === 'discard' ? t('丢弃中…', 'Discarding…') : t('全部丢弃', 'Discard all')}
           </button>}
-          <button type="button" className="git-primary" disabled={!!busy || (canCommit && !session.available) || !branch} title={branch || t('当前 HEAD 未关联分支', 'HEAD is detached')} onClick={primaryAction}>
+          {canPull && <button type="button" className={canCommit ? 'git-pull' : 'git-primary'} disabled={!!busy || !branch} onClick={() => act('pull')}>
+            {busy === 'pull' ? t('拉取中…', 'Pulling…') : pullHint}
+          </button>}
+          {(canCommit || ahead || writeLabel) ? <button type="button" className="git-primary" disabled={!!busy || (canCommit && !session.available) || !branch} title={branch || t('当前 HEAD 未关联分支', 'HEAD is detached')} onClick={primaryAction}>
             {writeLabel || primaryLabel}
-          </button>
+          </button> : null}
         </div> : null}
       </footer>
     </>

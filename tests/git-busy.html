@@ -34,7 +34,9 @@ window.fetch = async (url, init) => {
   const ok = await new Promise(resolve => { pending = resolve })
   pending = undefined
   if (!ok) return Response.json({ error: 'hook rejected' }, { status: 409 })
-  snapshot = { entries: [], branch: 'main', ahead: action === 'commit' ? 1 : 0 }
+  snapshot = action === 'commit'
+    ? { entries: [], branch: 'main', ahead: 1, behind: snapshot.behind }
+    : { entries: action === 'pull' ? snapshot.entries : [], branch: 'main', ahead: 0 }
   return Response.json(snapshot)
 }
 await mockPreferences({ 'alpha.manager.autoGenerateCommitMessage': 'false' })
@@ -88,6 +90,7 @@ async function check() {
   await wait(() => primary()?.disabled && primary().textContent === '提交中…', '切回后未恢复进度')
   show('other')
   await wait(() => !primary(), '未切走')
+  holdMessage = false
   releaseMessage()
   await wait(() => pending && writes.at(-1) === 'commit', '切走后提交中断')
   show('fixture')
@@ -104,9 +107,21 @@ async function check() {
   if (writes.join() !== 'commit,commit,push,commit,push,push,commit,push,push') throw Error(`操作顺序错误 ${writes}`)
   snapshot = { ...snapshot, behind: 2, entries: [change], pullTarget: 'upstream' }
   const hint = () => document.querySelector('.git-actions [role="status"]')?.textContent
-  await wait(() => primary()?.textContent === '提交' && hint() === 'pull(2)', '本地改动时未保留提交和拉取提示')
-  snapshot = { ...snapshot, entries: [], ahead: 1, pullTarget: undefined }
+  const pull = () => document.querySelector('.git-pull')
+  await wait(() => primary()?.textContent === '提交' && pull()?.textContent === 'pull(2)', '未同时显示提交和拉取按钮')
+  pull().click()
+  await wait(() => pending && pull()?.textContent === '拉取中…' && pull().disabled && primary().disabled, '拉取时未锁定操作')
+  pending(false)
+  await wait(() => alert()?.includes('hook rejected') && pull() && !pull().disabled && !primary().disabled, '拉取失败后无法重试')
+  pull().click()
+  await wait(() => pending && writes.at(-1) === 'pull', '未重试拉取')
+  pending(true)
+  await wait(() => !alert() && !pull() && primary()?.textContent === '提交' && !primary().disabled, '拉取后未保留本地改动')
+  snapshot = { ...snapshot, behind: 2, pullTarget: 'upstream' }
+  await wait(() => pull()?.textContent === 'pull(2)', '未重新显示拉取按钮')
+  primary().click(); await finish('提交中…', true)
   await wait(() => primary()?.textContent === '推送（1）' && hint() === 'pull(2)', '分叉时未保留推送和拉取提示')
+  if (writes.slice(-3).join() !== 'pull,pull,commit') throw Error('分叉后误触发自动推送')
   snapshot = { ...snapshot, ahead: 0, pullTarget: 'upstream' }
   await wait(() => primary()?.textContent === 'pull(2)', '未显示拉取数量')
   primary().click(); await finish('拉取中…', true)

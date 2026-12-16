@@ -237,6 +237,18 @@ async function applyFileAction(cwd: string, action: GitFileAction, body: Record<
   }
 }
 
+async function checkPendingOperation(root: string) {
+  const dir = await git(root, ['rev-parse', '--absolute-git-dir'])
+  for (const marker of ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD']) {
+    try { await lstat(join(dir, marker)) }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
+      throw error
+    }
+    throw new HttpError(409, '请先完成当前仓库的合并、拣选或回退操作。')
+  }
+}
+
 export async function changeRepository(cwd: string, body: Record<string, unknown>, read: () => Promise<GitSnapshot>) {
   const root = await git(cwd, ['rev-parse', '--show-toplevel'])
   if (writing.has(root)) throw new HttpError(409, 'Git 操作进行中。')
@@ -269,19 +281,15 @@ export async function changeRepository(cwd: string, body: Record<string, unknown
           !current.pullTarget || current.pullTarget !== body.pullTarget) {
         throw new HttpError(409, '待拉取提交已变化，请重新确认。')
       }
-      // A workspace may only show a subdirectory, but fast-forward updates the whole tree.
-      if (await git(root, ['status', '--porcelain=v2', '--untracked-files=normal', '--ignore-submodules=none'])) {
-        throw new HttpError(409, '仓库存在未提交的改动，请先处理后再拉取。')
-      }
+      await checkPendingOperation(root)
+      // Git checks the index and working tree for overwrites during the fast-forward.
       await gitWrite(root, ['-c', 'submodule.recurse=false', 'merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', current.pullTarget])
     } else if (body.action === 'commit') {
       const scope = commitScope(state.entries)
       if (!scope.length || JSON.stringify(scope) !== JSON.stringify(body.scope)) throw new HttpError(409, '提交范围已变化，请重新确认。')
       if (typeof body.message !== 'string' || !body.message.trim()) throw new HttpError(400, '请填写提交说明。')
       if (scope.some(file => file.status === 'U')) throw new HttpError(409, '请先解决合并冲突。')
-      // A partial commit must never conclude a repository-wide merge or cherry-pick.
-      const operation = await git(root, ['rev-parse', '--revs-only', 'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD'])
-      if (operation) throw new HttpError(409, '请先完成当前仓库的合并或拣选操作。')
+      await checkPendingOperation(root)
       await commitFiles(cwd, root, scope, body.message.trim())
     } else throw new HttpError(400, '未知 Git 操作。')
     return await read()

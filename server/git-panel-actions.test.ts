@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -60,6 +60,8 @@ test('scoped staged versions, first push, external commits and rejected push', a
   const pull = { workspacePath, action: 'pull', branch: 'main', behind: 2, pullTarget }
   await assert.rejects(gitSnapshot({ ...pull, behind: 1 }), /待拉取数量/)
   const original = git(cwd, 'rev-parse', 'HEAD')
+  await writeFile(join(other, 'sub', 'new'), 'upstream\n')
+  git(other, 'add', 'sub/new')
   git(other, 'commit', '--amend', '--allow-empty', '-qm', 'replaced upstream')
   git(other, 'push', '-q', '--force-with-lease')
   await assert.rejects(gitSnapshot(pull), /待拉取提交已变化/)
@@ -67,10 +69,26 @@ test('scoped staged versions, first push, external commits and rejected push', a
   const replacement = git(other, 'rev-parse', 'HEAD')
   const outside = join(cwd, 'untracked-outside')
   await writeFile(outside, 'local')
-  await assert.rejects(gitSnapshot({ ...pull, pullTarget: replacement }), /未提交的改动/)
+  const updated = { ...pull, pullTarget: replacement }
+  const overlap = join(workspacePath, 'new')
+  await writeFile(overlap, 'local edit\n')
+  await assert.rejects(gitSnapshot(updated), /sub\/new/)
   assert.equal(git(cwd, 'rev-parse', 'HEAD'), original)
-  await rm(outside)
-  await gitSnapshot({ ...pull, pullTarget: replacement })
+  assert.equal(await readFile(overlap, 'utf8'), 'local edit\n')
+  await writeFile(overlap, 'new\n')
+  await writeFile(file, 'staged\n')
+  git(cwd, 'add', 'sub')
+  await writeFile(file, 'unstaged\n')
+  git(cwd, 'update-ref', 'CHERRY_PICK_HEAD', original)
+  await assert.rejects(gitSnapshot(updated), /拣选/)
+  assert.equal(git(cwd, 'rev-parse', 'HEAD'), original)
+  git(cwd, 'update-ref', '-d', 'CHERRY_PICK_HEAD')
+  const result = await gitSnapshot(updated)
   assert.equal(git(cwd, 'rev-parse', 'HEAD'), replacement)
-  assert.deepEqual(await read(), { entries: [], branch: 'main', ahead: 0, behind: 0 })
+  assert.equal(await readFile(overlap, 'utf8'), 'upstream\n')
+  assert.equal(await readFile(outside, 'utf8'), 'local')
+  assert.equal(git(cwd, 'show', ':sub/[demo].txt'), 'staged')
+  assert.equal(await readFile(file, 'utf8'), 'unstaged\n')
+  assert.equal(result.behind, 0)
+  assert.equal(result.entries.length, 2)
 })
