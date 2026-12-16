@@ -230,6 +230,7 @@ function mcpStatus(unavailable: string[]) {
 }
 
 const desktopSwitchError = '模型或供应商已切换。为保护图像和桌面授权，请用当前模型重新发起任务。'
+const maxModelRequestAttempts = 5
 
 // Pi expects setup failures to finish the turn with an error message, not a rejected StreamFn.
 function guardedStream(open: StreamFn): StreamFn {
@@ -251,6 +252,48 @@ function streamError(model: Model<Api>, error: unknown, signal?: AbortSignal): A
     usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
   } }
+}
+
+// Retry transient model request failures before exposing an error to the agent.
+// Buffer only the start marker so a failed attempt never becomes a partial assistant reply.
+function retryModelRequest(model: Model<Api>, signal: AbortSignal | undefined, open: () => AssistantMessageEventStream) {
+  const output = createAssistantMessageEventStream()
+  async function forward() {
+    let lastError: unknown
+    for (let attempt = 1; attempt <= maxModelRequestAttempts; attempt++) {
+      signal?.throwIfAborted()
+      let first: AssistantMessageEventStream
+      try { first = open() }
+      catch (error) { lastError = error; continue }
+      let start: Extract<AssistantMessageEvent, { type: 'start' }> | undefined
+      let hasContent = false
+      let retry = false
+      try {
+        for await (const event of first) {
+          if (event.type === 'start') { start = event; continue }
+          const failed = event.type === 'error' ? event.error : event.type === 'done' && event.reason === 'length' ? event.message : undefined
+          if (!hasContent && failed && !failed.content.length) {
+            lastError = failed.errorMessage
+            retry = attempt < maxModelRequestAttempts && !signal?.aborted
+            if (retry) break
+          }
+          if (start) { output.push(start); start = undefined }
+          hasContent = true
+          output.push(event)
+        }
+      } catch (error) {
+        lastError = error
+        retry = attempt < maxModelRequestAttempts && !signal?.aborted
+      }
+      if (!retry) {
+        if (lastError && !hasContent) output.push(streamError(model, lastError, signal))
+        return
+      }
+    }
+    output.push(streamError(model, lastError ?? '模型请求失败。', signal))
+  }
+  void forward().catch(error => output.push(streamError(model, error, signal)))
+  return output
 }
 
 // An HTTP rejection generally arrives as an SDK error event. Hold only the response-start
@@ -289,13 +332,13 @@ function compactingStream() {
     const active = nearLimit() ? await compact(apiKey, signal, onActivity, 'threshold') : current
     signal?.throwIfAborted()
     if (!unchanged()) throw new Error('模型已切换，请重试。')
-    return retryOverflow(model, open(active), signal, async () => {
+    return retryOverflow(model, retryModelRequest(model, signal, () => open(active)), signal, async () => {
       if (!unchanged()) return
       const dropped = dropHistory?.()
       const recovery = prepare(model, context, recipient, unchanged)
       const reduced = await recovery.compact(apiKey, signal, onActivity, dropped ? 'drop-history' : 'overflow')
       if (signal?.aborted || !unchanged() || (!dropped && reduced === recovery.current)) return
-      return open(reduced)
+      return retryModelRequest(model, signal, () => open(reduced))
     })
   }
 }
@@ -458,12 +501,12 @@ async function promptPi(prompt: string | (() => string), signal: AbortSignal, sy
               const snapshot = await withMemorySnapshot(prompt, [...managerTools, ...team, ...(binding.signal.aborted ? [] : scopedDesktop(desktop, address))], !disabled?.has('memory'))
               child = new Agent({ sessionId: randomUUID(), getApiKey: () => key, beforeToolCall, transformContext: async m => mail.deliverTeamMail(m),
                 streamFn: guardedStream((model, input, streamOptions) => childStream(model, input, key, streamOptions?.signal, childActivity, context => {
-                  if (!recorder?.onContext) return streamSimple(model, context, streamOptions)
+                  if (!recorder?.onContext) return retryModelRequest(model, streamOptions?.signal, () => streamSimple(model, context, streamOptions))
                   pending = describeContext(context, model.id, model.contextWindow, project, snapshot.systemPrompt.slice(prompt.length), {
                     chatId: recorder.chatId, redact: value => redactKeys(value, keys),
                   })
                   recorder.onContext!(pending, true, activeRun)
-                  return streamSimple(model, context, streamOptions)
+                  return retryModelRequest(model, streamOptions?.signal, () => streamSimple(model, context, streamOptions))
                 })),
                 initialState: { ...selected, messages, tools: snapshot.tools, systemPrompt: withToolInstructions(snapshot.systemPrompt, snapshot.tools) } })
               if (recorder?.onContext) child.subscribe(event => {
@@ -535,14 +578,14 @@ async function promptPi(prompt: string | (() => string), signal: AbortSignal, sy
         }
         const sessionId = sessionFor(recipient)
         comparePrefix = undefined
-        return streamSimple(selected.model, context, { ...streamOptions, apiKey: next.key, sessionId,
+        return retryModelRequest(selected.model, streamOptions?.signal, () => streamSimple(selected.model, context, { ...streamOptions, apiKey: next.key, sessionId,
           onPayload: async (payload, model) => {
             const updated = await streamOptions?.onPayload?.(payload, model)
             if (requestSnapshot && options.chatId)
               comparePrefix = capturePrefix(options.chatId, sessionId, updated === undefined ? payload : updated)
             return updated
           },
-          reasoning: selected.thinkingLevel === 'off' ? undefined : selected.thinkingLevel })
+          reasoning: selected.thinkingLevel === 'off' ? undefined : selected.thinkingLevel }))
       }
       const header = options.history?.header
       const prefix = header ? [markInternalMessage({ role: 'user' as const, content: header, timestamp: 0 })] : []
@@ -566,12 +609,12 @@ async function promptPi(prompt: string | (() => string), signal: AbortSignal, sy
         return true
       })
     }) : guardedStream((model, input, streamOptions) => stream(model, input, initial.key, streamOptions?.signal, options.onActivity, context => {
-      if (!recorder?.onContext) return streamSimple(model, context, streamOptions)
+      if (!recorder?.onContext) return retryModelRequest(model, streamOptions?.signal, () => streamSimple(model, context, streamOptions))
       requestSnapshot = describeContext(context, model.id, model.contextWindow, project, memorySection, {
         chatId: recorder.chatId, redact: text => redactKeys(text, keys),
       })
       recorder.onContext(requestSnapshot, true)
-      return streamSimple(model, context, streamOptions)
+      return retryModelRequest(model, streamOptions?.signal, () => streamSimple(model, context, streamOptions))
     })),
     initialState: { ...selection, tools, systemPrompt: desktop.length ? withToolInstructions(systemPrompt, tools) : withoutDesktop },
   })
