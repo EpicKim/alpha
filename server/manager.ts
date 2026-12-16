@@ -1,3 +1,4 @@
+import { resolveScriptReferences } from './schedule-scripts'
 import { checkScheduleRevision } from './scheduler'
 import { chatScope, nextOccurrence, scheduleChatPrefix, type ScheduledTask } from '../shared/schedule'
 import { createHash, randomUUID } from 'node:crypto'
@@ -439,11 +440,14 @@ export class Manager {
   }
 
   private saveScheduledChat(task: ScheduledTask, id: string, now: number) {
+    const missing = task.scripts?.find(script => !script.content.trim())
+    if (missing) throw new HttpError(409, `任务脚本缺失或为空：${missing.name}`)
+    const prompt = resolveScriptReferences(task.prompt, this.store.scheduleDirectory(task.id), task.scripts ?? [])
     const createdAt = new Date(now).toISOString()
     const { modelChoice } = task
     const workspacePath = task.workspacePath || undefined
     const chat: ManagerChat = { id, title: task.name, updatedAt: createdAt, status: 'pending', activeRequestId: 'initial',
-      workspacePath, modelChoice, messages: [{ id: 'initial', role: 'user', text: task.prompt,
+      workspacePath, modelChoice, messages: [{ id: 'initial', role: 'user', text: prompt,
         workspacePath, createdAt, minimalMode: true, modelChoice }] }
     this.store.saveChat(chat)
     return chat

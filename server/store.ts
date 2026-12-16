@@ -1,6 +1,7 @@
 import { taskResult } from './a2a-result'
 import { LocalState, type StateFile } from './local-state'
 import { readSettings, settingsPath, lockSettings } from './switch-settings'
+import { scriptNames } from './schedule-scripts'
 import { JsonFiles } from './json-files'
 import { runSummaryText } from '../shared/run-summary'
 import { scheduleScope, type ScheduledTask } from '../shared/schedule'
@@ -685,9 +686,12 @@ export class Store {
     })
   }
 
-  private schedulePath(id: string) {
+  scheduleDirectory(id: string) {
     if (!/^[a-zA-Z0-9_-]{1,128}$/.test(id)) throw new HttpError(400, '任务 ID 无效。')
-    return join(this.directory, 'schedules', id + '.json')
+    return join(this.directory, 'schedules', id)
+  }
+  private schedulePath(id: string) {
+    return this.scheduleDirectory(id) + '.json'
   }
   private scheduleIds() {
     return this.json.paths(join(this.directory, 'schedules')).map(path => basename(path, '.json'))
@@ -711,13 +715,18 @@ export class Store {
   }
   schedule(id: string) {
     const path = this.schedulePath(id)
-    let task: ScheduledTask | undefined
-    try { task = this.json.read<ScheduledTask>(path) } catch (error) {
+    let record: (Omit<ScheduledTask, 'scripts'> & { scripts?: string[] }) | undefined
+    try { record = this.json.read<typeof record>(path) } catch (error) {
       if (error instanceof SyntaxError) throw new HttpError(409, `定时任务 JSON 格式无效：${path}`)
       throw error
     }
-    if (task === undefined) return
-    if (task?.id !== id) throw new HttpError(409, `任务 ID 与文件名不一致：${path}`)
+    if (record === undefined) return
+    if (record?.id !== id) throw new HttpError(409, `任务 ID 与文件名不一致：${path}`)
+    const { scripts: names, ...definition } = record
+    const task: ScheduledTask = definition
+    if (names !== undefined) {
+      task.scripts = scriptNames(names).map(name => ({ name, content: this.json.readText(join(this.scheduleDirectory(id), name)) ?? '' }))
+    }
     if (typeof task.name !== 'string' || !task.name.trim() || typeof task.prompt !== 'string' || !task.prompt.trim()
       || typeof task.workspacePath !== 'string' || typeof task.modelChoice?.model !== 'string' || typeof task.enabled !== 'boolean'
       || (task.enabled ? !Number.isSafeInteger(task.nextRun) : task.nextRun !== null))
@@ -731,11 +740,32 @@ export class Store {
     if (!validRule) throw new HttpError(409, `定时任务执行时间无效：${path}`)
     return task
   }
-  saveSchedule(task: ScheduledTask) {
-    this.writeDefinition(() => this.json.stage(this.schedulePath(task.id), task))
+  saveSchedule(task: ScheduledTask, previousScripts?: ScheduledTask['scripts']) {
+    this.writeDefinition(() => {
+      const { scripts = [], ...definition } = task
+      const names = scriptNames(scripts.map(script => script.name))
+      const directory = this.scheduleDirectory(task.id)
+      // Only the editor writes scripts. Advancing a slot or pausing must never rewrite files.
+      if (previousScripts) {
+        const before = new Map(previousScripts.map(script => [script.name, script.content]))
+        const after = new Map(scripts.map(script => [script.name, script.content]))
+        for (const name of new Set([...before.keys(), ...after.keys()])) {
+          if (before.get(name) === after.get(name)) continue
+          const path = join(directory, name)
+          const current = this.json.readText(path)
+          if (current !== before.get(name) && !(current === undefined && before.get(name) === ''))
+            throw new HttpError(409, `脚本文件已更改或已存在：${name}`)
+          this.json.stageText(path, after.get(name))
+        }
+      }
+      this.json.stage(this.schedulePath(task.id), { ...definition, scripts: names.length ? names : undefined })
+    })
   }
   deleteSchedule(id: string) {
-    this.writeDefinition(() => this.json.stage(this.schedulePath(id)))
+    this.writeDefinition(() => {
+      for (const script of this.schedule(id)?.scripts ?? []) this.json.stageText(join(this.scheduleDirectory(id), script.name))
+      this.json.stage(this.schedulePath(id))
+    })
   }
 
   private importSession(row: Row) {

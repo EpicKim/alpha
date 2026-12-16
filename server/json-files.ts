@@ -2,10 +2,15 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { dirname, join, relative, sep } from 'node:path'
+import { validScriptName } from './schedule-scripts'
 import { atomicWrite, checkedDirectory } from './workflow-files'
 
 type UndoEntry = { file: string; before?: string; afterHash: string | null }
 const localFile = /^(?:(?:alpha-settings|manager-preferences|client-preferences|access-grants|a2a-submissions|a2a-replies|project-workflow-references)|(?:schedules|workflow-sessions)\/[a-zA-Z0-9_-]{1,128})\.json$/
+function validFile(file: string) {
+  const script = /^schedules\/[a-zA-Z0-9_-]{1,128}\/([^/]+)$/.exec(file)
+  return localFile.test(file) || (script && validScriptName(script[1]))
+}
 function hash(text?: string) { return text === undefined ? null : createHash('sha256').update(text).digest('hex') }
 
 // The caller holds the store write transaction. Publish staged files together with
@@ -14,7 +19,9 @@ export class JsonFiles {
   private changes = new Map<string, { before?: string; after?: string }>()
 
   private text(path: string) {
-    if (!checkedDirectory(dirname(path))) return
+    const folder = dirname(path)
+    if (dirname(folder).endsWith(sep + 'schedules') && !checkedDirectory(dirname(folder))) return
+    if (!checkedDirectory(folder)) return
     const stat = lstatSync(path, { throwIfNoEntry: false })
     if (!stat) return
     if (!stat.isFile()) throw new Error(`配置必须是普通文件：${path}`)
@@ -23,9 +30,13 @@ export class JsonFiles {
     }
   }
 
-  read<T>(path: string): T | undefined {
+  readText(path: string) {
     const entry = this.changes.get(path)
-    const raw = entry ? entry.after : this.text(path)
+    return entry ? entry.after : this.text(path)
+  }
+
+  read<T>(path: string): T | undefined {
+    const raw = this.readText(path)
     return raw === undefined ? undefined : JSON.parse(raw)
   }
 
@@ -38,9 +49,12 @@ export class JsonFiles {
   }
 
   stage(path: string, value?: unknown) {
+    this.stageText(path, value === undefined ? undefined : JSON.stringify(value, null, 2) + '\n')
+  }
+
+  stageText(path: string, after?: string) {
     const previous = this.changes.get(path)
     const before = previous ? previous.before : this.text(path)
-    const after = value === undefined ? undefined : JSON.stringify(value, null, 2) + '\n'
     if (after === before) this.changes.delete(path)
     else this.changes.set(path, { before, after })
   }
@@ -71,7 +85,7 @@ export class JsonFiles {
     const entries: UndoEntry[] = []
     for (const [path, { before, after }] of this.changes) {
       const file = relative(directory, path).split(sep).join('/')
-      if (!localFile.test(file)) throw new Error(`无效的数据文件：${path}`)
+      if (!validFile(file)) throw new Error(`无效的数据文件：${path}`)
       if (this.text(path) !== before) throw new Error(`配置已被修改：${path}`)
       entries.push({ file, before, afterHash: hash(after) })
     }
@@ -98,7 +112,7 @@ export class JsonFiles {
       if (version !== db.prepare('PRAGMA user_version').get()!.user_version) {
         if (entries.some(entry => entry.file === 'alpha-settings.json')) lockSettings()
         for (const { file, before, afterHash } of entries) {
-          if (!localFile.test(file) || (before !== undefined && typeof before !== 'string')) throw new Error(`无效的事务日志：${journal}`)
+          if (!validFile(file) || (before !== undefined && typeof before !== 'string')) throw new Error(`无效的事务日志：${journal}`)
           const path = join(directory, file), current = this.text(path)
           if (current === before) continue
           if (hash(current) !== afterHash) throw new Error(`事务恢复时发现外部修改：${path}`)

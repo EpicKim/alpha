@@ -1,6 +1,6 @@
 import { scheduleScope } from '../shared/schedule'
 import { startModelsDevCatalog } from './models-dev.js'
-import { deleteSchedule, pauseSchedule, saveSchedule, scheduleView, startScheduler } from './scheduler'
+import { deleteSchedule, pauseSchedule, saveSchedule, editSchedule, scheduleSummary, scheduleView, startScheduler } from './scheduler'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { automaticImageRoute, canOfferImageTool } from './image-route.js'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
@@ -113,13 +113,13 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
     return json(res, created ? 201 : 200, chat)
   }
   if (resource === 'schedules' && id && action === 'pause' && !rest.length && method === 'POST')
-    return json(res, 200, pauseSchedule(store, id, (await readObject(req)).revision))
+    return json(res, 200, scheduleSummary(pauseSchedule(store, id, (await readObject(req)).revision)))
   if (resource === 'schedules' && !action && !rest.length) {
-    if (!id && method === 'GET') return json(res, 200, store.schedules().map(scheduleView))
+    if (method === 'GET') return json(res, 200, id ? editSchedule(store, id) : store.schedules().map(task => scheduleSummary(scheduleView(task))))
     if ((!id && method === 'POST') || (id && method === 'PUT')) {
       const body = await readObject(req)
       const choice = await requestedManagerChoice(body.modelChoice)
-      return json(res, id ? 200 : 201, saveSchedule(store, body, choice, id))
+      return json(res, id ? 200 : 201, scheduleSummary(saveSchedule(store, body, choice, id)))
     }
     if (id && method === 'DELETE') {
       deleteSchedule(store, id, (await readObject(req)).revision)

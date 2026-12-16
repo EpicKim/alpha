@@ -6,7 +6,10 @@ export function chatScope(chat: { id: string; workspacePath?: string }) {
   return chat.id.startsWith(scheduleChatPrefix) ? scheduleScope : chat.workspacePath ?? ''
 }
 export type Timing = { kind: 'interval'; hours: number; anchor: number } | { kind: 'weekly'; days: number[]; time: string }
+export type ScheduleScript = { name: string; content: string }
+export const scriptReference = (name: string) => `{{script:${name}}}`
 export interface ScheduledTask {
+  scripts?: ScheduleScript[]
   id: string
   name: string
   prompt: string
@@ -18,6 +21,7 @@ export interface ScheduledTask {
 }
 
 export type ScheduleView = ScheduledTask & { revision: string }
+export type ScheduleSummary = Omit<ScheduleView, 'scripts'> & { scriptCount: number }
 
 // Advance from the scheduled anchor after sleep, coalescing missed slots.
 export function nextOccurrence(rule: Timing, after: number): number {
