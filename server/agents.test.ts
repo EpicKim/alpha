@@ -591,7 +591,7 @@ test('Codex subscriptions use the account session and official Codex Responses e
     return liveManager.run({ choice: { agent: 'pi', source: 'codex', model } }, () =>
       executeManagerTask('pi', 'desktop only', dir, AbortSignal.timeout(5000), {
         chatId, desktopOnly: true, browserTools: [], desktopFactory(_provider, images) {
-          assert.equal(images, true)
+          assert.equal(images, model !== textOnly.slug)
           return [{ name: 'fixture_window', label: '模拟窗口', parameters: Type.Object({}), description: 'Test window',
             async execute() { throw new Error('unexpected desktop call') } }]
         },
@@ -609,7 +609,7 @@ test('Codex subscriptions use the account session and official Codex Responses e
   const pricing = await readPiConfig()
   assert.ok(pricing && pricing.costFor('gpt-5.4').cacheRead > 0)
   assert.equal(pricing.costFor(newer.slug).cacheRead, 0)
-  await assert.rejects(desktopWith(textOnly.slug), /所选模型不支持图片/)
+  assert.equal(await desktopWith(textOnly.slug), '订阅已连接')
   // Unknown subscription IDs used to inherit all capabilities of gpt-5.4.
   await writeFile(join(dir, 'config.toml'), 'model="unknown-codex-model"')
   await configurePi('codex')
@@ -623,7 +623,7 @@ test('Codex subscriptions use the account session and official Codex Responses e
       throw new Error('reached desktop factory')
     },
   }), /reached desktop factory/)
-  assert.equal(fetch.mock.callCount(), 5)
+  assert.equal(fetch.mock.callCount(), 6)
   setEnv(t, { CLAUDE_CONFIG_DIR: dir, CLAUDE_DESKTOP_CONFIG_DIR: dir, ANTHROPIC_API_KEY: undefined,
     ANTHROPIC_AUTH_TOKEN: undefined, CLAUDE_CODE_USE_VERTEX: undefined, CLAUDE_CODE_USE_BEDROCK: undefined,
     CLAUDE_CODE_USE_FOUNDRY: undefined })
@@ -633,7 +633,7 @@ test('Codex subscriptions use the account session and official Codex Responses e
   await assert.rejects(readPiConfig, /账号已切换/)
   await configurePi('codex')
   await desktopWith(newer.slug)
-  assert.notEqual(sessions[1], sessions[5])
+  assert.notEqual(sessions[1], sessions[6])
   await signIn(account, 1)
   await assert.rejects(readPiConfig, /过期/)
   await writeFile(join(dir, 'settings.json'), JSON.stringify({ env: { ANTHROPIC_API_KEY: 'fixture-claude' } }))

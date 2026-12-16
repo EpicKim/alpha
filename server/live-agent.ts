@@ -214,6 +214,7 @@ export class Inbox {
 
 export interface LiveManager {
   chatId?: string
+  desktopRequest?: { readonly text: string }
   choice?: ManagerChoice
   onContext?: (snapshot: import('../shared/context-window').ContextSnapshot, newRequest: boolean, subagentId?: string) => void
   reportHistory?: SubagentHistory

@@ -1,7 +1,6 @@
 import { homedir } from 'node:os'
 import { alphaControlDescription } from './alpha-control.js'
-import { macDesktopDescription } from './desktop-control.js'
-import { windowsDesktopDescription } from './desktop-control-windows.js'
+import { desktopDescription } from './desktop-control.js'
 import { browserUseDescription } from './ego-browser.js'
 import { generateImageDescription } from './image-generation.js'
 import { memoryToolDescription } from './memory-tool.js'
@@ -14,7 +13,7 @@ import { sendMessageDescription } from './team-tools.js'
 export function capabilityDescriptions(): Record<string, string> {
   return {
     browser_use: browserUseDescription,
-    computer_use: process.platform === 'win32' ? windowsDesktopDescription : macDesktopDescription,
+    computer_use: desktopDescription,
     generate_image: generateImageDescription,
     memory: memoryToolDescription,
     query_agents: queryAgentsDescription,

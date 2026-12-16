@@ -27,7 +27,8 @@ export function FileAccessDialog({ chat, question, specialist }: { chat: string;
     } catch (err) { submitting.current = false; setError((err as Error).message); setBusy(false) }
   }
   const desktop = question.operation === 'desktop_access'
-  const singleUse = desktop && desktopAccessLevel(question.target) === 'once'
+  const screen = question.desktopScope === 'screen'
+  const singleUse = desktop && (question.desktopScope || desktopAccessLevel(question.target) === 'once')
   const escalated = question.sandboxPermissions === 'danger-full-access'
   const choices: [FileDecision, string][] = desktop
     ? [['deny', t('拒绝', 'Deny')], ['once', t('仅此一次', 'Just once')], ['session', t('本会话', 'This session')], ['always', t('始终允许', 'Always allow')]]
@@ -36,7 +37,7 @@ export function FileAccessDialog({ chat, question, specialist }: { chat: string;
       : [['deny', t('拒绝', 'Deny')], ['once', t('允许一次', 'Allow once')], ['always', t('总是允许', 'Always allow')]]
   if (singleUse) choices.splice(2)
   const actor = specialist || 'alpha'
-  const action = question.background ? t('启动后台终端', 'start a background terminal') : t(fileLabels[question.operation], {
+  const action = screen ? t('截取整个屏幕', 'capture the entire screen') : question.background ? t('启动后台终端', 'start a background terminal') : t(fileLabels[question.operation], {
     read_file: 'read a file', write_file: 'write a file', edit_file: 'edit a file', run_terminal: 'run a terminal command', desktop_access: 'control a desktop app',
   }[question.operation])
   const scope = specialist ? t('本次运行', 'this run') : t('本对话', 'this chat')
@@ -47,10 +48,12 @@ export function FileAccessDialog({ chat, question, specialist }: { chat: string;
     <header className="access-heading"><ShieldCheck size={20} aria-hidden="true" /><h3 id="file-access-title">{t(`允许 ${actor} ${action}？`, `Allow ${actor} to ${action}?`)}</h3></header>
     <div className="access-details">
     {desktop ? <>
-      <p>{t('目标应用', 'Target application')}</p><code dir="ltr">{target}</code>
+      {!screen && <><p>{t('目标应用', 'Target application')}</p><code dir="ltr">{target}</code></>}
       <p>{t('当前模型提供商：', 'Current model provider: ')}<bdi>{permissionText(question.provider)}</bdi></p>
-      <p>{t(`允许后，${actor} 可查看并操作该应用窗口，窗口截图会发送给上述提供商。请先移开敏感内容。`, `If allowed, ${actor} can view and control this app window. Screenshots will be sent to the provider listed above. Move sensitive content out of view first.`)}</p>
-      <p>{singleUse ? t('此应用仅支持单次授权。', 'This app requires one-time approval.') : t('「本会话」在 Alpha 重启前有效，对所有对话生效；「始终允许」保存在本机，可在设置中撤销。', '“This session” applies to all chats until Alpha restarts. “Always allow” is saved locally and can be revoked in Settings.')}</p>
+      <p>{screen ? t('当前屏幕上所有可见内容将发送给上述提供商。仅截图一次，不授权输入。', 'Everything visible on this screen will be sent to this provider. One screenshot only, no input.') : t(`允许后，${actor} 可启动该应用、查看并操作其窗口，窗口截图会发送给上述提供商。请先移开敏感内容。`, `If allowed, ${actor} can launch this app and view and control its windows. Screenshots will be sent to the provider listed above. Move sensitive content out of view first.`)}</p>
+      {!screen && <p>{question.desktopScope === 'transient' ? t('本次操作会短暂切到前台，完成后恢复焦点。', 'This action briefly brings the window forward and then restores focus.')
+        : question.desktopScope === 'persistent' ? t('该窗口将切到前台并保持置前。', 'This window will come to the front and stay there.')
+        : singleUse ? t('此应用仅支持单次授权。', 'This app requires one-time approval.') : t('「本会话」在 Alpha 重启前有效，对所有对话生效；「始终允许」保存在本机，可在设置中撤销。', '“This session” applies to all chats until Alpha restarts. “Always allow” is saved locally and can be revoked in Settings.')}</p>}
     </> : question.operation === 'run_terminal' ? <>
       <p>{t('工作目录 ', 'Working directory ')}<bdi>{target}</bdi></p>
       <code dir="ltr">{permissionText(question.command ?? '')}</code>

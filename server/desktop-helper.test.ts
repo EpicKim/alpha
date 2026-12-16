@@ -6,11 +6,10 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
 import test, { type TestContext } from 'node:test'
-import { buildDesktopBinary } from './desktop-build'
-import { nativeDesktopHelper, nativeDesktopOverlay, prepareDesktopControl, prepareDesktopOverlay } from './desktop-native'
+import { cuaDriver, nativeDesktopOverlay, prepareDesktopOverlay } from './desktop-native'
 import { desktopHelper } from './desktop-helper'
 
-type Request = { action: string; holdMs?: number; text?: string }
+type Request = { action: string; text?: string }
 
 function session(t: TestContext, source: string, maxReplyBytes = 1024) {
   const turn = new AbortController()
@@ -52,19 +51,6 @@ test('helper is lazy and serial, handles split UTF-8 and errors, and exits with 
   await assert.rejects(run({ action: 'inspect' }, signal), { name: 'AbortError' })
 })
 
-test('a permission error retires the helper before the next explicit request', async t => {
-  const { children, run, turn } = session(t, `
-    require('node:readline').createInterface({input: process.stdin}).on('line', line => {
-      if (JSON.parse(line).action === 'open') console.log(JSON.stringify({error:{code:'permissions_pending',message:'请授权'}}))
-      else console.log(JSON.stringify({text:'ok'}))
-    })
-  `)
-  await assert.rejects(run({ action: 'open' }, turn.signal), { code: 'permissions_pending', message: '请授权' })
-  assert.equal(children.length, 1)
-  assert.deepEqual(await run({ action: 'inspect' }, turn.signal), { text: 'ok' })
-  assert.equal(children.length, 2)
-})
-
 test('a crash or oversized response cannot replay the request', async t => {
   const { children, run, turn } = session(t, `
     process.stdin.once('data', data => {
@@ -79,10 +65,9 @@ test('a crash or oversized response cannot replay the request', async t => {
 })
 
 for (const request of [
-  { action: 'click' }, { action: 'key' }, { action: 'type' }, { action: 'scroll' },
-  { action: 'drag' }, { action: 'paste' }, { action: 'key', holdMs: 50 }, { action: 'click', holdMs: 50 },
+  { action: 'click' }, { action: 'press_key' }, { action: 'type_text' }, { action: 'scroll' }, { action: 'drag' },
 ]) {
-  test(`cancel ${request.action}${request.holdMs ? ' hold' : ''} signals EOF and waits for release and exit`, { timeout: 10000 }, async t => {
+  test(`cancel ${request.action} signals EOF and waits for release and exit`, { timeout: 10000 }, async t => {
     const { children, run, turn } = session(t, `
       process.stdin.once('data', () => process.stderr.write('down'))
       process.stdin.once('end', () => {
@@ -185,14 +170,14 @@ async function fixture(t: TestContext) {
 async function writeSources(root: string) {
   const scripts = join(root, 'scripts')
   if (process.platform === 'darwin') {
-    for (const name of ['desktop-control', 'desktop-overlay']) await writeFile(join(scripts, `${name}.swift`), 'print("ready")')
+    await writeFile(join(scripts, 'desktop-overlay.swift'), 'print("ready")')
   } else {
-    for (const name of ['desktop-control-windows', 'desktop-overlay']) await writeFile(join(scripts, `${name}.cs`), 'class Test { static void Main() {} }')
+    await writeFile(join(scripts, 'desktop-overlay.cs'), 'class Test { static void Main() {} }')
     await writeFile(join(scripts, 'desktop-overlay.xaml'), '<Window/>')
   }
 }
 
-test('release files include both helpers for the target architecture on a clean build', native, async t => {
+test('release files include the Cua worker and indicator for the target architecture on a clean build', native, async t => {
   const { Arch, MacPackager, Packager, WinPackager } = await import('electron-builder')
   const projectDir = await fixture(t)
   await writeSources(projectDir)
@@ -211,13 +196,12 @@ test('release files include both helpers for the target architecture on a clean 
   const outDir = join(projectDir, 'output/desktop')
   await beforePack({ packager, arch, electronPlatformName: process.platform, outDir, appOutDir: outDir, targets: [] })
   const from = packager.expandMacro(nativeFiles.from, Arch[arch])
-  for (const name of ['desktop-control', 'desktop-overlay']) {
-    const filename = mac ? name : `${name}.exe`
-    assert.ok(nativeFiles.filter.includes(filename))
-    const path = join(projectDir, from, filename)
-    assert.ok((await stat(path)).isFile())
-    if (mac) assert.equal(spawnSync('/usr/bin/lipo', ['-archs', path], { encoding: 'utf8' }).stdout.trim(), arch === Arch.arm64 ? 'arm64' : 'x86_64')
-  }
+  assert.ok(files.some(item => typeof item === 'object' && item.filter?.includes('server/cua-worker.mjs')))
+  const filename = mac ? 'desktop-overlay' : 'desktop-overlay.exe'
+  assert.ok(nativeFiles.filter.includes(filename))
+  const path = join(projectDir, from, filename)
+  assert.ok((await stat(path)).isFile())
+  if (mac) assert.equal(spawnSync('/usr/bin/lipo', ['-archs', path], { encoding: 'utf8' }).stdout.trim(), arch === Arch.arm64 ? 'arm64' : 'x86_64')
 })
 
 test('later turns recover from a failed indicator build and a cleared development cache', native, async t => {
@@ -230,40 +214,44 @@ test('later turns recover from a failed indicator build and a cleared developmen
   assert.equal(warning.mock.callCount(), 1)
   warning.mock.restore()
   await writeSources(root)
-  const [control, overlay] = await Promise.all([programs.prepareDesktopControl(), programs.prepareDesktopOverlay()])
+  const overlay = await programs.prepareDesktopOverlay()
   assert.ok(overlay)
-  await rm(control)
-  assert.equal(await programs.prepareDesktopControl(), control)
-  assert.ok((await stat(control)).isFile())
+  await rm(overlay)
+  assert.equal(await programs.prepareDesktopOverlay(), overlay)
+  assert.ok((await stat(overlay)).isFile())
 })
 
-test('cancel while preparing a native helper does not cancel the shared build', native, async t => {
+test('Cua worker clears Electron Node mode before SDK load and app launch', async t => {
+  const root = await fixture(t)
+  const worker = join(root, 'server/cua-worker.mjs')
+  await copyFile(new URL('./cua-worker.mjs', import.meta.url), worker)
+  // Resolve the SDK to a local probe, never launch a real application.
+  await writeFile(join(root, 'package.json'), JSON.stringify({ name: '@trycua/cua-driver', exports: './probe.mjs' }))
+  await writeFile(join(root, 'probe.mjs'), `
+    const nodeMode = () => process.env.ELECTRON_RUN_AS_NODE !== undefined
+    const atLoad = nodeMode()
+    export const CuaDriver = { create: () => ({
+      listToolsJson: () => JSON.stringify({ tools: [{ name: 'launch_app', inputSchema: { properties: {} } }] }),
+      callTool: action => ({ structuredJson: JSON.stringify({ action, atLoad, atLaunch: nodeMode() }), images: [] }),
+      shutdown() {}, uniffiDestroy() {},
+    }) }
+  `)
+  const result = spawnSync(process.execPath, [worker], {
+    input: JSON.stringify({ action: 'launch_app', args: {} }) + '\n',
+    env: { ELECTRON_RUN_AS_NODE: '1' }, encoding: 'utf8', timeout: 10_000,
+  })
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(JSON.parse(result.stdout).data, { action: 'launch_app', atLoad: false, atLaunch: false })
+})
+
+test('Cua worker reads the real tool schemas without opening a window', native, async t => {
   const turn = new AbortController()
   t.after(() => turn.abort())
-  const run = nativeDesktopHelper<Request, unknown>(turn.signal, 4096)
-  const tool = new AbortController()
-  const pending = run({ action: 'invalid' }, tool.signal)
-  const ready = prepareDesktopControl()
-  assert.equal(prepareDesktopControl(), ready)
-  tool.abort()
-  await assert.rejects(pending, { name: 'AbortError' })
-  await ready
-  await assert.rejects(run({ action: 'invalid' }, turn.signal), /受支持的 action|不支持的窗口操作/)
-  await assert.rejects(run({ action: 'key', holdMs: 3001 }, turn.signal), /长按/)
-})
-
-test('compiled helper handles multiple UTF-8 lines per read without accessing a window', native, async () => {
-  const path = await prepareDesktopControl()
-  const input = '{"action":"中文😀"}\n{"action":"key","holdMs":3001}\n'
-  const result = spawnSync(path, { input, encoding: 'utf8', windowsHide: true, timeout: 10_000 })
-  assert.equal(result.status, 0, result.stderr)
-  const messages = result.stdout.trim().split('\n').map(line => JSON.parse(line).error.message)
-  assert.equal(messages.length, 2)
-  assert.match(messages[0], /受支持的 action|不支持的窗口操作/)
-  assert.match(messages[1], /长按/)
-  const before = await stat(path)
-  assert.equal(await buildDesktopBinary('desktop-control'), path)
-  assert.equal((await stat(path)).mtimeMs, before.mtimeMs)
+  const run = cuaDriver(turn.signal)
+  await assert.rejects(run({ action: 'run_script', args: {} }, turn.signal), /不支持/)
+  const result = await run({ action: 'get_window_state', args: {} }, turn.signal)
+  assert.equal(result.failed, true)
+  assert.match(result.message!, /pid/i)
 })
 
 test('compiled overlay can load its resources and exit at EOF without drawing', native, async () => {

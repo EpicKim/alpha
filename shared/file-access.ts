@@ -20,9 +20,11 @@ export type FileQuestion = {
   justification?: string
   command?: string
   provider?: never
+  desktopScope?: never
 } | {
   operation: 'desktop_access'
   provider: string
+  desktopScope?: 'transient' | 'persistent' | 'screen'
   directory?: never
   background?: never
   windowsHostTerminal?: never

@@ -1,9 +1,9 @@
 import { pathToFileURL } from 'node:url'
 import { Arch, type Configuration } from 'electron-builder'
-import { buildDesktopBinary } from '../server/desktop-build'
+import { buildDesktopOverlay } from '../server/desktop-build'
 
 async function buildPrograms(arch: string) {
-  await Promise.all([buildDesktopBinary('desktop-control', { arch }), buildDesktopBinary('desktop-overlay', { arch })])
+  await buildDesktopOverlay({ arch })
 }
 
 // Electron Builder runs this hook for each architecture, including both halves of a universal app.

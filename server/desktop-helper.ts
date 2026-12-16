@@ -5,6 +5,7 @@ type Options = {
   startupError: string
   maxReplyBytes: number
   processGroup?: boolean
+  onClose?: () => void
 }
 
 type Pending<Reply> = {
@@ -36,16 +37,16 @@ export function desktopHelper<Request extends { action: string }, Reply>(turn: A
       if (stopping) return
       stopping = true
       if (pending) pending.failure = error
-      if (!pending?.needsCleanup) { kill(); return }
-      // Close the pipe for PeekNamedPipe/poll. Give the helper time to
-      // release held input or restore the pasteboard before termination.
+      if (pending && !pending.needsCleanup) { kill(); return }
+      // Signal EOF to the worker. Give the driver time to
+      // complete delivery and restore focus before termination.
       child.stdin.destroy()
       forceStop ??= setTimeout(kill, 5000)
     }
     const onAbort = () => stop(new Error('桌面操作已取消。'))
     turn.addEventListener('abort', onAbort, { once: true })
     child.on('error', () => stop(new Error(options.startupError)))
-    const disconnected = () => stop(new Error('桌面工具连接已断开，请重新 inspect。'))
+    const disconnected = () => stop(new Error('桌面工具连接已断开，请重新 capture。'))
     child.stdin.on('error', disconnected)
     child.stdout.on('error', disconnected)
     child.stderr.on('error', disconnected)
@@ -54,8 +55,9 @@ export function desktopHelper<Request extends { action: string }, Reply>(turn: A
       clearTimeout(forceStop)
       turn.removeEventListener('abort', onAbort)
       worker = undefined
+      options.onClose?.()
       // Do not release keyboard ownership until an interrupted helper has exited.
-      pending?.reject(pending.failure ?? new Error(stderr.trim() || '桌面工具意外退出，请先 inspect 核对结果，勿重复输入。'))
+      pending?.reject(pending.failure ?? new Error(stderr.trim() || '桌面工具意外退出，请先 capture 核对结果，勿重复输入。'))
     })
     child.stdout.on('data', (chunk: Buffer) => {
       if (stopping) return
@@ -67,28 +69,20 @@ export function desktopHelper<Request extends { action: string }, Reply>(turn: A
       if (end < 0) return
       try {
         const reply = JSON.parse(Buffer.concat(chunks, bytes).toString('utf8'))
-        if (reply.error) {
-          const error = Object.assign(new Error(reply.error.message), { code: reply.error.code })
-          // macOS can cache a negative privacy decision in the requesting process.
-          // Retire it before reporting the error, without retrying the request.
-          if (['permissions_pending', 'ax_denied', 'screen_denied'].includes(error.code)) stop(error)
-          else pending.reject(error)
-        } else pending.resolve(reply)
-      } catch { stop(new Error('桌面工具回执无效，请先 inspect 核对结果。')) }
+        if (reply.error) pending.reject(Object.assign(new Error(reply.error.message), { code: reply.error.code }))
+        else pending.resolve(reply)
+      } catch { stop(new Error('桌面工具回执无效，请先 capture 核对结果。')) }
       chunks.length = bytes = 0
     })
     return async (request: Request, signal: AbortSignal) => {
       if (pending) throw new Error('另一个桌面操作正在进行。')
-      if (stopping) throw new Error('桌面工具正在退出，请重新 inspect。')
+      if (stopping) throw new Error('桌面工具正在退出，请重新 capture。')
       const data = JSON.stringify(request) + '\n'
       const timer = setTimeout(() => stop(new Error('桌面工具超时；请查看窗口现状，不要重复输入。')), 90_000)
       if (signal !== turn) signal.addEventListener('abort', onAbort, { once: true })
       try {
         return await new Promise<Reply>((resolve, reject) => {
-          // Let macOS finish its focus guard on launch or menu activation,
-          // just as a tap must release a held key or button before exit.
-          const needsCleanup = ['click', 'key', 'drag', 'type', 'scroll', 'paste', 'pressMenu'].includes(request.action) ||
-            (process.platform === 'darwin' && request.action === 'open')
+          const needsCleanup = !['list_apps', 'list_windows', 'get_window_state', 'get_desktop_state', 'check_permissions'].includes(request.action)
           pending = { resolve, reject, needsCleanup }
           try { child.stdin.write(data) } catch { disconnected() }
         })

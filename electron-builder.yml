@@ -11,10 +11,12 @@ files:
   - electron/main.cjs
   - dist/**/*
   - server/read-image-worker.mjs
+  - server/cua-worker.mjs
+  - THIRD_PARTY_NOTICES.txt
   - server/windows-terminal-job.cs
   - from: output/desktop-native/${platform}-${arch}/release
     to: native
-    filter: [desktop-control, desktop-overlay, desktop-control.exe, desktop-overlay.exe]
+    filter: [desktop-overlay, desktop-overlay.exe]
   - .agents/skills/**/*
   - from: output/desktop-server
     to: server

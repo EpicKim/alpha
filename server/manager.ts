@@ -325,6 +325,8 @@ export class Manager {
     if (active && result.pending) {
       const choice = result.message.modelChoice
       if (choice) updateLiveChoice(active, choice)
+      // Revoke before the inbox receipt: a desktop approval or batch may still be in flight.
+      active.desktopRequest = undefined
       active.queued.push(result.message)
       active.steer?.(result.message)
     } else if (result.message.modelChoice) managerTurnChoice.run(result.message.modelChoice, () => this.startTurn(result.chat, result.selected))
@@ -633,6 +635,9 @@ export class Manager {
       turn.notificationRunIds = chat.messages.flatMap(item =>
         item.runId && this.store.hasRun(item.runId) && (!selected || item.workflowId === selected.id) ? [item.runId] : [])
       const requestUser = chat.messages.findLast(item => item.role === 'user')!
+      // A new project's initial task includes a model-written handoff, not a user instruction.
+      turn.desktopRequest = (chat.projectOrigin && requestUser.id === 'initial') || chat.reviewRequestId === requestUser.id
+        ? undefined : requestUser
       let userId = requestUser.id
       turn.coordination = selected ? { runner: this.runner, messageId: () => userId } : undefined
       let replyAfterId = userId
@@ -757,6 +762,7 @@ export class Manager {
               onReceived?.(item)
               continueAfter(item)
               turn.queued = turn.queued.filter(queued => queued.id !== item.id)
+              if (!turn.queued.length) turn.desktopRequest = item
             }, attachmentBlocks(this.store, item.attachments))
           }
           for (const item of turn.queued) steer(item)
@@ -786,6 +792,7 @@ export class Manager {
               if (question) message.kind = 'question'
               if (message.toolCalls?.length) message.workspacePath = cwd
               reviewRequestId = requestUser.id
+              turn.desktopRequest = undefined
               continueAfter(undefined, question ?? reply)
               const noticeLanguage = languageForReply === 'auto' ? displayLanguage(preferences[displayLanguageKey]) : languageForReply
               appendText(message, noticeLanguage === 'en' ? 'I’ll review the changes now.\n\n' : '我现在开始审查本轮改动。\n\n')

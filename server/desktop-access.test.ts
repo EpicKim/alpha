@@ -174,3 +174,25 @@ test('desktop consent fails closed on tool abort or manager turn end', async t =
   await canceled
   assert.deepEqual(fileQuestions(chat), [])
 })
+
+test('a remembered app grant cannot authorize foreground or full-screen access', async () => {
+  const chat = 'desktop-focus'
+  await withFileAccess(chat, 'turn', async () => {
+    const grant = requestDesktopAccess(app, provider, AbortSignal.timeout(5000))
+    const [pending] = fileQuestions(chat)
+    if (pending) decideFileAccess(chat, { ...pending, choice: 'session' })
+    await grant
+    for (const focus of ['transient', 'persistent', 'screen'] as const) {
+      const ask = requestDesktopAccess(app, provider, AbortSignal.timeout(5000), focus)
+      const [q] = fileQuestions(chat)
+      assert.equal(q.desktopScope, focus)
+      const dialog = renderToStaticMarkup(createElement(FileAccessDialog, { chat, question: q }))
+      assert.match(dialog, focus === 'screen' ? /仅截图一次/ : focus === 'transient' ? /恢复焦点/ : /保持置前/)
+      assert.doesNotMatch(dialog, /始终允许/)
+      assert.throws(() => decideFileAccess(chat, { ...q, desktopScope: undefined, choice: 'once' }), /失效/)
+      for (const choice of ['always', 'session']) assert.throws(() => decideFileAccess(chat, { ...q, choice }), /单次授权/)
+      decideFileAccess(chat, { ...q, choice: 'once' })
+      await ask
+    }
+  })
+})

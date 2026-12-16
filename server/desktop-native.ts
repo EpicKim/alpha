@@ -1,28 +1,15 @@
 import { spawn } from 'node:child_process'
+import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
-import { buildDesktopBinary, type DesktopBinary } from './desktop-build'
+import { buildDesktopOverlay } from './desktop-build'
 import { desktopHelper } from './desktop-helper'
 
 const mac = process.platform === 'darwin'
-const packaged = process.argv.includes('--production')
-// Share only in-flight builds. A new turn checks the dev cache again in case
-// sources changed, a previous compile failed, or output was cleaned.
-function executable(name: DesktopBinary) {
-  if (packaged) {
-    const path = fileURLToPath(new URL(`../native/${name}${mac ? '' : '.exe'}`, import.meta.url))
-    return () => Promise.resolve(path)
-  }
-  let building: Promise<string> | undefined
-  return () => building ??= buildDesktopBinary(name).finally(() => { building = undefined })
-}
-
-export const prepareDesktopControl = executable('desktop-control')
-const prepareIndicator = executable('desktop-overlay')
+let building: Promise<string> | undefined
 export function prepareDesktopOverlay() {
-  return prepareIndicator().catch(error => {
-    console.warn(error)
-    return undefined
-  })
+  if (process.argv.includes('--production')) return Promise.resolve(fileURLToPath(new URL(`../native/desktop-overlay${mac ? '' : '.exe'}`, import.meta.url)))
+  building ??= buildDesktopOverlay().finally(() => { building = undefined })
+  return building.catch(error => { console.warn(error); return undefined })
 }
 
 type Overlay = { write(line: string): void; prepareCapture?(): Promise<void>; end(): Promise<void> }
@@ -65,26 +52,80 @@ export function nativeDesktopOverlay(start: (path: string) => Overlay, ready = p
   }
 }
 
-export function nativeDesktopHelper<Request extends { action: string }, Reply>(turn: AbortSignal, maxReplyBytes: number) {
-  let path: string
-  const run = desktopHelper<Request, Reply>(turn, {
-    start: () => spawn(path, [], { detached: mac, cwd: mac ? '/' : undefined, windowsHide: true, stdio: 'pipe' }),
-    processGroup: mac, maxReplyBytes,
-    startupError: '无法启动桌面工具，请检查 Alpha 安装并重启服务。',
-  })
-  return async (request: Request, signal: AbortSignal) => {
-    if (!path) {
-      turn.throwIfAborted()
-      signal.throwIfAborted()
-      // A canceled tool stops waiting without canceling a shared dev build.
-      const lifetime = AbortSignal.any([turn, signal])
-      const ready = prepareDesktopControl()
-      path = await new Promise<string>((resolve, reject) => {
-        const abort = () => reject(lifetime.reason)
-        lifetime.addEventListener('abort', abort, { once: true })
-        ready.then(resolve, reject).finally(() => lifetime.removeEventListener('abort', abort))
-      })
-    }
-    return run(request, signal)
+function macOverlay(executable: string) {
+  const child = spawn(executable, [], { detached: true, cwd: '/', stdio: ['pipe', 'ignore', 'ignore'] })
+  child.on('error', () => { /* decoration is independent of input */ })
+  child.stdin.on('error', () => { /* the overlay may have already closed */ })
+  const closed = new Promise<void>(resolve => child.once('close', () => resolve()))
+  const write = (line: string) => {
+    // A destroyed pipe can still throw between the writable check and the write.
+    try { if (child.stdin.writable) child.stdin.write(`${line}\n`) } catch { /* decoration only */ }
   }
+  return {
+    write,
+    end() {
+      try { child.stdin.end() } catch { /* the overlay may have already closed */ }
+      const timer = setTimeout(() => {
+        if (!child.pid) return
+        try { process.kill(-child.pid, 'SIGKILL') }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') child.kill('SIGKILL') }
+      }, 3000)
+      return closed.finally(() => clearTimeout(timer))
+    },
+  }
+}
+
+function windowsOverlay(executable: string) {
+  const child = spawn(executable, [], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] })
+  child.on('error', () => { /* decoration is independent of input */ })
+  child.stdin.on('error', () => child.kill())
+  const lines = createInterface({ input: child.stdout })
+  // A broken readiness pipe cannot confirm that the window is hidden. Wait
+  // for the indicator to exit before allowing another capture.
+  lines.on('error', () => child.kill())
+  let stopped = false, ready: (() => void) | undefined
+  lines.on('line', line => { if (line === 'ready') ready?.() })
+  const closed = new Promise<void>(resolve => child.once('close', () => {
+    stopped = true
+    ready?.()
+    resolve()
+  }))
+  const write = (line: string) => { if (child.stdin.writable) child.stdin.write(`${line}\n`) }
+  return {
+    write,
+    async prepareCapture() {
+      if (stopped) return
+      const timer = setTimeout(() => child.kill(), 5000)
+      try {
+        await new Promise<void>(resolve => { ready = resolve; write('capture') })
+      } finally { clearTimeout(timer); ready = undefined }
+    },
+    end() {
+      try { child.stdin.end() } catch { child.kill() }
+      const timer = setTimeout(() => child.kill(), 3000)
+      return closed.finally(() => clearTimeout(timer))
+    },
+  }
+}
+
+export function desktopIndicator() {
+  return nativeDesktopOverlay(mac ? macOverlay : windowsOverlay)
+}
+
+export type DriverRequest = { action: string; args: Record<string, unknown> }
+export type DriverReply = { data: Record<string, unknown>; image?: string; failed?: boolean; code?: string; message?: string }
+
+export function cuaDriver(turn: AbortSignal, onClose?: () => void) {
+  const worker = fileURLToPath(new URL('./cua-worker.mjs', import.meta.url))
+  const env: NodeJS.ProcessEnv = { CUA_DRIVER_RS_TELEMETRY_ENABLED: '0', CUA_DRIVER_EMBEDDED: '1' }
+  if (process.versions.electron) env.ELECTRON_RUN_AS_NODE = '1'
+  for (const key of ['HOME', 'USER', 'LOGNAME', 'PATH', 'LANG', 'TMPDIR', 'TEMP', 'TMP', 'SYSTEMROOT', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA',
+    'DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR', 'XDG_SESSION_TYPE', 'XAUTHORITY', 'DBUS_SESSION_BUS_ADDRESS']) {
+    if (process.env[key]) env[key] = process.env[key]
+  }
+  return desktopHelper<DriverRequest, DriverReply>(turn, {
+    start: () => spawn(process.execPath, [worker], { env, cwd: mac ? '/' : undefined, detached: mac, windowsHide: true, stdio: 'pipe' }),
+    onClose, processGroup: mac, maxReplyBytes: 12 * 1024 * 1024,
+    startupError: '无法启动 Cua Driver，请检查 Alpha 安装。',
+  })
 }

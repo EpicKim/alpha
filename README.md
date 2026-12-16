@@ -15,6 +15,12 @@ npm run dev
 2. Choose a project folder and ask the agent a question, such as “How do I run this project?”
 3. To try a multi-agent task, open **Workflows**, select the built-in coding workflow, and click **Run workflow**. Follow the handoffs from planning through implementation and review in the run history.
 
+## Desktop control
+
+Alpha runs Cua Driver in a separate process for each active desktop turn. Keep npm's optional dependencies enabled so the native library for your platform is installed. No Hermes installation or shared Cua daemon is required. On macOS, check **Settings → Permissions → Desktop control** for Accessibility and Screen Recording access.
+
+Window access is approved per app. Temporary foreground input, persistent activation, and read-only full-screen captures each require separate one-time approval. Text-only models use the accessibility tree without screenshots.
+
 ## Project agents
 
 List your project agents, then use an ID from the list to inspect its latest result and Git status.

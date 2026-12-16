@@ -9,9 +9,9 @@ const compile = promisify(execFile)
 const sources = fileURLToPath(new URL('../scripts/', import.meta.url))
 const output = fileURLToPath(new URL('../output/desktop-native/', import.meta.url))
 
-export type DesktopBinary = 'desktop-control' | 'desktop-overlay'
+const name = 'desktop-overlay'
 
-function compiler(name: DesktopBinary, arch: string) {
+function compiler(arch: string) {
   if (process.platform === 'darwin') {
     if (arch !== 'arm64' && arch !== 'x64') throw new Error(`不支持的 macOS 桌面工具架构 ${arch}`)
     const target = arch === 'arm64' ? 'arm64' : 'x86_64'
@@ -23,32 +23,27 @@ function compiler(name: DesktopBinary, arch: string) {
   if (process.platform !== 'win32') throw new Error('桌面工具仅支持 macOS 和 Windows。')
   if (!['x64', 'ia32', 'arm64'].includes(arch)) throw new Error(`不支持的 Windows 桌面工具架构 ${arch}`)
   const framework = join(process.env.SystemRoot ?? 'C:\\Windows', 'Microsoft.NET', 'Framework', 'v4.0.30319')
-  const overlay = name === 'desktop-overlay'
-  const source = overlay ? 'desktop-overlay.cs' : 'desktop-control-windows.cs'
+  const source = 'desktop-overlay.cs'
   const markup = 'desktop-overlay.xaml'
   return {
-    command: join(framework, 'csc.exe'), inputs: overlay ? [source, markup] : [source],
+    command: join(framework, 'csc.exe'), inputs: [source, markup],
     args: ['/nologo', '/noconfig', '/optimize+', '/target:exe', '/platform:anycpu', `/out:${name}.exe`,
       '/reference:System.dll,System.Core.dll,System.Drawing.dll',
-      ...(overlay ? [`/lib:${join(framework, 'WPF')}`, '/reference:PresentationFramework.dll,PresentationCore.dll,WindowsBase.dll,System.Xaml.dll,System.Windows.Forms.dll,System.Xml.dll', `/resource:${markup},${markup}`]
-        : ['/reference:System.Web.Extensions.dll']), source],
+      `/lib:${join(framework, 'WPF')}`, '/reference:PresentationFramework.dll,PresentationCore.dll,WindowsBase.dll,System.Xaml.dll,System.Windows.Forms.dll,System.Xml.dll', `/resource:${markup},${markup}`, source],
   }
 }
 
 // Build outside the request path. Publish only complete executables, even when
 // a dev server and a release build start at the same time.
-export async function buildDesktopBinary(name: DesktopBinary, release?: { arch: string }) {
+export async function buildDesktopOverlay(release?: { arch: string }) {
   const arch = release?.arch ?? process.arch
-  const { command, inputs, args } = compiler(name, arch)
+  const { command, inputs, args } = compiler(arch)
   const filename = process.platform === 'win32' ? `${name}.exe` : name
   const directory = join(output, `${process.platform}-${arch}`, release ? 'release' : 'dev')
   const hash = createHash('sha256').update(JSON.stringify([command, args]))
   const contents = await Promise.all(inputs.map(input => readFile(join(sources, input))))
   for (const data of contents) hash.update(data)
-  // ScreenCaptureKit can keep the old helper attached while a turn is running.
-  // Give each macOS development build its own path, including across live edits.
-  const versioned = !release && process.platform === 'darwin' && name === 'desktop-control'
-  const path = join(directory, versioned ? `${filename}-${hash.copy().digest('hex').slice(0, 16)}` : filename)
+  const path = join(directory, filename)
   const stamp = `${path}.sha256`
   const digest = async (binary: string) => hash.copy().update(await readFile(binary)).digest('hex')
   if (!release) {

@@ -106,7 +106,7 @@ export function decideFileAccess(chat: string, body: Record<string, unknown>) {
   const item = typeof body.id === 'string' && pending.get(body.id)
   if (!item || item.chat !== chat || item.question.requestId !== body.requestId ||
       item.question.operation !== body.operation || item.question.target !== body.target ||
-      item.question.provider !== body.provider || item.question.command !== body.command || item.question.background !== body.background ||
+      item.question.desktopScope !== body.desktopScope || item.question.provider !== body.provider || item.question.command !== body.command || item.question.background !== body.background ||
       item.question.windowsHostTerminal !== body.windowsHostTerminal ||
       item.question.sandboxPermissions !== body.sandboxPermissions || item.question.justification !== body.justification) {
     throw new HttpError(409, '授权请求已失效。')
@@ -114,7 +114,7 @@ export function decideFileAccess(chat: string, body: Record<string, unknown>) {
   const choice = body.choice
   if (choice !== 'once' && choice !== 'session' && choice !== 'always' && choice !== 'deny') throw new HttpError(400, '请选择授权方式。')
   if (choice === 'session' && item.question.operation !== 'desktop_access') throw new HttpError(400, '只有桌面应用可授予本会话权限。')
-  if (item.question.operation === 'desktop_access' && desktopAccessLevel(item.question.target) !== 'standard' &&
+  if (item.question.operation === 'desktop_access' && (item.question.desktopScope || desktopAccessLevel(item.question.target) !== 'standard') &&
       (choice === 'always' || choice === 'session')) throw new HttpError(400, '该应用仅支持单次授权。')
   if (choice === 'always') {
     const question = item.question
@@ -153,7 +153,7 @@ export function authorizeTerminal(cwd: string, command: string, signal?: AbortSi
 }
 
 // "always" and "session" approvals are reusable; a one-turn approval is not.
-export async function requestDesktopAccess(app: string, provider: string, signal: AbortSignal): Promise<void> {
+export async function requestDesktopAccess(app: string, provider: string, signal: AbortSignal, desktopScope?: FileQuestion['desktopScope']): Promise<void> {
   const scope = turn.getStore()
   if (!scope) throw new Error('桌面操作需要 alpha 对话。')
   if (!app.trim() || !provider.trim()) throw new Error('桌面授权需要应用名称和模型提供商。')
@@ -161,8 +161,8 @@ export async function requestDesktopAccess(app: string, provider: string, signal
   signalWithTurn.throwIfAborted()
   const level = desktopAccessLevel(app)
   if (level === 'blocked') throw new Error('无法操作系统身份验证窗口。')
-  if (level === 'standard' && (grants.has(desktopGrantKey(app)) || desktopSessions.has(app))) return
-  return promptForAccess(scope.chat, { id: randomUUID(), requestId: scope.requestId, operation: 'desktop_access', target: app, provider },
+  if (!desktopScope && level === 'standard' && (grants.has(desktopGrantKey(app)) || desktopSessions.has(app))) return
+  return promptForAccess(scope.chat, { id: randomUUID(), requestId: scope.requestId, operation: 'desktop_access', target: app, provider, ...(desktopScope && { desktopScope }) },
     signalWithTurn)
 }
 
