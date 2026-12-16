@@ -215,7 +215,7 @@ test('confirmation wins over escalation, and only zero delivery recommends set_v
 
 test('a background no-op upgrades the next click on the same window without replay or further approval', async t => {
   const user = { text: '用computer-use操作飞书，我要把语言改成英文' }
-  const s = session(t, { userRequest: () => user, hitTest: async (pid, id) => pid === 17 && id === 41, respond: ({ action, args }) => {
+  const s = session(t, { userRequest: () => user, hitTest: async pid => pid === 17 ? 41 : undefined, respond: ({ action, args }) => {
     if (action === 'list_apps') return { data: { apps: [{ ...apps[0], name: 'Lark', bundle_id: 'com.electron.lark' }] } }
     if (action === 'list_windows') return { data: { windows: [
       { ...windows[1], title: '群聊会话记录', is_on_screen: true },
@@ -246,7 +246,7 @@ test('a background no-op upgrades the next click on the same window without repl
 })
 
 test('AX pixel advice survives scroll and observation; a menu stays active through the next selection', async t => {
-  const s = session(t, { hitTest: async () => true, respond({ action, args }) {
+  const s = session(t, { hitTest: async () => 42, respond({ action, args }) {
     if (action === 'get_window_state' && args.query) return { image, data: {
       pid: 17, window_id: 42, snapshot_id: 's0000000a', window_bounds: bounds, elements: [
         { role: 'AXWebArea', depth: 1 },
@@ -270,6 +270,87 @@ test('AX pixel advice survives scroll and observation; a menu stays active throu
   assert.deepEqual(s.approvals, [app])
 })
 
+// A parent AX tree can expose the same native button as its sheet, but
+// element numbers and screenshot coordinates belong to different windows.
+function dialogReply({ action, args }: DriverRequest): DriverReply | undefined {
+  if (action === 'list_windows') return { data: { windows: windows.map(w => ({ ...w, is_on_screen: true })) } }
+  if (action !== 'get_window_state') return
+  const sheet = args.window_id === 41
+  const id = sheet ? 's0000000b' : 's0000000a', index = sheet ? 4 : 2
+  return { image: args.include_screenshot ? image : undefined, data: {
+    pid: 17, window_id: args.window_id, snapshot_id: id, window_bounds: bounds, capture_id: sheet ? 'sheet' : 'parent',
+    elements: [{ role: sheet ? 'AXSheet' : 'AXWindow', depth: 0 }, {
+      role: 'AXButton', label: '重启', actions: ['AXPress'], depth: 1, element_index: index, element_token: `${id}:${index}`,
+      frame: { x: -90, y: 130, w: 10, h: 10 }, screenshot_frame: { x: 20, y: 20, w: 20, h: 20 },
+    }],
+  } }
+}
+
+const outside = { failed: true, data: { effect: 'refused', code: 'element_outside_target_window', escalation: { recommended: 'get_window_state' } } }
+
+test('a held AX-only observation binds the restart button to its actual dialog before clicking', async t => {
+  const s = session(t, { respond: dialogReply, hitTest: async (pid, x, y) => {
+    assert.deepEqual([pid, x, y], [17, -85, 135])
+    return 41
+  } })
+  await s.run({ action: 'focus_app', app, raise_window: true, window_id: 42 })
+  const { view } = await s.run({ ...capture, mode: 'ax', query: '取消|重启' })
+  const result = await s.run({ action: 'click', view, element: 2, capture_after: false })
+  assert.equal(JSON.parse(result.text).verdict.resolved_window_id, 41)
+  assert.match(result.text, /confirmed/)
+  assert.deepEqual(s.inputs().filter(r => r.action === 'click').map(r => r.args), [
+    { pid: 17, window_id: 41, x: 30, y: 30, capture_id: 'sheet', delivery_mode: 'foreground', button: 'left' },
+  ])
+  assert.deepEqual(s.approvals, [app])
+  await assert.rejects(s.run({ action: 'click', view, element: 2 }), /凭据/)
+})
+
+test('only a refused wrong-window button is re-addressed once, with a fresh AX token for text-only models', async t => {
+  const s = session(t, { images: false, hitTest: async () => 41, respond: req => req.action === 'click' ? outside : dialogReply(req) })
+  const { view } = await s.run(capture)
+  const result = await s.run({ action: 'click', view, element: 2, capture_after: false })
+  assert.match(result.text, /element_outside_target_window/)
+  assert.equal(JSON.parse(result.text).verdict.recommended, 'list_windows')
+  assert.ok(s.requests.every(r => !r.args.include_screenshot))
+  assert.deepEqual(s.inputs().map(r => [r.args.window_id, r.args.element_token, r.args.delivery_mode]), [
+    [42, 's0000000a:2', undefined], [41, 's0000000b:4', 'foreground'],
+  ])
+})
+
+test('held button input stays foreground, and only an explicit refusal permits a fresh pixel click', async t => {
+  const s = session(t, { hitTest: async () => 42, respond: req =>
+    req.action === 'click' && req.args.element_token ? outside : dialogReply(req) })
+  const { view } = await s.run({ action: 'focus_app', app, raise_window: true, mode: 'ax' })
+  const result = await s.run({ action: 'click', view, element: 2, capture_after: false })
+  assert.match(result.text, /confirmed/)
+  assert.deepEqual(s.inputs().slice(1).map(r => r.args), [
+    { pid: 17, window_id: 42, element_token: 's0000000a:2', delivery_mode: 'foreground', button: 'left' },
+    { pid: 17, window_id: 42, x: 30, y: 30, capture_id: 'parent', delivery_mode: 'foreground', button: 'left' },
+  ])
+})
+
+test('no recovery on uncertain delivery, explicit background, foreign or changing window hits', async t => {
+  for (const reason of ['unverifiable', 'background', 'foreign', 'moved', 'changed']) {
+    let hits = 0
+    const s = session(t, { hitTest: async () => {
+      hits++
+      return reason === 'foreign' ? 43 : hits === 1 ? 41 : 42
+    }, respond: req => {
+      if (req.action === 'click') return reason === 'unverifiable' ? { data: { ...outside.data, effect: 'unverifiable' } } : outside
+      const reply = dialogReply(req)
+      if (reason === 'changed' && req.args.window_id === 41 && reply) reply.data.elements = []
+      return reply
+    } })
+    const { view } = await s.run(capture)
+    const click = s.run({ action: 'click', view, element: 2, delivery_mode: reason === 'background' ? 'background' : undefined })
+    if (reason === 'foreign' || reason === 'moved' || reason === 'changed') await assert.rejects(click, /窗口/)
+    else { await click; assert.equal(hits, 0) }
+    assert.equal(s.inputs().length, 1)
+    assert.ok(s.requests.every(r => r.args.window_id !== 43))
+    s.turn.abort()
+  }
+})
+
 test('a failed background delivery returns a fresh view; a partial activation never sends the input', async t => {
   const s = session(t, { respond: ({ action }) => {
     if (action === 'click') return { failed: true, data: { code: 'background_unavailable', escalation: { recommended: 'foreground' } } }
@@ -286,9 +367,9 @@ test('a focused macOS window under a full-size overlay keeps its view; actual po
   const panel = { ...windows[1], is_on_screen: true, title: '' }
   const observed = { focused_window_id: 41, frontmost_pid: 17, process_front_window_on_display: 42 }
   const hits: number[][] = []
-  const s = session(t, { async hitTest(pid, id, x, y) {
-    hits.push([pid, id, x, y])
-    return x === -70
+  const s = session(t, { async hitTest(pid, x, y) {
+    hits.push([pid, x, y])
+    return x === -70 ? 41 : 42
   }, respond({ action, args }) {
     if (action === 'list_windows') return { data: { windows: [{ ...windows[0], is_on_screen: true }, panel] } }
     if (action === 'bring_to_front') return { failed: true, code: 'bring_to_front_exact_window_unverified', data: {
@@ -307,7 +388,7 @@ test('a focused macOS window under a full-size overlay keeps its view; actual po
   await assert.rejects(s.run({ ...click, view: (await observe()).view }), /unverified/)
   observed.focused_window_id = 41
   const result = await s.run({ ...click, view: (await observe()).view })
-  assert.deepEqual(hits, [[17, 41, -90, 130], [17, 41, -70, 137.5]])
+  assert.deepEqual(hits, [[17, -90, 130], [17, -70, 137.5]])
   assert.match(result.text, /没有匹配 query/)
   assert.doesNotMatch(result.text, /capture_error|权限/)
   assert.deepEqual(s.inputs().filter(r => r.action === 'click'), [{ action: 'click', args: {

@@ -13,15 +13,15 @@ export function prepareDesktopOverlay() {
   return building.catch(error => { console.warn(error); return undefined })
 }
 
-export async function macWindowHit(pid: number, windowId: number, x: number, y: number, signal: AbortSignal) {
+export async function macWindowAtPoint(pid: number, x: number, y: number, signal: AbortSignal) {
   const path = await prepareDesktopOverlay()
-  if (!path) return false
+  if (!path) return
   try {
-    const { stdout } = await promisify(execFile)(path, ['--hit-test', ...[pid, windowId, x, y].map(String)], { signal, timeout: 2000 })
-    return stdout.trim() === 'hit'
+    const { stdout } = await promisify(execFile)(path, ['--hit-test', ...[pid, x, y].map(String)], { signal, timeout: 2000 })
+    const id = Number(stdout)
+    if (Number.isSafeInteger(id) && id > 0) return id
   } catch {
     signal.throwIfAborted()
-    return false
   }
 }
 

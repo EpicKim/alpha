@@ -92,12 +92,12 @@ app.setActivationPolicy(.prohibited)
 // window would receive mouseDown, without moving the pointer or sending input.
 let args = CommandLine.arguments
 if args.dropFirst().first == "--hit-test" {
-    guard args.count == 6, let pid = pid_t(args[2]), let id = Int(args[3]),
-          let x = Double(args[4]), let y = Double(args[5]), x.isFinite, y.isFinite,
+    guard args.count == 5, let pid = pid_t(args[2]),
+          let x = Double(args[3]), let y = Double(args[4]), x.isFinite, y.isFinite,
           NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { exit(1) }
     let point = NSPoint(x: x, y: CGDisplayBounds(CGMainDisplayID()).height - y)
     let hit = NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0)
-    print(hit == id ? "hit" : "miss")
+    print(hit)
     exit(0)
 }
 

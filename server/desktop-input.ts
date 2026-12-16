@@ -127,9 +127,9 @@ export function verdict(action: string, reply: DriverReply) {
   const evidence = { ok: !failed && !refused, effect: d.effect, route: d.route, delivery_mode: delivery?.mode, code,
     delivered_chars: delivered, requested_chars: d.requested_chars, message: reply.message ?? error?.hint }
   if (d.effect === 'confirmed') return { ...evidence, decision: 'done' as const }
-  // A different key window is a targeting problem, not a delivery failure.
-  // Never promote a rejected key into a foreground key on the wrong window.
-  if (code === 'window_not_key' && (refused || failed)) {
+  // An unresolved dialog or a different key window is a targeting problem.
+  // Driver-internal get_window_state is not a public computer_use action.
+  if ((code === 'window_not_key' && (refused || failed)) || (code === 'element_outside_target_window' && d.effect === 'refused')) {
     return { ...evidence, decision: 'escalate' as const, recommended: 'list_windows', reason: code }
   }
   // Zero delivery on an incomplete write is distinct from a synthesis budget

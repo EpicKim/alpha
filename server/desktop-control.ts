@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { inputRequest, parameters, verdict } from './desktop-input'
 import { numberedImage } from './desktop-marks'
-import { cuaDriver, desktopIndicator, macWindowHit, type DriverReply } from './desktop-native'
+import { cuaDriver, desktopIndicator, macWindowAtPoint, type DriverReply } from './desktop-native'
 import { previewPublisher } from './desktop-preview'
 import { clickPoint, discovery, driverCode, failure, pixels, readWindow, snapshot, type Call, type Invoke, type Snapshot, type Target } from './desktop-window'
 import { requestDesktopAccess } from './file-access'
@@ -27,7 +27,7 @@ type Deps = {
   platform?: NodeJS.Platform
   authorize?: typeof requestDesktopAccess
   invoke?: Invoke
-  hitTest?: typeof macWindowHit
+  hitTest?: typeof macWindowAtPoint
   overlay?: () => Indicator
 }
 
@@ -200,20 +200,23 @@ export function createDesktopTools(provider: string, supportsImages: boolean | u
           else held = escalation = undefined
         }
         if (!target) throw new Error('请先 capture 用户指定的应用。')
-        const current = target
+        let current: Target = target
         const holding = held?.target === current && held.user === user
-        const pixelClick = action === 'click' && !!input.coordinate && !input.modifiers?.length && (!input.button || input.button === 'left')
+        const plainClick = action === 'click' && !input.modifiers?.length && (!input.button || input.button === 'left')
+        const pixelClick = plainClick && !!input.coordinate
+        const button = platform === 'darwin' && plainClick && input.element !== undefined && !background && input.delivery_mode !== 'background'
+          ? observed?.state.elements.get(input.element)?.button : undefined
         let request: ReturnType<typeof inputRequest> | undefined
         let persist = !!(raise_window || bring_to_front)
         if (!choosing) {
           if (!observed || observed.view !== input.view || observed.state.target !== current) throw new Error('缺少最新 view 凭据，请重新 capture。')
           if ((pid && pid !== current.pid) || (window_id && window_id !== current.window_id) ||
             (app && app !== current.app && await lookup.resolve(app, current.pid) !== current.app)) throw new Error('输入目标与已授权窗口不一致。')
-          // A temporary foreground click restores the previous app, dismissing
-          // open menus. Keep escalated clicks on the same focused window.
+          // Restoring the previous app can dismiss menus and sheets. Keep the
+          // same delivery mode across AX and pixel input; set_value is AX-only.
           const advised = escalation?.target === current && escalation.user === user && escalation.action === action && (!escalation.pixel || pixelClick)
           const modifiedClick = platform === 'darwin' && action === 'click' && input.modifiers?.length
-          const auto = !background && !input.delivery_mode && (bring_to_front || advised || modifiedClick || (holding && pixelClick))
+          const auto = !background && !input.delivery_mode && (bring_to_front || advised || modifiedClick || (holding && action !== 'set_value'))
           if (platform === 'darwin' && auto && advised && pixelClick && !holding) persist = true
           request = inputRequest(auto ? { ...input, delivery_mode: 'foreground' } : input, observed.state, platform)
         }
@@ -226,23 +229,47 @@ export function createDesktopTools(provider: string, supportsImages: boolean | u
           held = undefined
           await lookup.verify(current, frame?.bounds)
           focusNote = await lookup.raise(current)
-          if (focusNote && request && !pixelClick && !['key', 'type'].includes(action)) throw new Error(`${focusNote}未发送操作，请重新 capture 并使用截图坐标。`)
+          if (focusNote && request && !pixelClick && !button && !['key', 'type'].includes(action)) throw new Error(`${focusNote}未发送操作，请重新 capture 并使用截图坐标。`)
           if (platform === 'darwin') held = { target: current, user }
         }
-        let evidence: ReturnType<typeof verdict> | undefined
+        let evidence: (ReturnType<typeof verdict> & { resolved_window_id?: number }) | undefined
         if (request) {
           const window = await lookup.verify(current, frame?.bounds)
-          if (frame && pixelClick && held?.target === current && held.user === user && request.args.delivery_mode === 'foreground') {
-            const [x, y] = clickPoint(frame, window.bounds, input.coordinate!)
-            const hit = await (deps.hitTest ?? macWindowHit)(current.pid, current.window_id, x, y, signal)
+          const hitTest = async (x: number, y: number) => {
+            const id = await (deps.hitTest ?? macWindowAtPoint)(current.pid, x, y, signal)
             fence()
-            if (!hit) {
+            if (!id) held = undefined
+            return id
+          }
+          const pinned = held?.target === current && held.user === user && request.args.delivery_mode === 'foreground'
+          if (frame && pixelClick && pinned) {
+            const [x, y] = clickPoint(frame, window.bounds, input.coordinate!)
+            if (await hitTest(x, y) !== current.window_id) {
               held = undefined
               throw new Error('目标窗口未命中或被遮挡，未发送点击。请重新 capture 并核对窗口。')
             }
           }
-          const result = await call(request.action, request.args)
+          // Check a held dialog before fronting its parent. Otherwise only a
+          // definitive pre-delivery refusal permits a single re-addressed click.
+          const readdress = async (receiver: number | undefined) => {
+            if (!button || !receiver || (window_id && window_id !== receiver)) throw new Error('无法确认按钮所在窗口，未发送点击。请用 list_windows 核对弹窗。')
+            const next = { ...current, window_id: receiver }
+            const { state, coordinate, element, x, y } = await lookup.locateButton(next, button, !!supportsImages)
+            if (await hitTest(x, y) !== receiver) throw new Error('按钮接收窗口已变化，未发送点击。请重新 capture。')
+            request = inputRequest({ action: 'click', coordinate, element, delivery_mode: 'foreground' }, state, platform)
+            current = target = next
+            held = { target: next, user }
+            focusNote = undefined
+            return call(request.action, request.args)
+          }
+          const receiver = button && pinned ? await hitTest(button.x, button.y) : current.window_id
+          const redirected = receiver !== current.window_id
+          let result = redirected ? await readdress(receiver) : await call(request.action, request.args)
+          if (!redirected && button && result.data.effect === 'refused' && driverCode(result) === 'element_outside_target_window') {
+            result = await readdress(await hitTest(button.x, button.y))
+          }
           evidence = verdict(request.action, result)
+          if (current !== observed?.state.target) evidence.resolved_window_id = current.window_id
           if (evidence.decision === 'escalate' && !request.args.delivery_mode && !background && action !== 'set_value') {
             const pixel = platform === 'darwin' && action === 'click' && input.element !== undefined && evidence.recommended === 'pixel'
             if (pixel || evidence.recommended === 'foreground') escalation = { target: current, user, action, pixel }
@@ -261,7 +288,7 @@ export function createDesktopTools(provider: string, supportsImages: boolean | u
         fence()
         const title = `${current.app} · PID ${current.pid} · 窗口 ${current.window_id}` + (state.image ? ` · ${state.width} × ${state.height} px` : '')
         const view = randomUUID()
-        const unchanged = request && state.image && observed?.mode === mode && observed.state.hash === state.hash &&
+        const unchanged = request && state.image && observed?.state.target === current && observed.mode === mode && observed.state.hash === state.hash &&
           (mode === 'vision' || observed.state.lines.join('\n') === state.lines.join('\n'))
         const image = unchanged ? undefined : mode === 'som' ? numberedImage(state) : state.image
         const text = [title, `view: ${view}`, evidence && JSON.stringify({ verdict: evidence }), choices && `可见窗口 (window_id): ${choices}`, focusNote, state.note,

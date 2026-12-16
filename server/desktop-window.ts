@@ -10,10 +10,12 @@ type App = { name: string; bundle_id?: string; launch_path?: string; pid: number
 type Rect = { x: number; y: number; width: number; height: number }
 type Window = { pid: number; window_id: number; title: string; app_name?: string; bounds: Rect; layer?: number; z_index?: number | null; is_on_screen: boolean; on_current_space?: boolean }
 export type Target = { app: string; pid: number; window_id: number }
+type Frame = { x: number; y: number; w: number; h: number }
+type Button = { label: string; x: number; y: number }
 type Element = { element_index?: number; role: string; label?: string; depth: number; value?: string; actions?: string[]; element_token?: string;
-  selected?: boolean; enabled?: boolean; screenshot_frame?: { x: number; y: number; w: number; h: number } }
+  selected?: boolean; enabled?: boolean; frame?: Frame; screenshot_frame?: Frame }
 export type Snapshot = { target: Target; width: number; height: number; bounds?: Rect; hash?: string; captureId?: string;
-  elements: Map<number, { token: string; center?: number[] }>; lines: string[]; image?: string; note: string }
+  elements: Map<number, { token: string; center?: number[]; button?: Button }>; lines: string[]; image?: string; note: string }
 export type Call = (action: string, args: DriverRequest['args']) => Promise<DriverReply>
 export const exact = ({ pid, window_id }: Target) => ({ pid, window_id })
 const positive = (n: number) => Number.isSafeInteger(n) && n > 0
@@ -175,7 +177,28 @@ export function discovery(platform: NodeJS.Platform, call: Call, signal: AbortSi
     return { running: !!current, windows: list.slice(0, 100).map(w => ({ pid: w.pid, window_id: w.window_id, title: clean(w.title || ''), on_screen: w.is_on_screen,
       bounds: w.bounds, layer: w.layer, z_index: w.z_index })) }
   }
-  return { resolve, verify, raise, listApps, listWindows, select }
+  // An AX button exposed by the parent can belong to a separate native dialog.
+  // Never re-use the parent's token or pixel frame on the receiving window.
+  async function locateButton(target: Target, button: Button, images: boolean) {
+    const before = await verify(target)
+    if (!before.is_on_screen) throw new Error('按钮所在窗口不可见，未发送点击。')
+    const mode = images ? 'som' : 'ax'
+    const result = await call('get_window_state', readWindow(target, mode, false, button.label))
+    const state = snapshot(target, mode, result)
+    const matches = [...state.elements].filter(([, { button: b }]) => b && b.label === button.label && b.x === button.x && b.y === button.y)
+    if (matches.length !== 1 || result.data.truncated) throw new Error('无法在接收窗口唯一定位原按钮，未发送点击。请用 list_windows 核对弹窗。')
+    const [element, { center }] = matches[0]
+    const after = await verify(target)
+    if (!after.is_on_screen || !sameBounds(before.bounds, after.bounds)) throw new Error('弹窗位置已变化，未发送点击。请重新 capture。')
+    // Native sheets can report different AX and WindowServer bounds. Only
+    // translate a center to pixels if both frames agree on the actual point.
+    if (center && state.captureId && sameBounds(state.bounds, after.bounds)) {
+      const [x, y] = clickPoint(state, after.bounds, center)
+      if (Math.abs(x - button.x) <= 1 && Math.abs(y - button.y) <= 1) return { state, coordinate: center, x, y }
+    }
+    return { state, element, x: button.x, y: button.y }
+  }
+  return { resolve, verify, raise, listApps, listWindows, select, locateButton }
 }
 
 export function readWindow(target: Target, mode: Mode, preview = false, query?: string): DriverRequest['args'] {
@@ -188,11 +211,14 @@ function validRect(r?: Rect): r is Rect {
   return !!r && [r.x, r.y, r.width, r.height].every(Number.isFinite) && r.width > 0 && r.height > 0
 }
 
+function sameBounds(a: Rect | undefined, b: Rect) {
+  return a && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
+}
+
 // Convert bound screenshot pixels to Quartz points for AppKit hit-testing only.
 // Cua still receives the original pixels and the single-use capture ID.
 export function clickPoint(frame: Snapshot, b: Rect, [px, py]: number[]) {
-  const before = frame.bounds
-  if (!before || !frame.captureId || b.x !== before.x || b.y !== before.y || b.width !== before.width || b.height !== before.height) {
+  if (!frame.captureId || !sameBounds(frame.bounds, b)) {
     throw new Error('置前后窗口位置或大小不确定，未发送点击，请重新 capture。')
   }
   return [b.x + px * b.width / frame.width, b.y + py * b.height / frame.height]
@@ -247,7 +273,13 @@ export function snapshot(target: Target, mode: Mode, reply: DriverReply): Snapsh
     if (size > 24000 || lines.length >= 300) { notes.push('元素列表已截断，可用 query 缩小范围'); break }
     if (index !== undefined) {
       if (!Number.isSafeInteger(index) || index < 0 || elements.has(index) || !token || token !== `${d.snapshot_id}:${index}` || !/^s[0-9a-f]{8}:\d+$/.test(token)) throw new Error('无效或重复的元素凭据。')
-      elements.set(index, { token, center })
+      // AX frames are in global Quartz points even on tree-only reads. Web
+      // controls can have stale zoom-dependent frames, so never retarget them.
+      const r = e.frame
+      const button = webDepth === Infinity && e.role === 'AXButton' && e.enabled !== false && e.actions?.includes('AXPress') &&
+        e.label && e.label.length <= 200 && r && [r.x, r.y, r.w, r.h].every(Number.isFinite) && r.w > 0 && r.h > 0
+        ? { label: e.label, x: r.x + r.w / 2, y: r.y + r.h / 2 } : undefined
+      elements.set(index, { token, center, button })
     }
     lines.push(line)
   }
