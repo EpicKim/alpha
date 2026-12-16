@@ -2,7 +2,7 @@ import { t } from './locale'
 import { DiffPatch } from './DiffPatch'
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react'
 import { BookMarked, ChevronDown, FolderGit2, GitBranch, Minus, Plus, Undo2 } from 'lucide-react'
-import { canApplyFileAction, commitScope, discardPaths, discardScope, type GitChange, type GitDiffMedia, type GitFileAction, type GitGroup, type GitSelection, type GitSnapshot } from '../shared/git-changes'
+import { canApplyFileAction, commitScope, discardPaths, discardScope, type GitChange, type GitDiffMedia, type GitFileAction, type GitGroup, type GitSelection, type GitSnapshot as BaseSnapshot } from '../shared/git-changes'
 import { readCommitOption } from './commit-preference'
 import type { GitAction } from './git-action-flow'
 import { Modal, PreviewModal } from './ui'
@@ -18,6 +18,7 @@ const statusLabel = (status: string) => {
   const statuses: Record<string, string> = { A: t('新增', 'Added'), M: t('修改', 'Modified'), D: t('删除', 'Deleted'), R: t('重命名', 'Renamed'), C: t('复制', 'Copied'), T: t('类型变化', 'Type changed'), U: t('冲突', 'Conflict'), '?': t('未跟踪', 'Untracked') }
   return statuses[status]
 }
+type GitSnapshot = BaseSnapshot & { pullTarget?: string }
 const empty: GitSnapshot = { entries: [] }
 // Restore the last list immediately when returning to a workspace, then refresh it.
 const repositorySnapshots = new Map<string, GitSnapshot>()
@@ -199,7 +200,7 @@ function useGitRepository(workspacePath: string, session: GitSession, submodule 
     let previous = ''
     async function refresh() {
       try {
-        const snapshot = await request({ workspacePath, submodule, panel: true, ...selected }, controller.signal)
+        const snapshot = await request({ workspacePath, submodule, panel: true, checkRemote: !document.hidden, ...selected }, controller.signal)
         const text = JSON.stringify(snapshot)
         if (repositoryActions.get(cacheKey)?.busy || controller.signal.aborted) return
         setReadFailed(false)
@@ -223,8 +224,8 @@ function useGitRepository(workspacePath: string, session: GitSession, submodule 
     return () => { controller.abort(); clearTimeout(timer) }
   }, [workspacePath, submodule, selected, busy])
 
-  const { entries, ahead, behind = 0, branch, detachedHead } = snapshot
-  const pullHint = behind > 0 ? t(`待拉取 ${behind} 个提交`, `${behind} commits to pull`) : ''
+  const { entries, ahead, behind = 0, pullTarget, branch, detachedHead } = snapshot
+  const pullHint = behind > 0 ? `pull(${behind})` : ''
   const visible = !!(entries.length || ahead || pullHint || busy || notice || error)
   const hasChanges = entries.length > 0
   const scope = commitScope(entries)
@@ -253,7 +254,8 @@ function useGitRepository(workspacePath: string, session: GitSession, submodule 
         }
         return
       }
-      const snapshot = await request({ workspacePath, submodule, ...input, ahead, ...selected, action })
+      const snapshot = await request({ workspacePath, submodule, ...input, ahead, ...selected, action,
+        ...(action === 'pull' && { behind, pullTarget }) })
       updateSnapshot(snapshot)
       if (action === 'reviewDiscardFile' && file) {
         if (!snapshot.discardVersion) throw new Error(t('无法确认文件版本，请重新选择。', 'Could not verify the file version. Select the file again.'))
@@ -262,6 +264,8 @@ function useGitRepository(workspacePath: string, session: GitSession, submodule 
       } else if (action === 'discard' || action === 'discardFile') {
         if (selected && !snapshot.diff) select(null)
         setNotice(action === 'discard' ? t('已丢弃 Git 工作区改动', 'Git working tree changes discarded') : t('已丢弃文件更改', 'File changes discarded'))
+        window.dispatchEvent(new CustomEvent('workspace-files-changed', { detail: workspacePath }))
+      } else if (action === 'pull') {
         window.dispatchEvent(new CustomEvent('workspace-files-changed', { detail: workspacePath }))
       } else if (action === 'stage' || action === 'unstage') {
         setNotice(action === 'stage' ? t('已暂存', 'Staged') : t('已取消暂存', 'Unstaged'))
@@ -280,10 +284,11 @@ function useGitRepository(workspacePath: string, session: GitSession, submodule 
   }
   function isSelected(item: GitChange) { return item.group === selected?.group && item.path === selected.path }
   const active = entries.find(isSelected)
-  const writeLabel = busy === 'commit' ? t('提交中…', 'Committing…') : busy === 'push' ? t('推送中…', 'Pushing…') : ''
+  const writeLabel = busy === 'commit' ? t('提交中…', 'Committing…') : busy === 'push' ? t('推送中…', 'Pushing…') : busy === 'pull' ? t('拉取中…', 'Pulling…') : ''
   const canCommit = scope.length > 0
-  const primaryLabel = canCommit ? t('提交', 'Commit') : t(`推送（${ahead}）`, `Push (${ahead})`)
-  const primaryAction = () => act(canCommit ? 'commit' : 'push')
+  const canPull = !hasChanges && !ahead && behind > 0 && !!pullTarget
+  const primaryLabel = canCommit ? t('提交', 'Commit') : canPull ? pullHint : t(`推送（${ahead}）`, `Push (${ahead})`)
+  const primaryAction = () => act(canCommit ? 'commit' : canPull ? 'pull' : 'push')
   const content = <>
       {hasChanges && <GitFiles workspacePath={workspacePath} entries={entries} busy={!!busy} select={select} apply={(action, file) => {
         void act(action === 'discardFile' ? 'reviewDiscardFile' : action, file)
@@ -293,10 +298,10 @@ function useGitRepository(workspacePath: string, session: GitSession, submodule 
       </PreviewModal>}
       {review && <DiscardDialog review={review} onClose={() => setReview(null)} confirm={() => void act(review.action)} />}
       <footer className="git-actions" aria-busy={!!busy}>
-        {pullHint && <p role="status">{pullHint}</p>}
+        {pullHint && !canPull && <p role="status">{pullHint}</p>}
         {error && <p role="alert">{error}</p>}
         {notice && <p role="status">{notice}</p>}
-        {(canCommit || ahead || writeLabel) ? <div className="git-action-row">
+        {(canCommit || ahead || canPull || writeLabel) ? <div className="git-action-row">
           {canCommit && <button type="button" title={t('丢弃全部改动', 'Discard all changes')} disabled={!!busy || !discardable.length} onClick={() => setReview({ action: 'discard', branch, detachedHead, scope: discardable })}>
             {busy === 'discard' ? t('丢弃中…', 'Discarding…') : t('全部丢弃', 'Discard all')}
           </button>}

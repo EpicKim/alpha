@@ -33,14 +33,37 @@ async function target(cwd: string, branch: string) {
   return { remote, dest: `refs/heads/${branch}`, upstream: remote ? `refs/remotes/${remote}/${branch}` : '', tracking: false }
 }
 
-export async function branchState(cwd: string): Promise<Pick<GitSnapshot, 'branch' | 'ahead' | 'behind' | 'detachedHead'>> {
+async function fetchUpstream(root: string, branch: string) {
+  const { tracking, remote, dest, upstream } = await target(root, branch)
+  if (remote === '.') return
+  if (!tracking || !upstream.startsWith('refs/remotes/')) throw new HttpError(409, '请检查上游分支配置。')
+  await gitWrite(root, ['fetch', '--no-write-fetch-head', '--no-tags', '--no-recurse-submodules', '--no-prune', '--refmap=', '--', remote, `+${dest}:${upstream}`])
+}
+
+const remoteChecks = new Set<string>()
+export function checkRemote(root: string, branch: string) {
+  const key = JSON.stringify([root, branch])
+  if (remoteChecks.has(key) || writing.has(root)) return
+  remoteChecks.add(key)
+  // Local polling continues while offline. Throttle retries even after a timeout.
+  void fetchUpstream(root, branch).catch(() => {}).finally(() => {
+    setTimeout(() => remoteChecks.delete(key), 60_000).unref()
+  })
+}
+
+type BranchState = Pick<GitSnapshot, 'branch' | 'ahead' | 'behind' | 'detachedHead'> & { pullTarget?: string }
+export async function branchState(cwd: string): Promise<BranchState> {
   // Read both counts against Git's local upstream ref, including divergence.
   const header = await git(cwd, ['status', '--porcelain=v2', '--branch', '--ahead-behind', '--untracked-files=no', '--ignore-submodules=all', '--', '.'])
   const branch = /^# branch\.head (.+)$/m.exec(header)?.[1]
   if (branch === '(detached)') return { detachedHead: /^# branch\.oid (\w+)$/m.exec(header)?.[1] }
   if (!branch) return {}
   const counts = /^# branch\.ab \+(\d+) -(\d+)$/m.exec(header)
-  if (counts) return { branch, ahead: Number(counts[1]), behind: Number(counts[2]) }
+  if (counts) {
+    const ahead = Number(counts[1]), behind = Number(counts[2])
+    if (!ahead && behind) return { branch, ahead, behind, pullTarget: await git(cwd, ['rev-parse', '--verify', '@{upstream}^{commit}']) }
+    return { branch, ahead, behind }
+  }
   if (header.startsWith('# branch.oid (initial)')) return { branch, ahead: 0 }
   const { remote, upstream } = await target(cwd, branch)
   const exists = upstream && (await git(cwd, ['for-each-ref', '--format=%(refname)', upstream])).split(/\r?\n/).includes(upstream)
@@ -236,6 +259,21 @@ export async function changeRepository(cwd: string, body: Record<string, unknown
       const { remote, dest, tracking } = await target(cwd, state.branch)
       if (!remote) throw new HttpError(409, '请配置 origin 或唯一的推送远端。')
       await gitWrite(cwd, ['-c', `remote.${remote}.mirror=false`, '-c', 'push.followTags=false', 'push', ...(tracking ? [] : ['--set-upstream']), '--', remote, `refs/heads/${state.branch}:${dest}`])
+    } else if (body.action === 'pull' && state.branch) {
+      if (!state.behind || state.behind !== body.behind) throw new HttpError(409, '待拉取数量已变化，请重新确认。')
+      if (state.ahead) throw new HttpError(409, '分支已分叉，无法快进拉取。')
+      await fetchUpstream(root, state.branch)
+      // Pin the merge to the reviewed commit, including after a same-count force push.
+      const current = await branchState(root)
+      if (current.branch !== state.branch || current.ahead || current.behind !== body.behind ||
+          !current.pullTarget || current.pullTarget !== body.pullTarget) {
+        throw new HttpError(409, '待拉取提交已变化，请重新确认。')
+      }
+      // A workspace may only show a subdirectory, but fast-forward updates the whole tree.
+      if (await git(root, ['status', '--porcelain=v2', '--untracked-files=normal', '--ignore-submodules=none'])) {
+        throw new HttpError(409, '仓库存在未提交的改动，请先处理后再拉取。')
+      }
+      await gitWrite(root, ['-c', 'submodule.recurse=false', 'merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', current.pullTarget])
     } else if (body.action === 'commit') {
       const scope = commitScope(state.entries)
       if (!scope.length || JSON.stringify(scope) !== JSON.stringify(body.scope)) throw new HttpError(409, '提交范围已变化，请重新确认。')

@@ -14,7 +14,7 @@ const change = { group: 'untracked', path: 'example.txt', status: '?' }
 let snapshot = { entries: [change], branch: 'main', ahead: 0 }
 window.fetch = async (url, init) => {
   if (url !== '/api/workspaces/git-changes') throw Error(`意外请求 ${url}`)
-  const { action, workspacePath } = JSON.parse(init.body)
+  const { action, workspacePath, behind, pullTarget } = JSON.parse(init.body)
   if (workspacePath === 'other') {
     if (action) throw Error('操作发往了错误的仓库')
     return Response.json({ entries: [], branch: 'other' })
@@ -28,7 +28,8 @@ window.fetch = async (url, init) => {
     init.signal?.throwIfAborted()
     return Response.json({ ...snapshot, message: '示例提交' })
   }
-  if (!['commit', 'push'].includes(action)) throw Error(`意外操作 ${action}`)
+  if (!['commit', 'push', 'pull'].includes(action)) throw Error(`意外操作 ${action}`)
+  if (action === 'pull' && (behind !== 2 || pullTarget !== 'upstream')) throw Error('拉取数量错误')
   writes.push(action)
   const ok = await new Promise(resolve => { pending = resolve })
   pending = undefined
@@ -101,11 +102,20 @@ async function check() {
   primary().click(); await finish('推送中…', true)
   await wait(() => !primary() && !alert(), '切回后重试推送未完成')
   if (writes.join() !== 'commit,commit,push,commit,push,push,commit,push,push') throw Error(`操作顺序错误 ${writes}`)
+  snapshot = { ...snapshot, behind: 2, entries: [change], pullTarget: 'upstream' }
+  const hint = () => document.querySelector('.git-actions [role="status"]')?.textContent
+  await wait(() => primary()?.textContent === '提交' && hint() === 'pull(2)', '本地改动时未保留提交和拉取提示')
+  snapshot = { ...snapshot, entries: [], ahead: 1, pullTarget: undefined }
+  await wait(() => primary()?.textContent === '推送（1）' && hint() === 'pull(2)', '分叉时未保留推送和拉取提示')
+  snapshot = { ...snapshot, ahead: 0, pullTarget: 'upstream' }
+  await wait(() => primary()?.textContent === 'pull(2)', '未显示拉取数量')
+  primary().click(); await finish('拉取中…', true)
+  await wait(() => !primary(), '拉取后未清除按钮')
 }
 document.querySelector('#check').onclick = async event => {
   event.target.disabled = true
   const output = document.querySelector('output')
-  try { await check(); output.textContent = 'PASS · 提交、Push、自动推送、失败重试、重复点击和会话切换' }
+  try { await check(); output.textContent = 'PASS · 提交、Push、Pull、自动推送、失败重试、重复点击和会话切换' }
   catch (error) { output.textContent = `FAIL · ${error.message}` }
 }
 </script></html>

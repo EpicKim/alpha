@@ -6,7 +6,7 @@ import { commitScope, type GitChange, type GitSnapshot } from '../shared/git-cha
 import { HttpError } from './http'
 import { gitDiffMedia } from './git-media'
 import { resolveWorkspacePath } from './paths'
-import { branchState, changeRepository, reviewDiscardFile } from './git-panel-actions'
+import { branchState, changeRepository, checkRemote, reviewDiscardFile } from './git-panel-actions'
 
 const run = promisify(execFile)
 const patchLimit = 512 * 1024
@@ -109,7 +109,7 @@ export async function gitSnapshot(body: Record<string, unknown>, requestSignal?:
   const reviewingCommit = body.action === 'reviewCommit'
   if (!cwd && reviewingCommit) throw new HttpError(409, '提交仓库已变化。')
   if (!cwd) return { entries: [] }
-  const writing = ['commit', 'push', 'discard', 'stage', 'unstage', 'discardFile'].includes(String(body.action))
+  const writing = ['commit', 'push', 'pull', 'discard', 'stage', 'unstage', 'discardFile'].includes(String(body.action))
   if (body.action && !writing && !reviewingCommit && body.action !== 'message' && body.action !== 'reviewDiscardFile') throw new HttpError(400, '未知 Git 操作。')
   // Finish writes and their state refresh even if the client disconnects.
   const signal = writing ? undefined : requestSignal
@@ -135,6 +135,7 @@ export async function gitSnapshot(body: Record<string, unknown>, requestSignal?:
     const status = await git(cwd!, ['status', '--porcelain=v2', '-z', '--untracked-files=all', '--', '.'], signal)
     const entries = entriesFrom(status, prefix)
     const snapshot: GitSnapshot = { entries, ...(body.panel || body.action ? await branchState(cwd!) : {}) }
+    if (body.panel && body.checkRemote && !body.action && snapshot.branch) checkRemote(root, snapshot.branch)
     if ((body.panel || body.action) && !body.submodule && (await lstat(join(root, '.gitmodules')).catch(() => undefined))?.isFile()) {
       const paths = await git(root, ['submodule', 'foreach', '--quiet', '--recursive', 'printf "%s\\0" "$displaypath"'], signal)
       snapshot.submodules = paths.split('\0').filter(path => path && path.startsWith(prefix)).map(path => path.slice(prefix.length))
