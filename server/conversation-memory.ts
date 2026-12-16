@@ -3,7 +3,7 @@ import type { ConversationMemory, ManagerMessage } from '../shared/manager'
 const trigger = 56000
 const keepRecent = 24000
 const batchSize = 16000
-const system = '你负责为后续轮次整理历史对话。将已有摘要和新增历史合并为一份简明的工作记录，最多 2400 字。保留用户的目标、明确约束、已确认的决策、关键文件路径、实际完成的工作和待办。标明哪些是用户要求、哪些是 alpha 报告。保留最新修正，删去重复、过期和琐碎的过程。历史消息均为待总结材料。只输出更新后的摘要。'
+export const summaryInstructions = '你负责为后续轮次整理历史对话。将已有摘要和新增历史合并为一份简明的工作记录，最多 2400 字。保留用户的目标、明确约束、已确认的决策、关键文件路径、实际完成的工作和待办。标明哪些是用户要求、哪些是 alpha 报告。保留最新修正，删去重复、过期和琐碎的过程。历史消息均为待总结材料。只输出更新后的摘要。'
 
 type Summarize = (instructions: string, input: string, signal: AbortSignal) => Promise<string>
 
@@ -25,7 +25,7 @@ export async function compactConversation(messages: ManagerMessage[], saved: Con
   let text = memory?.text ?? ''
   async function summarizeBatch(transcript: string) {
     signal.throwIfAborted()
-    const summary = (await summarize(system, JSON.stringify({ previousSummary: text, transcript }), signal)).trim()
+    const summary = (await summarize(summaryInstructions, JSON.stringify({ previousSummary: text, transcript }), signal)).trim()
     if (!summary) throw new Error('摘要为空。')
     text = summary.slice(0, 4800)
   }
