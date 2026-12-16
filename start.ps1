@@ -30,9 +30,12 @@ try {
         $service = Get-CimInstance Win32_Process -Filter "ProcessId = $($old[0])"
         $argsText = ([string]$service.CommandLine).Replace('/', '\')
         $entryPattern = [regex]::Escape($entry)
-        $direct = $argsText -match "\s--import tsx (?:`"$entryPattern`"|$entryPattern)$"
+        $entryRelativePattern = [regex]::Escape((Join-Path 'server' 'index.ts'))
+        # tsx can appear as a direct --import loader or as its CLI preflight/loader wrapper.
+        # In both cases require the project entry point to belong to this checkout.
+        $direct = $argsText -match "\s--import tsx (?:`"$entryPattern`"|$entryPattern)(?:\s|$)"
         $tsxDir = Join-Path $PSScriptRoot 'node_modules\tsx\dist\'
-        $legacy = $argsText.IndexOf($tsxDir, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and $argsText -match ' "?server\\index\.ts"?$'
+        $legacy = $argsText.IndexOf($tsxDir, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and $argsText -match "(?:^|\s)(?:`"?$entryPattern`"?|`"?$entryRelativePattern`"?)(?:\s|$)"
         if ($old.Count -ne 1 -or $service.Name -ne 'node.exe' -or !($direct -or $legacy)) {
             throw 'Port 5566 is occupied by another process.'
         }
