@@ -1,4 +1,4 @@
-﻿// Loaded by scripts/desktop-control.ps1 through Add-Type (C# 5, no external deps).
+﻿// .NET Framework console helper. Serial UTF-8 JSON lines, one process per turn.
 // One request in, one reply out. Input is posted only to the window the frame was
 // captured from; every input re-verifies identity, geometry, focus and pixels first.
 // x/y on click are PNG pixels from its top left; frame.x/y/width/height are physical
@@ -57,12 +57,6 @@ namespace Alpha
         public string direction { get; set; }
         public int ticks { get; set; }
         public DesktopFrame frame { get; set; }
-    }
-
-    public class DesktopResult
-    {
-        public string Json { get; set; }
-        public string Error { get; set; }
     }
 
     public static class Desktop
@@ -240,33 +234,59 @@ namespace Alpha
             return (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds;
         }
 
-        public static DesktopResult RunJson(string json)
+        public static int Main()
         {
-            DesktopResult result = new DesktopResult();
+            var input = new BufferedStream(Console.OpenStandardInput());
+            var output = Console.OpenStandardOutput();
+            var utf8 = new UTF8Encoding(false);
+            var serializer = new JavaScriptSerializer { MaxJsonLength = 32 * 1024 * 1024 };
+            var buffer = new byte[65536];
+            // Keep stdin open for cancellation via PeekNamedPipe. Never execute a partial line at EOF.
+            int length = 0;
+            while (true)
+            {
+                int next = input.ReadByte();
+                if (next < 0) return 0;
+                if (next != 10)
+                {
+                    if (length >= buffer.Length - 1)
+                    {
+                        var error = utf8.GetBytes("请求过大；请勿回传 image，分段发送文本。");
+                        Console.OpenStandardError().Write(error, 0, error.Length);
+                        return 1;
+                    }
+                    buffer[length++] = (byte)next;
+                    continue;
+                }
+                string reply = RunJson(utf8.GetString(buffer, 0, length), serializer);
+                length = 0;
+                byte[] bytes = utf8.GetBytes(reply + "\n");
+                output.Write(bytes, 0, bytes.Length);
+                output.Flush();
+            }
+        }
+
+        static string RunJson(string json, JavaScriptSerializer serializer)
+        {
             posted = false;
+            string message;
             try
             {
-                JavaScriptSerializer serializer = new JavaScriptSerializer();
-                serializer.MaxJsonLength = 32 * 1024 * 1024;
                 DesktopRequest request = serializer.Deserialize<DesktopRequest>(json);
-                Dictionary<string, object> reply = Run(request);
-                result.Json = serializer.Serialize(reply);
+                return serializer.Serialize(Run(request));
             }
-            catch (DesktopFailure failure)
-            {
-                result.Error = (posted ? Sent : string.Empty) + failure.Message;
-            }
+            catch (DesktopFailure failure) { message = failure.Message; }
             catch (Exception error)
             {
-                result.Error = (posted ? Sent : string.Empty) + "桌面请求失败；请检查窗口状态后重试（" + error.GetType().Name + "）。";
+                message = "桌面请求失败；请检查窗口状态后重试（" + error.GetType().Name + "）。";
             }
-            return result;
+            return serializer.Serialize(new { error = new { message = (posted ? Sent : string.Empty) + message } });
         }
 
         static Dictionary<string, object> Run(DesktopRequest request)
         {
-            Aware();
             string action = Validate(request);
+            Aware();
             if (action == "open")
             {
                 Target opened = Resolve(request.app, true);

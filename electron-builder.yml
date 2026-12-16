@@ -1,9 +1,10 @@
+extends: ./scripts/build-desktop.ts
 appId: local.alpha.workbench
 productName: Alpha
 icon: public/alpha.png
 directories:
   output: output/desktop
-# System tools need real filesystem paths for Swift, PowerShell and C# sources.
+# Native desktop helpers and the Windows terminal job need real filesystem paths.
 asar: false
 npmRebuild: false
 files:
@@ -11,8 +12,9 @@ files:
   - dist/**/*
   - server/read-image-worker.mjs
   - server/windows-terminal-job.cs
-  - scripts/desktop-control*
-  - scripts/desktop-overlay*
+  - from: output/desktop-native/${platform}-${arch}/release
+    to: native
+    filter: [desktop-control, desktop-overlay, desktop-control.exe, desktop-overlay.exe]
   - .agents/skills/**/*
   - from: output/desktop-server
     to: server

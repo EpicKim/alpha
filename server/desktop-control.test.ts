@@ -1,25 +1,7 @@
 import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
-import { execFile } from 'node:child_process'
-import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { promisify } from 'node:util'
 import { createWindowsDesktopTools } from './desktop-control-windows'
 import { createDesktopTools } from './desktop-control'
-
-test('macOS Swift SDK typechecks the helper without accessing the desktop', { skip: process.platform !== 'darwin' }, async () => {
-  await promisify(execFile)('/usr/bin/xcrun', ['swiftc', '-typecheck', fileURLToPath(new URL('../scripts/desktop-control.swift', import.meta.url))], { timeout: 120_000 })
-})
-
-test('macOS overlay typechecks without drawing the indicator', { skip: process.platform !== 'darwin' }, async () => {
-  await promisify(execFile)('/usr/bin/xcrun', ['swiftc', '-typecheck', fileURLToPath(new URL('../scripts/desktop-overlay.swift', import.meta.url))], { timeout: 120_000 })
-})
-
-test('Windows helper compiles without accessing the desktop', { skip: process.platform !== 'win32' }, async () => {
-  const powershell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-  await promisify(execFile)(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-    '-File', fileURLToPath(new URL('../scripts/desktop-control.ps1', import.meta.url)), '-CompileOnly'], { timeout: 120_000 })
-})
 
 type Deps = NonNullable<Parameters<typeof createDesktopTools>[3]>
 type MacInvoke = NonNullable<Deps['invoke']>

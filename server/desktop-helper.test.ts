@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict'
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { once } from 'node:events'
+import { copyFile, mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { build } from 'esbuild'
 import test, { type TestContext } from 'node:test'
-import { fileURLToPath } from 'node:url'
+import { buildDesktopBinary } from './desktop-build'
+import { nativeDesktopHelper, nativeDesktopOverlay, prepareDesktopControl, prepareDesktopOverlay } from './desktop-native'
 import { desktopHelper } from './desktop-helper'
 
 type Request = { action: string; holdMs?: number; text?: string }
@@ -100,24 +104,171 @@ for (const request of [
   })
 }
 
-test('native helper returns consecutive validation errors without accessing a window', {
-  skip: !['darwin', 'win32'].includes(process.platform), timeout: 120000,
-}, async t => {
+function delayedOverlay() {
+  const events: string[] = []
+  let resolve!: (path: string) => void
+  const ready = new Promise<string>(done => { resolve = done })
+  const overlay = nativeDesktopOverlay(path => {
+    events.push(`start ${path}`)
+    return {
+      write(line) { events.push(line) },
+      async prepareCapture() { events.push('capture') },
+      async end() { events.push('end') },
+    }
+  }, ready)
+  return { events, overlay, finishBuild() { resolve('overlay'); return ready } }
+}
+
+test('an indicator that finishes building late tracks only the latest window', async () => {
+  const { events, overlay, finishBuild } = delayedOverlay()
+  overlay.write('track 17 42')
+  overlay.write('track 17 43')
+  assert.deepEqual(events, [])
+  await finishBuild()
+  overlay.write('track 17 44')
+  await overlay.end()
+  assert.deepEqual(events, ['start overlay', 'track 17 43', 'track 17 44', 'end'])
+})
+
+test('an indicator cannot start after its turn ends', async () => {
+  const { events, overlay, finishBuild } = delayedOverlay()
+  overlay.write('track 17 42')
+  await overlay.end()
+  await finishBuild()
+  assert.deepEqual(events, [])
+})
+
+test('Windows waits for capture to finish and restores the last target on failure', async () => {
+  for (const outcome of ['click 12 13', 'resume']) {
+    const { events, overlay, finishBuild } = delayedOverlay()
+    overlay.write('display 50 60')
+    await overlay.prepareCapture()
+    await finishBuild()
+    assert.deepEqual(events, [])
+    overlay.write(outcome)
+    await overlay.prepareCapture()
+    overlay.write('resume')
+    await overlay.end()
+    assert.deepEqual(events, ['start overlay', outcome === 'resume' ? 'display 50 60' : outcome, 'capture', 'resume', 'end'])
+  }
+})
+
+test('a broken capture pipe retires the indicator once without rejecting turn cleanup', async () => {
+  const events: string[] = []
+  const ready = Promise.resolve('overlay')
+  const overlay = nativeDesktopOverlay(() => ({
+    write(line) { events.push(line) },
+    async prepareCapture() { throw new Error('pipe closed') },
+    async end() { events.push('end'); throw new Error('already closed') },
+  }), ready)
+  overlay.write('display 50 60')
+  await ready
+  await overlay.prepareCapture()
+  overlay.write('resume')
+  await overlay.end()
+  assert.deepEqual(events, ['display 50 60', 'end'])
+})
+
+const native = { skip: !['darwin', 'win32'].includes(process.platform), timeout: 130_000 }
+
+// Keep the test builds isolated from the dev server and any previous release artifacts.
+async function fixture(t: TestContext) {
+  const output = join(import.meta.dirname, '../output')
+  await mkdir(output, { recursive: true })
+  const root = await mkdtemp(join(output, 'desktop-test-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await mkdir(join(root, 'server'))
+  await mkdir(join(root, 'scripts'))
+  return root
+}
+
+async function writeSources(root: string) {
+  const scripts = join(root, 'scripts')
+  if (process.platform === 'darwin') {
+    for (const name of ['desktop-control', 'desktop-overlay']) await writeFile(join(scripts, `${name}.swift`), 'print("ready")')
+  } else {
+    for (const name of ['desktop-control-windows', 'desktop-overlay']) await writeFile(join(scripts, `${name}.cs`), 'class Test { static void Main() {} }')
+    await writeFile(join(scripts, 'desktop-overlay.xaml'), '<Window/>')
+  }
+}
+
+test('release files include both helpers for the target architecture on a clean build', native, async t => {
+  const { Arch, MacPackager, Packager, WinPackager } = await import('electron-builder')
+  const projectDir = await fixture(t)
+  await writeSources(projectDir)
+  for (const file of ['package.json', 'electron-builder.yml', 'scripts/build-desktop.ts', 'server/desktop-build.ts']) {
+    await copyFile(join(import.meta.dirname, '..', file), join(projectDir, file))
+  }
+  const info = new Packager({ projectDir })
+  await info.validateConfig()
+  const { beforePack, files } = info.config
+  assert.ok(typeof beforePack === 'function' && Array.isArray(files))
+  const nativeFiles = files.find(item => typeof item === 'object' && item.to === 'native')
+  assert.ok(typeof nativeFiles === 'object' && nativeFiles.from && nativeFiles.filter)
+  const mac = process.platform === 'darwin'
+  const packager = mac ? new MacPackager(info) : new WinPackager(info)
+  const arch = process.arch === 'x64' ? Arch.arm64 : Arch.x64
+  const outDir = join(projectDir, 'output/desktop')
+  await beforePack({ packager, arch, electronPlatformName: process.platform, outDir, appOutDir: outDir, targets: [] })
+  const from = packager.expandMacro(nativeFiles.from, Arch[arch])
+  for (const name of ['desktop-control', 'desktop-overlay']) {
+    const filename = mac ? name : `${name}.exe`
+    assert.ok(nativeFiles.filter.includes(filename))
+    const path = join(projectDir, from, filename)
+    assert.ok((await stat(path)).isFile())
+    if (mac) assert.equal(spawnSync('/usr/bin/lipo', ['-archs', path], { encoding: 'utf8' }).stdout.trim(), arch === Arch.arm64 ? 'arm64' : 'x86_64')
+  }
+})
+
+test('later turns recover from a failed indicator build and a cleared development cache', native, async t => {
+  const root = await fixture(t)
+  const outfile = join(root, 'server', 'desktop-native.mjs')
+  await build({ entryPoints: [join(import.meta.dirname, 'desktop-native.ts')], outfile, bundle: true, platform: 'node', format: 'esm' })
+  const programs: typeof import('./desktop-native') = await import(pathToFileURL(outfile).href)
+  const warning = t.mock.method(console, 'warn', () => {})
+  assert.equal(await programs.prepareDesktopOverlay(), undefined)
+  assert.equal(warning.mock.callCount(), 1)
+  warning.mock.restore()
+  await writeSources(root)
+  const [control, overlay] = await Promise.all([programs.prepareDesktopControl(), programs.prepareDesktopOverlay()])
+  assert.ok(overlay)
+  await rm(control)
+  assert.equal(await programs.prepareDesktopControl(), control)
+  assert.ok((await stat(control)).isFile())
+})
+
+test('cancel while preparing a native helper does not cancel the shared build', native, async t => {
   const turn = new AbortController()
   t.after(() => turn.abort())
-  const mac = process.platform === 'darwin'
-  let starts = 0
-  const run = desktopHelper<Request, unknown>(turn.signal, {
-    start() {
-      starts++
-      const script = fileURLToPath(new URL(`../scripts/desktop-control.${mac ? 'swift' : 'ps1'}`, import.meta.url))
-      return mac ? spawn('/usr/bin/swift', [script], { detached: true, cwd: '/', stdio: 'pipe' })
-        : spawn(join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
-          ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script], { windowsHide: true, stdio: 'pipe' })
-    },
-    startupError: 'failed to start', processGroup: mac, maxReplyBytes: 4096,
-  })
+  const run = nativeDesktopHelper<Request, unknown>(turn.signal, 4096)
+  const tool = new AbortController()
+  const pending = run({ action: 'invalid' }, tool.signal)
+  const ready = prepareDesktopControl()
+  assert.equal(prepareDesktopControl(), ready)
+  tool.abort()
+  await assert.rejects(pending, { name: 'AbortError' })
+  await ready
   await assert.rejects(run({ action: 'invalid' }, turn.signal), /受支持的 action|不支持的窗口操作/)
   await assert.rejects(run({ action: 'key', holdMs: 3001 }, turn.signal), /长按/)
-  assert.equal(starts, 1)
+})
+
+test('compiled helper handles multiple UTF-8 lines per read without accessing a window', native, async () => {
+  const path = await prepareDesktopControl()
+  const input = '{"action":"中文😀"}\n{"action":"key","holdMs":3001}\n'
+  const result = spawnSync(path, { input, encoding: 'utf8', windowsHide: true, timeout: 10_000 })
+  assert.equal(result.status, 0, result.stderr)
+  const messages = result.stdout.trim().split('\n').map(line => JSON.parse(line).error.message)
+  assert.equal(messages.length, 2)
+  assert.match(messages[0], /受支持的 action|不支持的窗口操作/)
+  assert.match(messages[1], /长按/)
+  const before = await stat(path)
+  assert.equal(await buildDesktopBinary('desktop-control'), path)
+  assert.equal((await stat(path)).mtimeMs, before.mtimeMs)
+})
+
+test('compiled overlay can load its resources and exit at EOF without drawing', native, async () => {
+  const path = await prepareDesktopOverlay()
+  assert.ok(path)
+  const result = spawnSync(path, { input: '', encoding: 'utf8', windowsHide: true, timeout: 10_000 })
+  assert.equal(result.status, 0, result.stderr)
 })

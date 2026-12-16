@@ -22,6 +22,7 @@ import type { ManagerPermissions } from '../shared/file-access'
 import { shutdownTerminals, stopTerminalJob, terminalJobs, terminalLog } from './terminal-jobs'
 import { accessGrants, attachAccessGrantStore, decideFileAccess, fileQuestions, revokeAccessGrant } from './file-access'
 import { computerUsePermissions, openComputerUseSettings } from './computer-use-permissions'
+import { prepareDesktopControl, prepareDesktopOverlay } from './desktop-native'
 import { shutdownMcp } from './mcp'
 import { capabilitySettings, updateCapability } from './capability-settings'
 import { mcpRequest } from './mcp-http'
@@ -516,6 +517,10 @@ server.on('error', async (error: NodeJS.ErrnoException) => {
 })
 server.listen(port, '127.0.0.1', async () => {
   try {
+    if (!production && ['darwin', 'win32'].includes(process.platform)) {
+      void prepareDesktopControl().catch(error => console.warn(error))
+      void prepareDesktopOverlay()
+    }
     await runtime.prepare()
     console.log(`Alpha   http://127.0.0.1:${port}`)
     if (desktop && process.connected) process.send?.({ type: 'ready', desktopToken })

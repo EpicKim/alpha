@@ -1,11 +1,10 @@
 import { imageInputError } from './model-input.js'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { fileURLToPath } from 'node:url'
 import type { PromptTool } from './tool-prompt'
 import { StringEnum, Type, type Static } from '@mariozechner/pi-ai'
 import { expandShiftedKey, pointerParameters, validateGesture } from './desktop-input'
-import { desktopHelper } from './desktop-helper'
+import { nativeDesktopHelper, nativeDesktopOverlay } from './desktop-native'
 import { requestDesktopAccess } from './file-access'
 import { createWindowsDesktopTools } from './desktop-control-windows'
 
@@ -57,15 +56,13 @@ type Request = {
 type Reply = { frame?: Frame; image?: string; elements?: Element[]; truncated?: boolean; apps?: AppInfo[] }
 type Observation = { view: string; frame: Frame; elements: Map<number, Element> }
 
-const swift = fileURLToPath(new URL('../scripts/desktop-control.swift', import.meta.url))
-const overlayScript = fileURLToPath(new URL('../scripts/desktop-overlay.swift', import.meta.url))
 const inputActions = new Set<Action>(['move', 'click', 'type', 'key', 'scroll', 'drag', 'set', 'paste'])
 
 // The window indicator is decoration: it never carries input, so a failed start or an
 // exited overlay must not fail the action. Its panel ignores mouse events, never becomes
 // key, and is outside the per-window capture of the app it marks.
-function startOverlay() {
-  const child = spawn('/usr/bin/swift', [overlayScript], { detached: true, stdio: ['pipe', 'ignore', 'ignore'] })
+function startOverlay(executable: string) {
+  const child = spawn(executable, [], { detached: true, cwd: '/', stdio: ['pipe', 'ignore', 'ignore'] })
   child.on('error', () => { /* decoration is independent of input */ })
   child.stdin.on('error', () => { /* the overlay may have already closed */ })
   const closed = new Promise<void>(resolve => child.once('close', () => resolve()))
@@ -149,7 +146,7 @@ type Deps = {
   authorize?: typeof requestDesktopAccess
   invoke?: (request: Request, signal: AbortSignal) => Promise<Reply>
   invokeWindows?: NonNullable<Parameters<typeof createWindowsDesktopTools>[3]>['invoke']
-  overlay?: typeof startOverlay
+  overlay?: () => ReturnType<typeof startOverlay>
 }
 
 // One desktop has one keyboard focus. Never queue another chat's commands behind an
@@ -158,12 +155,7 @@ let owner: symbol | undefined
 let closingOverlay: Promise<void> | undefined
 function createMacDesktopTools(provider: string, supportsImages: boolean | undefined, turn: AbortSignal, deps: Deps): PromptTool[] {
   const authorize = deps.authorize ?? requestDesktopAccess
-  const run = deps.invoke ?? desktopHelper<Request, Reply>(turn, {
-    start: () => spawn('/usr/bin/swift', [swift], { detached: true, cwd: '/', stdio: 'pipe' }),
-    startupError: '无法启动 Swift。请安装 Xcode Command Line Tools 并重启 Alpha。',
-    maxReplyBytes: 8 * 1024 * 1024,
-    processGroup: true,
-  })
+  const run = deps.invoke ?? nativeDesktopHelper<Request, Reply>(turn, 8 * 1024 * 1024)
   const session = Symbol(), release = () => { if (owner === session) owner = undefined }
   let app: string | undefined, last: Observation | undefined
   let busy = false, denied = false, canceled = false
@@ -278,7 +270,7 @@ function createMacDesktopTools(provider: string, supportsImages: boolean | undef
         const frame = reply.frame
         // The indicator follows the controlled window and stays for the whole turn:
         // the model spends most of its time reading, not typing.
-        if (!overlay) overlay = deps.overlay?.() ?? (deps.invoke ? undefined : startOverlay())
+        overlay ??= deps.overlay?.() ?? (deps.invoke ? undefined : nativeDesktopOverlay(startOverlay))
         overlay?.write(`track ${frame.pid} ${frame.windowId}`)
         const elements = new Map(reply.elements.map(e => [e.id, e]))
         const view = randomUUID()

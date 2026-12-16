@@ -1,4 +1,3 @@
-// swift scripts/desktop-overlay.swift
 // Computer-use indicator: a soft gradient that flows around the window the agent is
 // driving. The panel ignores mouse events and never becomes key, so click hit-testing
 // and keyboard focus stay with the controlled app, and the per-window capture of that

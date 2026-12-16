@@ -111,7 +111,7 @@ struct Reply: Encodable {
 let stale = Failure("画面已变化或过期；请重新 inspect 并根据新图决定操作。", code: "stale_view")
 let focus = Failure("不能确认目标窗口或控件正获得焦点；请关闭菜单/弹窗，前置目标窗口并重新 inspect。", code: "focus_changed")
 let covered = Failure("目标被遮挡或不在可操作区域；请移开遮挡、露出窗口并重新 inspect。", code: "covered")
-let axDenied = Failure("请在「系统设置 → 隐私与安全性 → 辅助功能」允许运行此脚本的终端或宿主，重启宿主后重试。", code: "ax_denied")
+let axDenied = Failure("请在「系统设置 → 隐私与安全性 → 辅助功能」允许运行 Alpha 的终端或宿主，重启宿主后重试。", code: "ax_denied")
 let screenDenied = Failure("请在「系统设置 → 隐私与安全性 → 屏幕与系统音频录制」允许终端或宿主，重启宿主后重试。", code: "screen_denied")
 let retryAfterGrant = Failure("已请求系统权限。请在系统设置中允许后立即再次调用 computer_use；若系统要求，先重启 Alpha。本次未操作窗口。", code: "permissions_pending")
 
@@ -1071,7 +1071,7 @@ if #available(macOS 14.2, *) {
         catch let e as Failure { writeError(e) }
         catch { writeError(Failure("请求失败；请检查桌面状态后重试。")) }
     }
-} else { writeError(Failure("需要 macOS 14.2 或更新版本，以及匹配的 Swift/系统 SDK。")) }
+} else { writeError(Failure("需要 macOS 14.2 或更新版本。")) }
 #else
 writeError(Failure("此工具仅支持 macOS 14.2 或更新版本的本地图形桌面。"))
 #endif

@@ -2,12 +2,10 @@ import { imageInputError } from './model-input.js'
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { randomUUID } from 'node:crypto'
-import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import type { PromptTool } from './tool-prompt'
 import { StringEnum, Type, type Static } from '@mariozechner/pi-ai'
 import { expandShiftedKey, pointerParameters, validateGesture } from './desktop-input'
-import { desktopHelper } from './desktop-helper'
+import { nativeDesktopHelper, nativeDesktopOverlay } from './desktop-native'
 import { requestDesktopAccess } from './file-access'
 
 const modifiers = ['ctrl', 'shift', 'alt'] as const
@@ -32,16 +30,15 @@ type Input = Static<typeof parameters>
 type Frame = { app: string; pid: number; windowId: number; x: number; y: number; width: number; height: number; pixelWidth: number; pixelHeight: number; capturedAt: number; sha256: string; fingerprint?: number[] }
 type Request = Omit<Input, 'view' | 'key'> & { frame?: Frame; codes?: number[]; keypadEnter?: boolean }
 type Reply = { frame: Frame; image: string }
-const script = fileURLToPath(new URL('../scripts/desktop-control.ps1', import.meta.url))
-const powershell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
 
-function startOverlay() {
-  const layoutScript = fileURLToPath(new URL('../scripts/desktop-overlay.ps1', import.meta.url))
-  const child = spawn(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', layoutScript],
-    { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] })
+function startOverlay(executable: string) {
+  const child = spawn(executable, [], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] })
   child.on('error', () => { /* decoration is independent of input */ })
-  child.stdin.on('error', () => { /* the overlay may have already closed */ })
+  child.stdin.on('error', () => child.kill())
   const lines = createInterface({ input: child.stdout })
+  // A broken readiness pipe cannot confirm that the window is hidden. Wait
+  // for the indicator to exit before allowing another capture.
+  lines.on('error', () => child.kill())
   let stopped = false, ready: (() => void) | undefined
   lines.on('line', line => { if (line === 'ready') ready?.() })
   const closed = new Promise<void>(resolve => child.once('close', () => {
@@ -60,7 +57,7 @@ function startOverlay() {
       } finally { clearTimeout(timer); ready = undefined }
     },
     end() {
-      child.stdin.end()
+      try { child.stdin.end() } catch { child.kill() }
       const timer = setTimeout(() => child.kill(), 3000)
       return closed.finally(() => clearTimeout(timer))
     },
@@ -133,7 +130,7 @@ function inputRequest(input: Input, frame: Frame): Request {
 type Deps = {
   authorize?: typeof requestDesktopAccess
   invoke?: (request: Request, signal: AbortSignal) => Promise<Reply>
-  overlay?: typeof startOverlay
+  overlay?: () => ReturnType<typeof startOverlay>
 }
 
 // One desktop has one keyboard focus. Never queue another chat's commands behind an
@@ -142,11 +139,7 @@ let owner: symbol | undefined
 let closingOverlay: Promise<void> | undefined
 export function createWindowsDesktopTools(provider: string, supportsImages: boolean | undefined, turn: AbortSignal, deps: Deps = {}): PromptTool[] {
   const authorize = deps.authorize ?? requestDesktopAccess
-  const run = deps.invoke ?? desktopHelper<Request, Reply>(turn, {
-    start: () => spawn(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script], { windowsHide: true, stdio: 'pipe' }),
-    startupError: '无法启动 Windows PowerShell。请确认系统组件完整后重启 Alpha。',
-    maxReplyBytes: 6 * 1024 * 1024,
-  })
+  const run = deps.invoke ?? nativeDesktopHelper<Request, Reply>(turn, 6 * 1024 * 1024)
   const text = instructions
   const session = Symbol(), release = () => { if (owner === session) owner = undefined }
   let app: string | undefined, last: { view: string; frame: Frame } | undefined
@@ -199,7 +192,7 @@ export function createWindowsDesktopTools(provider: string, supportsImages: bool
             (frame.fingerprint !== undefined && (!Array.isArray(frame.fingerprint) || frame.fingerprint.length !== 256 || !frame.fingerprint.every(n => Number.isInteger(n) && n >= 0 && n <= 255))) ||
             ![frame.pixelWidth, frame.pixelHeight].every(n => Number.isInteger(n) && n > 0 && n <= 2048) ||
             typeof image !== 'string' || !image.startsWith('iVBORw0KGgo')) throw new Error('未收到目标窗口的有效 PNG，请重新 inspect。')
-        if (!overlay) overlay = deps.overlay?.() ?? (deps.invoke ? undefined : startOverlay())
+        overlay ??= deps.overlay?.() ?? (deps.invoke ? undefined : nativeDesktopOverlay(startOverlay))
         if (req.x !== undefined && req.y !== undefined && req.frame) {
           const f = req.frame
           const x = Math.floor(f.x + ((req.toX ?? req.x) + 0.5) * f.width / f.pixelWidth)

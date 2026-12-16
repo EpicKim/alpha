@@ -46,7 +46,10 @@ npm run alpha -- agent <id> --git --json
 | `npm run test:all` | Run the complete server test suite |
 | `npm run build` | Type-check and build the web app |
 | `npm run desktop` | Open the Electron app while the dev server is running |
+| `npm run desktop:native` | Compile the desktop control and overlay programs for the current platform |
 | `npm run desktop:mac` | Build a macOS `.dmg` on a Mac |
 | `npm run desktop:win` | Build a Windows installer on Windows |
+
+The dev server builds and caches the desktop programs in `output/desktop-native/` at startup. Building them requires Xcode Command Line Tools on macOS or .NET Framework 4.x on Windows. Restart the server after editing the native sources. Packaged apps include both programs.
 
 Desktop installers are written to `output/desktop/`. The web and desktop apps share local data in `~/.alpha`.

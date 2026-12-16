@@ -26,12 +26,13 @@ namespace Alpha {
             };
         }
 
-        public static void Run(string layout, bool validateOnly) {
+        [STAThread]
+        public static void Main() {
             SetThreadDpiAwarenessContext(new IntPtr(-4));
             Window window;
-            using (Stream stream = File.OpenRead(layout)) window = (Window)XamlReader.Load(stream);
+            using (Stream stream = typeof(Overlay).Assembly.GetManifestResourceStream("desktop-overlay.xaml"))
+                window = (Window)XamlReader.Load(stream);
             var pointer = (System.Windows.Shapes.Path)window.FindName("Pointer");
-            if (validateOnly) return;
             string first = Console.ReadLine();
             if (first == null) return;
             var hwnd = new WindowInteropHelper(window).EnsureHandle();
