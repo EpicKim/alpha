@@ -4,11 +4,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
-import { chatScope, nextOccurrence, scheduleScope } from '../shared/schedule'
+import { changeScriptType, chatScope, nextOccurrence, scheduleScope, scriptTypes } from '../shared/schedule'
 import { workspaceChats } from '../src/manager-workspaces'
 import { replyLanguageKey } from '../shared/alpha-settings'
-import { displayPrompt, editPrompt, encodeMentions, mentionOptions } from '../src/schedule-mentions'
+import { completeMention, displayPrompt, editPrompt, encodeMentions, mentionOptions, renameScript } from '../src/schedule-mentions'
 import { Manager } from './manager'
+import { resolveScriptReferences } from './schedule-scripts'
 import { managerTurnChoice } from './manager-models'
 import { TestRunner } from './runner-fixture'
 import { deleteSchedule, editSchedule, pauseSchedule, saveSchedule, scheduleSummary, scheduleView } from './scheduler'
@@ -173,6 +174,78 @@ test('manual and scheduled runs use the task’s own script while edits and dele
   assert.throws(() => manager.runScheduleNow(second.id, editSchedule(store, second.id).revision, 'missing'), /脚本缺失/)
 })
 
+test('a script type changed on disk remains editable but cannot start a conversation', async t => {
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'schedule-external-')))
+  const store = new Store(directory, [])
+  const manager = new Manager(store, new TestRunner(store, async () => ''))
+  t.after(async () => { await manager.shutdown(); store.close(); rmSync(directory, { recursive: true }) })
+  const choice = { agent: 'pi', model: 'test' } as const
+  const task = saveSchedule(store, { name: 'Test', prompt: 'node {{script:run.ts}}', enabled: true,
+    timing: { kind: 'interval', hours: 1, anchor: 1 }, scripts: [{ name: 'run.ts', content: 'ok' }] }, choice)
+  const path = join(directory, 'schedules', task.id + '.json')
+  writeFileSync(path, readFileSync(path, 'utf8').replaceAll('run.ts', 'run.rb'))
+  writeFileSync(join(store.scheduleDirectory(task.id), 'run.rb'), 'test')
+  const view = editSchedule(store, task.id)
+  assert.equal(view.scripts?.[0].name, 'run.rb')
+  assert.throws(() => manager.runScheduleNow(task.id, view.revision, 'external'), /脚本仅支持/)
+  assert.throws(() => manager.startScheduled(task.id, task.nextRun!), /脚本仅支持/)
+  assert.equal(manager.list().length, 0)
+  assert.equal(store.schedule(task.id)?.nextRun, task.nextRun)
+})
+
+test('all four script types complete as commands on empty lines and resolve in the task directory', t => {
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'schedule types ')))
+  const store = new Store(directory, [])
+  t.after(() => { store.close(); rmSync(directory, { recursive: true }) })
+  const commands = ['node', 'bash', 'python3', 'node']
+  const scripts = ['run.ts', 'run.sh', 'run.py', 'run.mjs'].map(name => ({ name, content: 'test' }))
+  const prompt = scripts.map(({ name }, index) => {
+    const next = completeMention('@r', 0, 2, name)
+    assert.equal(next.text, `${commands[index]} "@${name}"`)
+    assert.equal(next.caret, next.text.length)
+    return editPrompt('@r', next.text, next.caret, scripts)
+  }).join('\n')
+  const task = saveSchedule(store, { name: 'Types', prompt, scripts, enabled: false,
+    timing: { kind: 'interval', hours: 1, anchor: 1 } }, { agent: 'pi', model: 'test' })
+  const view = editSchedule(store, task.id)
+  assert.deepEqual(view.scripts, scripts)
+  const folder = store.scheduleDirectory(task.id)
+  assert.equal(resolveScriptReferences(view.prompt, folder, view.scripts!),
+    scripts.map(({ name }, index) => `${commands[index]} "${join(folder, name)}"`).join('\n'))
+})
+
+test('completion preserves inline references and renaming updates generated commands', () => {
+  assert.equal(completeMention('node @r', 5, 7, 'run.ts').text, 'node @run.ts')
+  assert.equal(completeMention('检查 @r。', 3, 5, 'run.py').text, '检查 @run.py。')
+  assert.equal(completeMention('@r --flag', 0, 2, 'run.sh').text, '@run.sh --flag')
+  assert.equal(completeMention('执行\n  @r\n结束', 5, 7, 'run.sh').text, '执行\n  bash "@run.sh"\n结束')
+  const prompt = '  node "{{script:a.ts}}"\n参考 {{script:a.ts}} @a.ts\ncat "{{script:a.ts}}"'
+  assert.equal(renameScript(prompt, 'a.ts', 'b.py'), '  python3 "{{script:b.py}}"\n参考 {{script:b.py}} @a.ts\ncat "{{script:b.py}}"')
+})
+
+test('changing script type keeps dotted names and only switches direct invocations', () => {
+  for (const type of scriptTypes) {
+    assert.equal(changeScriptType('report.v2', type), 'report.v2' + type.extension)
+    assert.equal(changeScriptType('report.v2.mjs', type), 'report.v2' + type.extension)
+    assert.equal(changeScriptType('', type), '')
+  }
+  const before = '{{script:report.v2.ts}}', after = '{{script:report.v2.py}}'
+  for (const quote of ['', '"', "'"]) {
+    const command = `\tnode  ${quote}${before}${quote} --date today # inspect\r\n`
+    assert.equal(renameScript(command, 'report.v2.ts', 'report.v2.py'),
+      `\tpython3  ${quote}${after}${quote} --date today # inspect\r\n`)
+  }
+  const custom = `echo node "${before}"\nnode ${before}.bak\nnode --check ${before}\nnode {{script:other.ts}} ${before}`
+  assert.equal(renameScript(custom, 'report.v2.ts', 'report.v2.py'), custom.replaceAll(before, after))
+})
+
+test('completion respects CRLF and leaves a complete filename around the caret intact', () => {
+  const scripts = ['run.ts', 'run.py'].map(name => ({ name, content: 'test' }))
+  assert.equal(mentionOptions('node @run.ts', 7, scripts), undefined)
+  assert.equal(mentionOptions('node @r', 7, scripts)?.matches.length, 2)
+  assert.deepEqual(completeMention('@r\r\nnext', 0, 2, 'run.ts'), { text: 'node "@run.ts"\r\nnext', caret: 14 })
+})
+
 test('script mentions round-trip without changing emails, unrelated mentions or longer filenames', () => {
   const scripts = ['run', 'run.js', '巡检.mjs'].map(name => ({ name, content: 'ok' }))
   const text = 'node "@run.js"，执行@巡检.mjs。@run @run.js.bak @runner @runXjs dev@run.js @team'
@@ -216,8 +289,11 @@ test('invalid filenames, ambiguous names and dangling script references cannot b
   const store = new Store(directory, [])
   t.after(() => { store.close(); rmSync(directory, { recursive: true }) })
   const choice = { agent: 'pi', model: 'test' } as const
-  const body = { name: 'Scripts', prompt: 'node {{script:run.js}}', enabled: false, timing: { kind: 'interval', hours: 1, anchor: 1 } }
-  for (const names of [['../run.js'], ['a\\run.js'], ['.'], ['con.js'], ['run.js', 'RUN.js'], []]) {
+  const body = { name: 'Scripts', prompt: 'node {{script:run.ts}}', enabled: false, timing: { kind: 'interval', hours: 1, anchor: 1 } }
+  for (const name of ['run.js', 'run', 'run.py.bak', 'run.rb']) {
+    assert.throws(() => saveSchedule(store, { ...body, prompt: 'test', scripts: [{ name, content: 'ok' }] }, choice), /脚本仅支持/)
+  }
+  for (const names of [['../run.ts'], ['a\\run.ts'], ['.'], ['con.ts'], ['run.ts', 'RUN.ts'], []]) {
     const scripts = names.map(name => ({ name, content: 'ok' }))
     assert.throws(() => saveSchedule(store, { ...body, scripts }, choice), /脚本/)
   }

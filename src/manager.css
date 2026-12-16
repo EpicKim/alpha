@@ -611,10 +611,18 @@ body:has(.manager-main) :is(.mgr-page, .sidebar-content, dialog) svg.lucide { fi
 .schedule-instructions textarea { flex: 1 1 auto; line-height: 1.6; }
 .schedule-suggestions { position: relative; }
 .schedule-suggestions .mgr-skills-menu { top: 6px; bottom: auto; max-height: 108px; }
+.schedule-suggestions button small { margin-left: auto; padding-left: 10px; }
+.schedule-suggestions button { min-width: 0; }
 .schedule-script-tools { margin: 8px -6px 0 0; }
 .schedule-scripts.chat-attachments { margin: 2px 0 0; max-height: 108px; overflow: auto; }
 .schedule-scripts.chat-attachments li { padding: 0; }
 .schedule-scripts.chat-attachments li > button { min-width: 0; flex-shrink: 1; gap: 6px; padding: 6px 9px; border-radius: 8px; }
 .schedule-scripts.chat-attachments button:hover { background: var(--tint); color: var(--accent); }
 .schedule-scripts button svg { flex: none; }
+.schedule-script-name { display: flex; align-items: end; gap: 12px; }
+.schedule-script-name label { flex: 1; min-width: 0; }
+.schedule-script-name .segmented { padding: 3px; background: var(--wash); border-color: var(--line); border-radius: var(--control-radius); }
+.schedule-script-name .segmented button { width: 48px; height: 31px; font-size: 13px; color: var(--muted); border-radius: 6px; }
+.schedule-script-name .segmented button:is(:hover, .selected) { color: var(--ink); }
+.schedule-script-name .segmented button.selected { background: var(--paper); box-shadow: 0 1px 4px #10182820; }
 .schedule-script-editor .fields textarea { font: 13px/1.6 ui-monospace, Menlo, monospace; white-space: pre; tab-size: 2; }

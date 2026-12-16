@@ -1,12 +1,6 @@
 import { join } from 'node:path'
-import type { ScheduleScript } from '../shared/schedule'
+import { scriptType, scriptTypes, validScriptName, type ScheduleScript } from '../shared/schedule'
 import { HttpError } from './http'
-
-const scriptName = /^[\p{L}\p{N}_-][\p{L}\p{N}_.-]{0,99}$/u
-const reserved = /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i
-export function validScriptName(name: unknown): name is string {
-  return typeof name === 'string' && scriptName.test(name) && !name.endsWith('.') && !reserved.test(name) && Buffer.byteLength(name) <= 240
-}
 
 export function scriptNames(value: unknown) {
   if (!Array.isArray(value) || value.length > 16) throw new HttpError(400, '每个任务最多添加 16 个脚本。')
@@ -20,11 +14,16 @@ export function scriptNames(value: unknown) {
   })
 }
 
+function checkScriptType(name: string) {
+  if (!scriptType(name)) throw new HttpError(400, `脚本仅支持 ${scriptTypes.map(type => type.extension).join('、')}：${name}`)
+}
+
 export function scheduleScripts(value: unknown): ScheduleScript[] {
   if (!Array.isArray(value)) throw new HttpError(400, '脚本列表无效。')
   const names = scriptNames(value.map(item => item?.name))
   let bytes = 0
   return names.map((name, index) => {
+    checkScriptType(name)
     const content = value[index].content
     if (typeof content !== 'string' || !content.trim() || content.includes('\0')) throw new HttpError(400, `请填写脚本内容：${name}`)
     bytes += Buffer.byteLength(content)
@@ -34,6 +33,8 @@ export function scheduleScripts(value: unknown): ScheduleScript[] {
 }
 
 export function resolveScriptReferences(prompt: string, directory: string, scripts: ScheduleScript[]) {
+  // A task can be edited on disk between saving and dispatch. Keep it readable for repair.
+  for (const { name } of scripts) checkScriptType(name)
   return prompt.replace(/\{\{script:([^{}]*)\}\}/g, (_, name) => {
     if (!scripts.some(script => script.name === name)) throw new HttpError(400, `任务引用的脚本不存在：${name}`)
     return join(directory, name)

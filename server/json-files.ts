@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { dirname, join, relative, sep } from 'node:path'
-import { validScriptName } from './schedule-scripts'
+import { validScriptName } from '../shared/schedule'
 import { atomicWrite, checkedDirectory } from './workflow-files'
 
 type UndoEntry = { file: string; before?: string; afterHash: string | null }

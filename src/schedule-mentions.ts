@@ -1,4 +1,4 @@
-import { scriptReference, type ScheduleScript } from '../shared/schedule'
+import { scriptReference, scriptType, type ScheduleScript } from '../shared/schedule'
 
 const reference = /\{\{script:([^{}]+)\}\}/g
 const filenameChar = /[\p{L}\p{N}_.-]/u
@@ -52,12 +52,35 @@ export function editPrompt(prompt: string, text: string, caret: number, scripts:
   return prompt.slice(0, rawStart) + replacement + prompt.slice(rawEnd)
 }
 
+export function completeMention(value: string, start: number, caret: number, name: string) {
+  const prefix = value.slice(0, start)
+  const suffix = value.slice(caret)
+  const type = scriptType(name)
+  const emptyLine = /(?:^|\n)[ \t]*$/.test(prefix) && /^[ \t]*(?:\r?\n|$)/.test(suffix)
+  const mention = type && emptyLine ? `${type.command} "@${name}"` : '@' + name + (/^\.*[\p{L}\p{N}_-]/u.test(suffix) ? ' ' : '')
+  return { text: prefix + mention + suffix, caret: prefix.length + mention.length }
+}
+
+export function renameScript(prompt: string, before: string, after: string) {
+  const from = scriptReference(before)
+  const to = scriptReference(after)
+  const previous = scriptType(before), next = scriptType(after)
+  if (previous && next && previous.command !== next.command) {
+    // Match only a direct command at line start. Preserve its quoting and any arguments.
+    const command = /^([ \t]*)(\w+)([ \t]+)(["']?)(\{\{script:[^{}\r\n]+\}\})\4(?=[ \t]|$)/gm
+    prompt = prompt.replace(command, (match, indent, runner, gap, quote, ref) =>
+      runner === previous.command && ref === from ? indent + next.command + gap + quote + to + quote : match)
+  }
+  return prompt.replaceAll(from, to)
+}
+
 export function mentionOptions(value: string, caret: number | null, scripts: ScheduleScript[]) {
   if (caret === null) return
   const match = /(?<![\w.+-])@([\p{L}\p{N}_.-]*)$/u.exec(value.slice(0, caret))
   if (!match) return
   const query = match[1].toLowerCase()
   const matches = scripts.filter(({ name }) => name.toLowerCase().includes(query))
-  if (!matches.length || matches.some(({ name }) => name === match[1])) return
+  // Editing in the middle of a complete mention must not append a second filename.
+  if (!matches.length || matches.some(({ name }) => name.length >= query.length && value.startsWith(name, match.index + 1))) return
   return { start: match.index, matches }
 }
