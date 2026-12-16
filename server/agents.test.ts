@@ -367,15 +367,16 @@ experimental_bearer_token="${key}"`
   // even for an already-saved relay; no reimport or network lookup is needed.
   await writeFile(join(codex, 'models_cache.json'), JSON.stringify({ models: [
     { slug: 'gpt-6-astra', input_modalities: ['text', 'image'] },
+    { slug: 'text-only', input_modalities: ['text'] },
   ] }))
-  for (const [before, model] of [['gpt-4o', 'gpt-4o'], ['gateway-model', 'gpt-6-astra'], ['gpt-6-astra', 'gateway-model']]) {
+  for (const [before, model] of [['gpt-4o', 'gpt-4o'], ['gateway-model', 'gpt-6-astra'], ['gpt-6-astra', 'gateway-model'], ['gateway-model', 'text-only']]) {
     const live: LiveManager = { choice: { agent: 'pi', source: 'codex', model: before } }
     await liveManager.run(live, () => askPlanner('pi', 'Read the requested file.', '读取本地测试图片', request.signal, cwd, label => {
       if (label === '正在请求模型') updateLiveChoice(live, { ...live.choice!, model })
     }, []))
     assert.equal(requests.at(-1)!.model, model)
     const output = JSON.parse(requests.at(-1)!.body).input.find((item: { type: string }) => item.type === 'function_call_output').output
-    if (model !== 'gateway-model') {
+    if (model !== 'text-only') {
       const image = output.find((part: { type: string }) => part.type === 'input_image')
       assert.match(image.image_url, /^data:image\/png;base64,/)
     } else {
@@ -466,7 +467,7 @@ Body of ${id}`)
     const answer = role === 'manager' ? await liveManager.run(live, () => executeManagerTask('pi', prompt, cwd, signal, { chatId: role, browserTools: [], onActivity, onSubagent,
       workspacePath: cwd, controlTool: alphaControlTool(controlStore, cwd, cwd, () => { throw new Error('unexpected project creation') }),
       desktopFactory(_provider, images) {
-        assert.equal(images, undefined, 'unknown model does not establish desktop vision support')
+        assert.equal(images, true)
         return [{ name: 'fixture_window', label: '模拟窗口', parameters: Type.Object({}), description: 'Registration only',
           async execute() { throw new Error('unexpected desktop call') } }]
       },
@@ -617,8 +618,11 @@ test('Codex subscriptions use the account session and official Codex Responses e
   legacy.configs[0].model.input = ['text', 'image']
   await writeFile(join(dir, 'pi.json'), JSON.stringify(legacy))
   await assert.rejects(executeManagerTask('pi', 'desktop only', dir, AbortSignal.timeout(5000), {
-    chatId: 'unknown-model', desktopOnly: true, browserTools: [], desktopFactory() { assert.fail('must reject before creating tools') },
-  }), /无法确认所选模型支持图片/)
+    chatId: 'unknown-model', desktopOnly: true, browserTools: [], desktopFactory(_provider, images) {
+      assert.equal(images, true)
+      throw new Error('reached desktop factory')
+    },
+  }), /reached desktop factory/)
   assert.equal(fetch.mock.callCount(), 5)
   setEnv(t, { CLAUDE_CONFIG_DIR: dir, CLAUDE_DESKTOP_CONFIG_DIR: dir, ANTHROPIC_API_KEY: undefined,
     ANTHROPIC_AUTH_TOKEN: undefined, CLAUDE_CODE_USE_VERTEX: undefined, CLAUDE_CODE_USE_BEDROCK: undefined,
@@ -1028,25 +1032,34 @@ test('changing an existing Qiseek connection to Responses keeps its enabled IDs 
     [[ids[0], levels], [ids[1], ['high']], [ids[4], []]])
 })
 
-test('image attachments require confirmed support even when browser tools are available', async t => {
+test('image attachments default to enabled unless the model explicitly excludes images', async t => {
   const dir = await fixtureDir(t)
   setEnv(t, { ALPHA_DATA_DIR: dir, CODEX_HOME: dir })
   const models = ['gpt-4o', 'undeclared']
-  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ data: [
-    { id: models[0], input_modalities: ['text'] }, { id: models[1] },
-  ] }))
+  const requests: string[] = []
+  t.mock.method(globalThis, 'fetch', async (url: RequestInfo | URL, init?: RequestInit) => {
+    const req = new Request(url, init)
+    if (req.method === 'GET') return Response.json({ data: [
+      { id: models[0], input_modalities: ['text'] }, { id: models[1] },
+    ] })
+    requests.push(await req.text())
+    return new Response('data: {"choices":[{"delta":{"content":"OK"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } })
+  })
   const source = await saveCustomProvider({ name: 'test', protocol: 'openai-completions', key: 'local-test',
     baseUrl: 'https://fixture.invalid/v1', models })
-  const before = fetch.mock.callCount()
-  for (const model of models) {
-    await assert.rejects(executeAgent({ agent: 'pi', source, model, prompt: 'describe', cwd: dir,
-      signal: AbortSignal.timeout(5000), attachmentContent: [{ type: 'image', mimeType: 'image/png', data: 'AAAA' }] }),
-      { status: 400, message: model === models[0] ? /模型不支持图片/ : /无法确认.*供应商设置/ })
-  }
-  assert.equal(fetch.mock.callCount(), before, 'rejected images must not reach the wire')
+  const describe = (model: string) => executeAgent({ agent: 'pi', source, model, prompt: 'describe', cwd: dir,
+    signal: AbortSignal.timeout(5000), attachmentContent: [{ type: 'image', mimeType: 'image/png', data: 'AAAA' }] })
+  await assert.rejects(describe(models[0]), { status: 400, message: /模型不支持图片/ })
+  assert.equal(requests.length, 0)
+  assert.equal(await describe(models[1]), 'OK')
+  assert.equal(requests.length, 1)
+  const payload = JSON.parse(requests[0])
+  assert.equal(payload.model, models[1])
+  const image = payload.messages.at(-1).content.find((part: { type: string }) => part.type === 'image_url')
+  assert.equal(image.image_url.url, 'data:image/png;base64,AAAA')
 })
 
-test('Qiseek desktop vision is scoped to the endpoint and selected model', async (t) => {
+test('desktop vision accepts verified and undeclared models across endpoints', async (t) => {
   const dir = await fixtureDir(t)
   setEnv(t, { ALPHA_DATA_DIR: dir, CODEX_HOME: dir })
   const ids = ['gpt-6.2-sol', 'gpt-6.2-astra', 'other']
@@ -1056,17 +1069,17 @@ test('Qiseek desktop vision is scoped to the endpoint and selected model', async
   const otherSource = await saveCustomProvider({ ...body, baseUrl: 'https://other.invalid/v1' })
   await setEnabledModels(source, ids.slice(1))
   assert.equal((await readPiConfig(source))?.model.id, ids[1])
-  for (const [recipient, modelId, supportsImages] of [
-    [source, ids[1], true], [source, ids[2], false], [otherSource, ids[1], false],
+  for (const [recipient, modelId] of [
+    [source, ids[1]], [source, ids[2]], [otherSource, ids[1]],
   ] as const) {
     const run = liveManager.run({ choice: { agent: 'pi', source: recipient, model: modelId } }, () =>
       executeManagerTask('pi', '打开计算器', dir, AbortSignal.timeout(5000), {
         chatId: 'qiseek-desktop', desktopOnly: true, browserTools: [], desktopFactory(_provider, images) {
-          assert.ok(supportsImages && images)
-          return []
+          assert.equal(images, true)
+          throw new Error('reached desktop factory')
         },
       }))
-    await assert.rejects(run, supportsImages ? /没有可用的桌面工具/ : /无法确认所选模型支持图片/)
+    await assert.rejects(run, /reached desktop factory/)
   }
 })
 

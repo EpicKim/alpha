@@ -7,7 +7,7 @@ type Config = Pick<Credentials, 'model'> & { importedModels: Catalog; imageInput
 
 // Never use config.model.input: it can be a placeholder or an old snapshot
 // of a different default. Only exact declarations describe the selected ID.
-export function resolveImageInput(config: Config, id: string, codex: Catalog): boolean | undefined {
+export function resolveImageInput(config: Config, id: string, codex: Catalog): boolean {
   const overrides = config.imageInputOverrides
   if (overrides && Object.hasOwn(overrides, id)) return overrides[id] === 'yes'
   const { api, baseUrl } = config.model
@@ -15,7 +15,7 @@ export function resolveImageInput(config: Config, id: string, codex: Catalog): b
   const input = config.importedModels.find(item => item.id === id)?.input ?? verifiedCapabilities(api, baseUrl, id)?.input ??
     (provider !== 'anthropic' ? codex.find(item => item.id === id)?.input : undefined) ??
     getModels(provider).find(item => item.id === id)?.input
-  return input?.includes('image')
+  return input?.includes('image') ?? true
 }
 
 export function imageInputError(support: false | undefined) {
