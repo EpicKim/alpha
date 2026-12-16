@@ -52,3 +52,17 @@ export interface ComputerUsePermissions {
   granted: boolean
   error?: string
 }
+
+// System authentication UI must stay under the user's control. Applications
+// that can execute commands or expose credentials need fresh consent each turn.
+const systemAuthentication = new Set(['com.apple.securityagent', 'com.apple.loginwindow', 'com.apple.authorizationhost', 'com.apple.coreauthui'])
+const sensitiveDesktopApps = new Set([
+  'com.apple.terminal', 'com.googlecode.iterm2', 'com.mitchellh.ghostty', 'com.apple.scripteditor2',
+  'com.apple.systempreferences', 'com.apple.keychainaccess', 'com.apple.passwords', 'com.1password.1password',
+  'cmd', 'powershell', 'pwsh', 'windowsterminal', 'regedit',
+])
+export function desktopAccessLevel(app: string) {
+  const id = app.toLowerCase().replace(/\.exe$/, '')
+  if (systemAuthentication.has(id)) return 'blocked'
+  return sensitiveDesktopApps.has(id) ? 'once' : 'standard'
+}

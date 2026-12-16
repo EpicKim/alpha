@@ -42,11 +42,14 @@ export async function buildDesktopBinary(name: DesktopBinary, release?: { arch: 
   const { command, inputs, args } = compiler(name, arch)
   const filename = process.platform === 'win32' ? `${name}.exe` : name
   const directory = join(output, `${process.platform}-${arch}`, release ? 'release' : 'dev')
-  const path = join(directory, filename)
-  const stamp = `${path}.sha256`
   const hash = createHash('sha256').update(JSON.stringify([command, args]))
   const contents = await Promise.all(inputs.map(input => readFile(join(sources, input))))
   for (const data of contents) hash.update(data)
+  // ScreenCaptureKit can keep the old helper attached while a turn is running.
+  // Give each macOS development build its own path, including across live edits.
+  const versioned = !release && process.platform === 'darwin' && name === 'desktop-control'
+  const path = join(directory, versioned ? `${filename}-${hash.copy().digest('hex').slice(0, 16)}` : filename)
+  const stamp = `${path}.sha256`
   const digest = async (binary: string) => hash.copy().update(await readFile(binary)).digest('hex')
   if (!release) {
     try {

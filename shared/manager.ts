@@ -78,14 +78,18 @@ export interface ManagerChat extends Omit<ManagerSummary, 'preview' | 'unreadRep
 }
 
 // Background helpers use the same task space as their manager.
-export function latestBrowserCall(chat: ManagerChat) {
+export function activePreviewCall(chat: ManagerChat) {
+  if (chat.status !== 'pending' || !chat.activeAssistantId) return
   let latest: import('./types').AgentActivity | undefined
   for (const message of chat.messages) {
-    for (const source of [message, ...(message.subagents ?? [])]) {
-      for (const entry of source.activities ?? []) {
-        if (entry.tool?.name === 'browser_use' && (entry.tool.state === 'running' || entry.tool.state === 'succeeded')
-          && (!latest || entry.at >= latest.at)) latest = entry
-      }
+    const sources: AgentProgress[] = (message.subagents ?? []).filter(agent => agent.status === 'running')
+    if (message.id === chat.activeAssistantId) sources.unshift(message)
+    for (const source of sources) {
+      const entry = source.activities?.findLast(item => item.tool)
+      const tool = entry?.tool
+      if (!entry || !tool || (tool.state !== 'running' && tool.state !== 'succeeded')) continue
+      if (tool.name !== 'browser_use' && !(tool.name === 'computer_use' && tool.target !== 'apps')) continue
+      if (!latest || entry.at >= latest.at) latest = entry
     }
   }
   return latest?.tool

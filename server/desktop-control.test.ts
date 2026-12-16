@@ -23,7 +23,7 @@ function field(text = 'AXTextField "Title" value="hi" @(10,40 60x20)'): Element 
 
 function reply(n: number, name = app, elements: Element[] = [root(name), save(), field()]): Reply {
   return {
-    frame: { app: name, pid: 17, windowId: 42, x: 12, y: 20, width: 50, height: 40,
+    frame: { app: name, background: false, pid: 17, windowId: 42, x: 12, y: 20, width: 50, height: 40,
       pixelWidth: 100, pixelHeight: 80, capturedAt: n, sha256: String(n).padStart(64, '0') },
     image: `iVBORw0KGgo${n}`,
     elements,
@@ -63,6 +63,20 @@ function viewOf(result: Result) {
 function imageOf(result: Result) {
   return result.content.find(item => item.type === 'image')
 }
+
+test('macOS distinguishes an observed activation from a continuously background result', async t => {
+  const { run, requests } = session(t, { invoke: async request => {
+    const result = reply(1)
+    result.frame!.background = !request.foreground
+    result.sawActivation = request.action === 'open' && !request.foreground
+    return result
+  } })
+  assert.match(textOf(await run(open)), /当前后台，期间曾切到前台/)
+  assert.equal(requests[0].foreground, undefined)
+  assert.doesNotMatch(textOf(await run({ action: 'inspect' })), /曾切到前台/)
+  assert.match(textOf(await run({ ...open, foreground: true })), / · 前台 · /)
+  assert.equal(requests.at(-1)?.foreground, true)
+})
 
 test('open authorizes once and returns the window image with a full accessibility tree', async t => {
   const s = session(t)
@@ -128,12 +142,21 @@ test('inspect returns a stable-id diff and full restores the complete tree', asy
   assert.doesNotMatch(textOf(full), /^ {2}2 AXTextField/m)
 })
 
-test('a no-op observation reports no accessibility change', async t => {
-  const s = session(t)
+test('macOS starts a full tree when a panel opens a document or its app restarts', async t => {
+  const s = session(t, { invoke: async request => {
+    const result = reply(1)
+    if (request.action !== 'open') result.frame!.windowId = 43
+    if (request.action === 'inspect') result.frame!.pid = 18
+    return result
+  } })
   const view = viewOf(await s.run(open))
-  const inspected = await s.run({ action: 'inspect', app, view })
-  assert.match(textOf(inspected), /AX 无变化。/)
-  assert.match(textOf(inspected), /view: \S+/)
+  const clicked = await s.run({ action: 'click', index: 1, view })
+  assert.match(textOf(clicked), /AX（3 个元素/)
+  assert.match(textOf(await s.run({ action: 'inspect' })), /AX（3 个元素/)
+  assert.equal(s.requests[2].frame?.windowId, 43)
+  assert.match(textOf(await s.run({ action: 'inspect' })), /AX 无变化/)
+  await s.run(open)
+  assert.deepEqual(s.requests.at(-1), open)
 })
 
 test('actions map element or pixel targets onto the native protocol', async t => {
@@ -220,11 +243,23 @@ test('both platforms reject invalid gestures before dispatch and preserve Unicod
 test('apps lists running bundle IDs without asking for approval', async t => {
   const s = session(t, { invoke: async request => {
     assert.equal(request.action, 'apps')
-    return { apps: [{ bundleId: 'com.apple.TextEdit', name: 'TextEdit', active: true, windows: 1 }] }
+    return { apps: [
+      { bundleId: 'invalid id', name: 'Invalid', active: false, windows: 0, recent: true },
+      { bundleId: 'com.apple.TextEdit', name: 'TextEdit', active: true, windows: 1 },
+      { bundleId: 'com.example.Editor', name: 'Example\r\n\u202eEditor', active: false, windows: 0 },
+    ] }
   } }, false)
   const result = await s.run({ action: 'apps' })
-  assert.match(textOf(result), /com\.apple\.TextEdit · TextEdit · 1 个窗口 · 前台/)
+  assert.equal(textOf(result), '运行中的应用：\n- com.apple.TextEdit · TextEdit · 1 个窗口 · 前台\n- com.example.Editor · Example Editor · 0 个窗口')
   assert.deepEqual(s.approvals, [])
+})
+
+test('apps labels recent-only results after filtering invalid running entries', async t => {
+  const s = session(t, { invoke: async () => ({ apps: [
+    { bundleId: 'bad id', name: 'Invalid', active: true, windows: 1 },
+    { bundleId: app, name: 'Editor', active: false, windows: 0, recent: true },
+  ] }) })
+  assert.equal(textOf(await s.run({ action: 'apps' })), `最近使用的应用：\n- ${app} · Editor · 最近使用`)
 })
 
 test('permission grant is reported as a retryable state', async t => {
@@ -271,16 +306,44 @@ test('macOS discards the previous view if a new open fails', async t => {
   assert.equal(attempts, 2)
 })
 
-test('only open may start a session and the authorized bundle cannot change', async t => {
+test('macOS reuses only this turn’s authorized app for omitted bundle IDs', async t => {
   const s = session(t)
-  await assert.rejects(s.run({ action: 'inspect', app }), /先 open/)
-  await assert.rejects(s.run({ ...open, app: '../Editor' }), /Bundle ID/)
-  assert.deepEqual(s.approvals, [])
+  await assert.rejects(s.run({ action: 'open' }), /Bundle ID/)
   const view = viewOf(await s.run(open))
-  await assert.rejects(s.run({ ...open, app: other }), /已授权的应用/)
-  await assert.rejects(s.run({ action: 'key', key: 'Return', app: other, view }), /已授权的应用/)
-  assert.deepEqual(s.requests, [open])
+  await assert.rejects(s.run({ action: 'click', app: '', index: 1, view }), /Bundle ID/)
+  const click = { action: 'click', index: 1, view }
+  await s.run(click)
+  await assert.rejects(s.run(click), /截图凭据/)
+  await s.run({ action: 'inspect' })
+  assert.deepEqual(s.requests.map(r => [r.action, r.app]), [['open', app], ['click', app], ['inspect', app]])
   assert.deepEqual(s.approvals, [[app, provider]])
+  s.turn.abort()
+  const next = session(t)
+  await assert.rejects(next.run({ action: 'open' }), /Bundle ID/)
+  assert.deepEqual(next.requests, [])
+})
+
+test('switching apps requires separate approval and invalidates the previous view', async t => {
+  const s = session(t, { authorize: async id => { if (id === 'com.example.Blocked') throw new Error('declined') } })
+  const view = viewOf(await s.run(open))
+  await assert.rejects(s.run({ action: 'key', key: 'Return', app: other, view }), /已授权的应用/)
+  await s.run({ ...open, app: other })
+  await assert.rejects(s.run({ action: 'click', index: 1, view }), /截图凭据/)
+  await s.run(open)
+  await assert.rejects(s.run({ ...open, app: 'com.example.Blocked' }), /declined/)
+  assert.deepEqual(s.requests, [open, { ...open, app: other }, open])
+  assert.deepEqual(s.approvals, [[app, provider], [other, provider], ['com.example.Blocked', provider]])
+})
+
+test('screenshot-only observations invalidate indices until the next full tree', async t => {
+  const s = session(t)
+  const result = await s.run({ ...open, output: 'ax' })
+  assert.equal(imageOf(result), undefined)
+  const screenshot = await s.run({ action: 'inspect', output: 'screenshot' })
+  assert.ok(imageOf(screenshot))
+  assert.doesNotMatch(textOf(screenshot), /AXButton/)
+  await assert.rejects(s.run({ action: 'click', view: viewOf(screenshot), index: 1 }), /索引已失效/)
+  assert.match(textOf(await s.run({ action: 'inspect' })), /AXButton/)
 })
 
 test('parallel attempts are rejected, not queued, and ownership lasts until turn end', async t => {

@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import { dirname, isAbsolute } from 'node:path'
+import { desktopAccessLevel } from '../shared/file-access'
 import type { AccessGrant, FileDecision, FileOperation, FileQuestion, PermissionMode } from '../shared/file-access'
 import { HttpError } from './http'
 
@@ -113,6 +114,8 @@ export function decideFileAccess(chat: string, body: Record<string, unknown>) {
   const choice = body.choice
   if (choice !== 'once' && choice !== 'session' && choice !== 'always' && choice !== 'deny') throw new HttpError(400, '请选择授权方式。')
   if (choice === 'session' && item.question.operation !== 'desktop_access') throw new HttpError(400, '只有桌面应用可授予本会话权限。')
+  if (item.question.operation === 'desktop_access' && desktopAccessLevel(item.question.target) !== 'standard' &&
+      (choice === 'always' || choice === 'session')) throw new HttpError(400, '该应用仅支持单次授权。')
   if (choice === 'always') {
     const question = item.question
     if (question.operation === 'desktop_access') {
@@ -156,7 +159,9 @@ export async function requestDesktopAccess(app: string, provider: string, signal
   if (!app.trim() || !provider.trim()) throw new Error('桌面授权需要应用名称和模型提供商。')
   const signalWithTurn = AbortSignal.any([scope.signal, signal])
   signalWithTurn.throwIfAborted()
-  if (grants.has(desktopGrantKey(app)) || desktopSessions.has(app)) return
+  const level = desktopAccessLevel(app)
+  if (level === 'blocked') throw new Error('无法操作系统身份验证窗口。')
+  if (level === 'standard' && (grants.has(desktopGrantKey(app)) || desktopSessions.has(app))) return
   return promptForAccess(scope.chat, { id: randomUUID(), requestId: scope.requestId, operation: 'desktop_access', target: app, provider },
     signalWithTurn)
 }

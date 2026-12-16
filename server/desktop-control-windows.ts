@@ -1,3 +1,4 @@
+import { previewPublisher } from './desktop-preview'
 import { imageInputError } from './model-input.js'
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
@@ -128,6 +129,7 @@ function inputRequest(input: Input, frame: Frame): Request {
 }
 
 type Deps = {
+  chatId?: string
   authorize?: typeof requestDesktopAccess
   invoke?: (request: Request, signal: AbortSignal) => Promise<Reply>
   overlay?: () => ReturnType<typeof startOverlay>
@@ -140,6 +142,7 @@ let closingOverlay: Promise<void> | undefined
 export function createWindowsDesktopTools(provider: string, supportsImages: boolean | undefined, turn: AbortSignal, deps: Deps = {}): PromptTool[] {
   const authorize = deps.authorize ?? requestDesktopAccess
   const run = deps.invoke ?? nativeDesktopHelper<Request, Reply>(turn, 6 * 1024 * 1024)
+  const preview = previewPublisher(deps.chatId, turn)
   const text = instructions
   const session = Symbol(), release = () => { if (owner === session) owner = undefined }
   let app: string | undefined, last: { view: string; frame: Frame } | undefined
@@ -180,6 +183,7 @@ export function createWindowsDesktopTools(provider: string, supportsImages: bool
         }
         // Even a failed action could have posted input; discard the frame before dispatch.
         last = undefined
+        preview.clear()
         signal.throwIfAborted()
         await overlay?.prepareCapture()
         signal.throwIfAborted()
@@ -201,6 +205,7 @@ export function createWindowsDesktopTools(provider: string, supportsImages: bool
         } else {
           overlay?.write(`display ${Math.round(frame.x + frame.width / 2)} ${Math.round(frame.y + frame.height / 2)}`)
         }
+        preview.publish(_id, image)
         last = { view: randomUUID(), frame }
         const title = `${app} · 窗口 ${frame.windowId} · ${frame.pixelWidth} × ${frame.pixelHeight} px`
         return { content: [{ type: 'text', text: `${title}\nview: ${last.view}\n请基于此图判断实际结果。` }, { type: 'image', data: image, mimeType: 'image/png' }], details: { resultSummary: title } }
@@ -208,7 +213,7 @@ export function createWindowsDesktopTools(provider: string, supportsImages: bool
         if (!signal.aborted) overlay?.write('resume')
         throw error
       } finally {
-        if (signal.aborted) { stopOverlay(); canceled = true; last = undefined; release() }
+        if (signal.aborted) { preview.clear(); stopOverlay(); canceled = true; last = undefined; release() }
         busy = false
       }
     },
