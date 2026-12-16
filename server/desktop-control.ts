@@ -53,7 +53,8 @@ type Frame = { background: boolean; app: string; pid: number; windowId: number; 
 type Element = { id: number; key: string; depth: number; text: string }
 type AppInfo = { recent?: boolean; bundleId: string; name: string; active: boolean; windows: number }
 type Request = {
-  action: Action | 'resolve' | 'preview'
+  action: Action | 'resolve' | 'preview' | 'pressMenu'
+  menuToken?: string
   foreground?: boolean
   secondaryAction?: string
   prefix?: string
@@ -74,7 +75,8 @@ type Request = {
   holdMs?: number
   previous?: { key: string; id: number }[]
 }
-type Reply = { sawActivation?: boolean; bundleId?: string; frame?: Frame; image?: string; elements?: Element[]; truncated?: boolean; apps?: AppInfo[] }
+type MenuCommand = { pid: number; token: string; title: string; background: boolean }
+type Reply = { menu?: MenuCommand; sawActivation?: boolean; bundleId?: string; frame?: Frame; image?: string; elements?: Element[]; truncated?: boolean; apps?: AppInfo[] }
 type Observation = { view: string; frame: Frame; elements: Map<number, Element> }
 
 // The window indicator is decoration: it never carries input, so a failed start or an
@@ -166,7 +168,6 @@ function renderAx(elements: Element[], previous: Element[] | undefined, full: bo
 
 function buildRequest(input: Input, app: string, observed?: Observation) {
   const request: Request = { action: input.action, app }
-  if (input.foreground) request.foreground = true
   if (observed && input.action !== 'open') {
     request.frame = observed.frame
     request.previous = [...observed.elements.values()].map(e => ({ key: e.key, id: e.id }))
@@ -233,6 +234,19 @@ function buildRequest(input: Input, app: string, observed?: Observation) {
   return request
 }
 
+function menuRequest(input: Input, app: string, menuToken: string): Request {
+  if (input.view !== menuToken) throw new Error('菜单凭据已失效，请重新 inspect。')
+  const click = input.action === 'click' && input.index === 0 && input.x === undefined && input.y === undefined &&
+    (input.button ?? 'left') === 'left' && (input.count ?? 1) === 1 && !input.modifier
+  const shortcut = input.action === 'key' && /^(cmd|super)\+n$/i.test(input.key ?? '') && (input.index ?? 0) === 0
+  if ((!click && !shortcut) || input.holdMs !== undefined) throw new Error('当前没有窗口，仅可单击已列出的菜单项。')
+  return { action: 'pressMenu', app, menuToken }
+}
+
+function appState(background: boolean, sawActivation?: boolean) {
+  return !background ? '前台' : sawActivation ? '当前后台，期间曾切到前台' : '后台'
+}
+
 type Readback = Required<Pick<Reply, 'frame' | 'image' | 'elements'>> & Pick<Reply, 'truncated' | 'sawActivation'>
 
 async function executeSteps(requests: Request[], app: string, observed: Observation | undefined,
@@ -259,6 +273,14 @@ async function executeSteps(requests: Request[], app: string, observed: Observat
       signal.throwIfAborted()
       const reply = await run(request, signal)
       signal.throwIfAborted()
+      if (reply.menu && (request.action === 'open' || request.action === 'inspect')) {
+        const { pid, title, token, background } = reply.menu
+        if (reply.frame || !Number.isInteger(pid) || pid <= 0 || pid > 0x7fffffff || typeof background !== 'boolean' ||
+            typeof title !== 'string' || !title.trim() || title.length > 512 || typeof token !== 'string' || !/^[\w-]{1,128}$/.test(token)) {
+          throw new Error('无效的菜单回执，请重新 inspect。')
+        }
+        return { menu: reply.menu, sawActivation: reply.sawActivation === true }
+      }
       if (!validFrame(reply.frame, app)) throw new Error('未收到目标窗口的有效截图，请重新 inspect。')
       if (typeof reply.image !== 'string' || !reply.image.startsWith('iVBORw0KGgo')) throw new Error('未收到目标窗口的有效 PNG，请重新 inspect。')
       if (!validElements(reply.elements)) throw new Error('未收到目标窗口的有效无障碍树，请重新 inspect。')
@@ -296,12 +318,14 @@ function createMacDesktopTools(provider: string, supportsImages: boolean | undef
   // terminate the worker that is about to perform the next action.
   let capturing: Promise<string | undefined> | undefined
   const session = Symbol(), release = () => { if (owner === session) owner = undefined }
-  let app: string | undefined, last: Observation | undefined
+  let app: string | undefined, last: Observation | undefined, menuToken: string | undefined
+  let foregroundPid: number | undefined
   let busy = false, denied = false, canceled = false
   let overlay: ReturnType<typeof startOverlay> | undefined
   const stopOverlay = () => { if (overlay) { closingOverlay = overlay.end(); overlay = undefined } }
   function cancel() {
     canceled = true
+    menuToken = undefined
     last = undefined
     preview.clear()
     stopOverlay()
@@ -373,6 +397,8 @@ function createMacDesktopTools(provider: string, supportsImages: boolean | undef
         if (input.action === 'open') {
           const priorApp = app
           app = undefined
+          foregroundPid = undefined
+          menuToken = undefined
           last = undefined
           preview.clear()
           owner = session
@@ -398,6 +424,7 @@ function createMacDesktopTools(provider: string, supportsImages: boolean | undef
         const steps = input.action === 'batch' ? input.steps : [input]
         if (!steps?.length || steps.length > 8) throw new Error('batch 需要 1 至 8 个操作。')
         const requests = steps.map((step, i) => {
+          if (menuToken && input.action !== 'inspect') return menuRequest(input, bundle, menuToken)
           if (input.action !== 'batch') return buildRequest(input, bundle, observed)
           if (!inputs.some(action => action === step.action) || (i > 0 && step.index === undefined)) {
             throw new Error('批量操作仅支持当前窗口输入，后续操作须指定元素索引。')
@@ -405,12 +432,35 @@ function createMacDesktopTools(provider: string, supportsImages: boolean | undef
           validateGesture(step, modifiers)
           return buildRequest({ ...step, view: input.view }, bundle, observed)
         })
+        // Only a successful foreground open grants global input to that process.
+        // An inspect can refresh the observation but cannot grant this mode.
+        const openingInFront = input.action === 'open' && input.foreground === true
+        if (openingInFront || foregroundPid !== undefined) {
+          for (const request of requests) request.foreground = true
+        }
         // A failed refresh, activation or input leaves no verified observation.
+        menuToken = undefined
         last = undefined
         signal.throwIfAborted()
         preview.clear()
         const reply = await executeSteps(requests, app, observed, run, signal)
         signal.throwIfAborted()
+        const target = 'menu' in reply ? reply.menu : reply.frame
+        if (foregroundPid !== target.pid) foregroundPid = undefined
+        if ('menu' in reply) {
+          stopOverlay()
+          if (input.output === 'screenshot') throw new Error('没有可截图的窗口，请用 inspect 查看可用的菜单项。')
+        }
+        if (openingInFront) {
+          if (target.background) throw new Error('目标应用未切到前台，请重新 inspect。')
+          foregroundPid = target.pid
+        }
+        if ('menu' in reply) {
+          menuToken = reply.menu.token
+          const title = `${app} · ${appState(reply.menu.background, reply.sawActivation)} · 无窗口`
+          const text = `${title}\nview: ${menuToken}\nAX 菜单：\n0 AXMenuItem ${JSON.stringify(reply.menu.title)} ⌘N [AXPress]`
+          return { content: [{ type: 'text', text }], details: { resultSummary: title } }
+        }
         const frame = reply.frame
         preview.publish(_id, async signal => {
           if (signal.aborted || busy || last?.frame !== frame) return
@@ -430,7 +480,7 @@ function createMacDesktopTools(provider: string, supportsImages: boolean | undef
         const full = !observed?.elements.size || input.action === 'open' || (input.action === 'inspect' && !!input.full)
         const previous = sameWindow && !full ? [...observed.elements.values()] : undefined
         const ax = input.output === 'screenshot' ? '' : renderAx(reply.elements, previous, full, !!reply.truncated)
-        const state = !frame.background ? '前台' : reply.sawActivation ? '当前后台，期间曾切到前台' : '后台'
+        const state = appState(frame.background, reply.sawActivation)
         const title = `${app} · ${state} · 窗口 ${frame.windowId} · ${frame.pixelWidth} × ${frame.pixelHeight} px`
         return {
           content: [

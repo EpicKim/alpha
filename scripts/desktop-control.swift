@@ -1,8 +1,9 @@
 // Serial UTF-8 JSON lines on stdin and stdout, one process per turn.
 // Requires macOS 14.2+ and a logged-in, unlocked GUI session.
 //
-// Observation model: every open/inspect/action reply carries one window PNG and the
-// accessibility tree of the same window. Element indices are scoped to that reply;
+// Observation model: window replies carry one window PNG and the
+// accessibility tree of the same window. With no windows, only a verified ⌘N
+// menu item can be offered instead. Element indices are scoped to that reply;
 // callers must re-observe after an action instead of reusing an older index.
 // click/scroll/drag coordinates are PNG pixels from the image's top left.
 // frame.x/y/width/height are Quartz global points (top-left origin), not Cocoa points.
@@ -34,7 +35,7 @@ import UniformTypeIdentifiers
 
 enum Action: String, Decodable {
     case apps, open, inspect, move, click, type, key, scroll, drag, set, paste
-    case resolve, preview, selectText, performSecondaryAction
+    case resolve, preview, pressMenu, selectText, performSecondaryAction
     var observes: Bool { self == .open || self == .inspect }
 }
 enum Direction: String, Decodable { case up, down, left, right }
@@ -95,17 +96,19 @@ struct Request: Decodable {
     let modifier: Modifier?
     let previous: [Previous]?
     let foreground: Bool?
+    let menuToken: String?
     let secondaryAction, prefix, suffix, selection, format: String?
 
     enum CodingKeys: String, CodingKey {
         case action, app, frame, target, x, y, toX, toY, text, direction, pages, count, holdMs, button, modifier, previous
-        case foreground, secondaryAction, prefix, suffix, selection, format
+        case foreground, menuToken, secondaryAction, prefix, suffix, selection, format
         case keySpec = "key"
     }
 }
 struct Element: Encodable { let id: Int, key: String, depth: Int, text: String }
 struct AppInfo: Encodable { let bundleId, name: String; let active: Bool; let windows: Int; var recent = false }
 struct Reply: Encodable {
+    var menu: MenuCommand? = nil
     var sawActivation: Bool? = nil
     var frame: Frame? = nil
     var image: Data? = nil // JSONEncoder encodes Data as base64
@@ -213,6 +216,8 @@ func request(_ line: String) throws -> Request {
             throw Failure("paste 需要非空、不含 NUL、至多 65536 字节的 text。", code: "invalid_request")
         }
         if r.x != nil || r.y != nil || r.toX != nil || r.toY != nil || r.keySpec != nil { throw Failure("paste 参数无效。", code: "invalid_request") }
+    case .pressMenu:
+        guard r.menuToken != nil, r.frame == nil else { throw stale }
     case .preview:
         guard r.frame?.app == app else { throw stale }
     case .performSecondaryAction, .selectText:
@@ -250,8 +255,83 @@ func selected(_ list: [Window], _ app: NSRunningApplication) throws -> Window {
     }
     return w
 }
+// Do not reopen a running app or send a blind shortcut when it has no
+// windows. Offer the actual command, including its localized title, for a
+// separate indexed click. A minimized or off-Space document is not "empty".
+struct MenuCommand: Encodable {
+    let token = UUID().uuidString
+    let pid: pid_t
+    let title: String
+    let background: Bool
+}
+@MainActor struct MenuTarget {
+    static var baseline: MenuTarget?
+    let command: MenuCommand
+    let item: AXUIElement
+    let capturedAt = nowMS()
+
+    private static func isCommandN(_ item: AXUIElement) -> Bool {
+        string(optionalAttribute(item, kAXMenuItemCmdCharAttribute))?.uppercased() == "N" &&
+            (optionalAttribute(item, kAXMenuItemCmdModifiersAttribute) as? NSNumber)?.intValue == 0
+    }
+
+    static func observe(_ app: NSRunningApplication) throws -> MenuTarget? {
+        let pid = app.processIdentifier
+        let ax = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(ax, 0.5)
+        guard !app.isHidden, !app.isTerminated,
+              let existing = optionalAttribute(ax, kAXWindowsAttribute) as? [AXUIElement], existing.isEmpty,
+              let bar = try? element(ax, kAXMenuBarAttribute) else { return nil }
+        func children(_ parent: AXUIElement) -> [AXUIElement] {
+            optionalAttribute(parent, kAXChildrenAttribute) as? [AXUIElement] ?? []
+        }
+        let deadline = ProcessInfo.processInfo.systemUptime + 1.5
+        let groups = children(bar)
+        guard groups.count <= 32 else { return nil }
+        var candidate: AXUIElement?
+        for group in groups {
+            try checkConnected()
+            guard ProcessInfo.processInfo.systemUptime < deadline else { return nil }
+            guard let menu = children(group).first else { continue }
+            let items = children(menu)
+            guard items.count <= 100 else { return nil }
+            for item in items {
+                try checkConnected()
+                guard ProcessInfo.processInfo.systemUptime < deadline else { return nil }
+                guard isCommandN(item), bool(optionalAttribute(item, kAXEnabledAttribute)) == true else { continue }
+                guard candidate == nil else { return nil }
+                candidate = item
+            }
+        }
+        // Recheck the command after scanning the other menus, then the
+        // window list: a document might have opened during the AX calls.
+        var owner: pid_t = 0
+        guard let item = candidate, AXUIElementGetPid(item, &owner) == .success, owner == pid,
+              string(optionalAttribute(item, kAXRoleAttribute)) == kAXMenuItemRole, supports(item, kAXPressAction),
+              isCommandN(item), bool(optionalAttribute(item, kAXEnabledAttribute)) == true,
+              let title = string(optionalAttribute(item, kAXTitleAttribute)), !title.isEmpty,
+              let latest = optionalAttribute(ax, kAXWindowsAttribute) as? [AXUIElement], latest.isEmpty,
+              try !windows().contains(where: { $0.pid == pid && $0.layer == 0 }),
+              let front = NSWorkspace.shared.frontmostApplication, !app.isTerminated, !app.isHidden,
+              (front.processIdentifier == pid) == app.isActive else { return nil }
+        return MenuTarget(command: MenuCommand(pid: pid, title: title, background: !app.isActive), item: item)
+    }
+
+    func press(_ app: NSRunningApplication, posted: inout Bool) throws {
+        guard app.processIdentifier == command.pid, let current = try Self.observe(app),
+              current.command.title == command.title, current.command.background == command.background,
+              CFEqual(item, current.item), !app.isHidden, !app.isTerminated,
+              (0...60_000).contains(nowMS() - capturedAt) else { throw stale }
+        try checkReadyForInput(background: command.background)
+        guard !IsSecureEventInputEnabled() else { throw focus }
+        let status = AXUIElementPerformAction(current.item, kAXPressAction as CFString)
+        posted = status == .success || status == .cannotComplete
+        guard status == .success else { throw Failure("无法确认菜单操作结果，请重新 inspect。", code: "input_failed") }
+    }
+}
+
 @available(macOS 14.2, *)
-@MainActor func application(_ r: Request, _ protection: BackgroundFocus?) async throws -> NSRunningApplication {
+@MainActor func application(_ r: Request, _ protection: BackgroundFocus?) async throws -> (NSRunningApplication, MenuTarget?) {
     guard let bundleId = r.app else { throw Failure("缺少应用 bundle ID。", code: "invalid_request") }
     let ws = NSWorkspace.shared
     let apps = NSRunningApplication.runningApplications(withBundleIdentifier: bundleId).filter { !$0.isTerminated }
@@ -268,6 +348,9 @@ func selected(_ list: [Window], _ app: NSRunningApplication) throws -> Window {
         }
         let config = NSWorkspace.OpenConfiguration()
         config.activates = r.foreground == true
+        config.promptsUserIfNeeded = r.foreground == true
+        try checkConnected()
+        try requireUnlocked()
         do { app = try await ws.openApplication(at: url, configuration: config) }
         catch { throw Failure("无法启动目标应用；请先手动启动并打开一个普通窗口。", code: "app_not_found") }
     }
@@ -275,19 +358,32 @@ func selected(_ list: [Window], _ app: NSRunningApplication) throws -> Window {
     protection?.bind(app)
     if r.action == .open {
         if r.foreground == true && ws.frontmostApplication?.processIdentifier != app.processIdentifier {
+            try checkConnected()
+            try requireUnlocked()
             guard app.activate(options: []) else { throw Failure("系统拒绝激活应用；请手动前置后重试。", code: "focus_changed") }
         }
-        for _ in 0..<30 {
+        for i in 0..<30 {
             try checkConnected()
             try requireUnlocked()
             protection?.check()
-            if r.foreground != true || ws.frontmostApplication?.processIdentifier == app.processIdentifier,
-               (try? selected(windows(), app)) != nil { return app }
+            if r.foreground != true || ws.frontmostApplication?.processIdentifier == app.processIdentifier {
+                if (try? selected(windows(), app)) != nil { return (app, nil) }
+                // Allow cold launches to finish restoring their own windows first.
+                if (i == (apps.isEmpty ? 8 : 2) || i == 29), app.isFinishedLaunching,
+                   let menu = try MenuTarget.observe(app), protection == nil || menu.command.background {
+                    return (app, menu)
+                }
+            }
             try await Task.sleep(nanoseconds: 100_000_000)
         }
-        throw Failure("没有可用窗口；请打开或还原窗口后重新 inspect。", code: "no_window")
+        let state = app.isActive ? "前台" : protection?.sawActivation == true ? "当前后台，期间曾切到前台" : "后台"
+        let reason = app.isHidden ? "应用已隐藏" : "没有可用窗口或可操作的 ⌘N 菜单项"
+        throw Failure("\(state) · \(reason)；请打开或还原窗口后重新 inspect。", code: "no_window")
     }
-    return app
+    if r.action == .inspect, (try? selected(windows(), app)) == nil {
+        return (app, try MenuTarget.observe(app))
+    }
+    return (app, nil)
 }
 
 @available(macOS 14.2, *)
@@ -794,13 +890,13 @@ func isAncestor(_ ancestor: AXUIElement, of node: AXUIElement) -> Bool {
     // A password field may have enabled secure input while AX was answering.
     guard !IsSecureEventInputEnabled() else { throw Failure("安全输入已启用；请退出密码输入界面后重试。", code: "secure_input") }
     try fresh(f)
-    try checkReadyForInput(f)
+    try checkReadyForInput(background: f.background)
 }
 
-func checkReadyForInput(_ frame: Frame) throws {
+func checkReadyForInput(background: Bool) throws {
     try checkConnected()
     try requireUnlocked()
-    if frame.background { return }
+    if background { return }
     let held = CGEventSource.flagsState(.combinedSessionState)
     guard held.intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift, .maskSecondaryFn]).isEmpty,
           !Button.allCases.contains(where: { CGEventSource.buttonState(.combinedSessionState, button: $0.number) }) else {
@@ -843,13 +939,11 @@ private func setWindowLocation(_ event: CGEvent, _ location: CGPoint)
 // AppKit routes mouse events by NSEvent.windowNumber. The two public hit
 // test fields alone leave that number zero for process-directed events.
 func postToWindow(_ event: CGEvent, _ f: Frame) {
-    if f.background {
-        setWindowLocation(event, CGPoint(x: event.location.x - f.x, y: event.location.y - f.y))
-        let number = Int64(f.windowId)
-        event.setIntegerValueField(CGEventField(rawValue: 51)!, value: number)
-        event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: number)
-        event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: number)
-    }
+    setWindowLocation(event, CGPoint(x: event.location.x - f.x, y: event.location.y - f.y))
+    let number = Int64(f.windowId)
+    event.setIntegerValueField(CGEventField(rawValue: 51)!, value: number)
+    event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: number)
+    event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: number)
     event.postToPid(f.pid)
 }
 
@@ -859,8 +953,11 @@ func postToWindow(_ event: CGEvent, _ f: Frame) {
     guard let src = CGEventSource(stateID: .privateState) else { throw Failure("无法创建输入源；请检查辅助功能权限。", code: "input_failed") }
     let button = r.button ?? .left
     var focusedElement: AXUIElement?
+    // A frontmost snapshot (including after inspect) is not consent to
+    // drive the system pointer. Directed events require stable window bounds.
+    let directed = f.background || r.foreground != true
     func send(_ event: CGEvent) {
-        if f.background {
+        if directed {
             postToWindow(event, f)
         } else {
             event.post(tap: .cghidEventTap)
@@ -900,7 +997,7 @@ func postToWindow(_ event: CGEvent, _ f: Frame) {
         if let end {
             for i in 1...14 {
                 usleep(12_000)
-                try checkActive(app, f, requireBounds: f.background)
+                try checkActive(app, f, requireBounds: directed)
                 let t = Double(i) / 14
                 let next = CGPoint(x: p.x + (end.x - p.x) * t, y: p.y + (end.y - p.y) * t)
                 let screen = NSPoint(x: next.x, y: CGDisplayBounds(CGMainDisplayID()).height - next.y)
@@ -972,7 +1069,7 @@ func postToWindow(_ event: CGEvent, _ f: Frame) {
             }
             guard !IsSecureEventInputEnabled() else { throw focus }
             try fresh(f)
-            try checkReadyForInput(f)
+            try checkReadyForInput(background: f.background)
             remaining -= 1
         } else {
             try checkInput(app, f, nil, expected: expected, focusedElement: &focusedElement)
@@ -1008,7 +1105,7 @@ func postToWindow(_ event: CGEvent, _ f: Frame) {
         event.location = p
         event.flags = modifier?.flag ?? []
         try checkInput(app, f, p, expected: expected, focusedElement: &focusedElement)
-        postToWindow(event, f)
+        if f.background { postToWindow(event, f) } else { event.postToPid(f.pid) }
         posted = true
         if i + 1 < chunks { usleep(6_000) }
     }
@@ -1088,7 +1185,7 @@ func restorePasteboard(_ saved: [[NSPasteboard.PasteboardType: Data]]) {
     init?(_ request: Request, bundle: String) {
         let opening = request.action == .open && request.foreground != true
         let acting = !request.action.observes && request.action != .preview && request.frame?.background == true
-        guard opening || acting, let front = NSWorkspace.shared.frontmostApplication,
+        guard opening || acting || request.action == .pressMenu, let front = NSWorkspace.shared.frontmostApplication,
               front.bundleIdentifier != bundle else { return nil }
         self.original = front
         self.bundle = bundle
@@ -1311,6 +1408,7 @@ func write(_ reply: Reply) throws {
         try write(reply)
         return
     }
+    if r.action == .open { try checkConnected() }
     // Request TCC access only after Alpha has obtained explicit consent. These
     // calls also make the responsible terminal/launcher appear in Settings.
     if !CGPreflightScreenCaptureAccess() {
@@ -1329,7 +1427,17 @@ func write(_ reply: Reply) throws {
     guard let bundle = r.app else { throw Failure("缺少应用 bundle ID。", code: "invalid_request") }
     let protection = BackgroundFocus(r, bundle: bundle)
     defer { protection?.finish() }
-    let app = try await application(r, protection)
+    let pendingMenu = MenuTarget.baseline
+    MenuTarget.baseline = nil
+    let (app, menu) = try await application(r, protection)
+    if let menu {
+        try checkConnected()
+        try requireUnlocked()
+        Observation.baseline = nil
+        try write(Reply(menu: menu.command, sawActivation: protection?.sawActivation))
+        MenuTarget.baseline = menu
+        return
+    }
     // An explicit inspect can start a new observation after an app restart.
     // Live previews and inputs remain pinned to the original process.
     let priorFrame = r.action == .inspect && r.frame?.pid != app.processIdentifier ? nil : r.frame
@@ -1350,7 +1458,10 @@ func write(_ reply: Reply) throws {
     Observation.baseline = nil
     var posted = false
     do {
-        if !r.action.observes {
+        if r.action == .pressMenu {
+            guard let pendingMenu, pendingMenu.command.token == r.menuToken else { throw stale }
+            try pendingMenu.press(app, posted: &posted)
+        } else if !r.action.observes {
             guard let f = r.frame, app.processIdentifier == f.pid else { throw stale }
             // A system notification can briefly take focus after a window
             // capture. Wait passively before checking pixels or posting input.
@@ -1428,7 +1539,7 @@ func write(_ reply: Reply) throws {
             func checkTarget() throws {
                 try fresh(f)
                 try checkActive(app, f, requireBounds: true)
-                try checkReadyForInput(f)
+                try checkReadyForInput(background: f.background)
             }
             func focusTarget() throws {
                 guard let targetElement else { return }
@@ -1550,7 +1661,7 @@ func write(_ reply: Reply) throws {
                 defer { if board.changeCount == ownChange { restorePasteboard(saved) } }
                 try postKey(app, f, parseKey("super+v"), expected: targetElement, pasteboardChange: ownChange, posted: &posted)
                 try await Task.sleep(nanoseconds: 400_000_000)
-            case .apps, .open, .inspect, .resolve, .preview:
+            case .apps, .open, .inspect, .resolve, .preview, .pressMenu:
                 throw Failure("不是输入操作。", code: "invalid_request")
             }
             try checkConnected()

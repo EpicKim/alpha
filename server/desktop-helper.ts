@@ -85,8 +85,10 @@ export function desktopHelper<Request extends { action: string }, Reply>(turn: A
       if (signal !== turn) signal.addEventListener('abort', onAbort, { once: true })
       try {
         return await new Promise<Reply>((resolve, reject) => {
-          // Even a tap can be interrupted between its down and up events.
-          const needsCleanup = ['click', 'key', 'drag', 'type', 'scroll', 'paste'].includes(request.action)
+          // Let macOS finish its focus guard on launch or menu activation,
+          // just as a tap must release a held key or button before exit.
+          const needsCleanup = ['click', 'key', 'drag', 'type', 'scroll', 'paste', 'pressMenu'].includes(request.action) ||
+            (process.platform === 'darwin' && request.action === 'open')
           pending = { resolve, reject, needsCleanup }
           try { child.stdin.write(data) } catch { disconnected() }
         })

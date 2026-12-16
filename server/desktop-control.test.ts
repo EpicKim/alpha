@@ -78,6 +78,71 @@ test('macOS distinguishes an observed activation from a continuously background 
   assert.equal(requests.at(-1)?.foreground, true)
 })
 
+test('macOS offers a windowless app’s menu without sending input and consumes it only once', async t => {
+  let serial = 0
+  const { run, requests } = session(t, { invoke: async request => {
+    if (request.action === 'open' || request.action === 'inspect') {
+      return { menu: { pid: 17, title: '新建', background: true, token: `menu-${++serial}` } }
+    }
+    const window = reply(1)
+    window.frame!.background = true
+    return window
+  } })
+  const opened = await run({ ...open, foreground: false })
+  assert.match(textOf(opened), /后台 · 无窗口[\s\S]*0 AXMenuItem "新建"/)
+  assert.equal(imageOf(opened), undefined)
+  const click = { action: 'click', index: 0, view: viewOf(opened) }
+  await assert.rejects(run({ ...click, count: 2 }), /菜单项/)
+  await assert.rejects(run({ action: 'key', key: 'Return', view: click.view }), /菜单项/)
+  const view = viewOf(await run({ action: 'inspect' }))
+  await assert.rejects(run(click), /凭据/)
+  const doc = await run({ ...click, view })
+  assert.match(textOf(doc), /后台 · 窗口 42/)
+  assert.ok(imageOf(doc))
+  await assert.rejects(run({ ...click, view }), /凭据/)
+  assert.deepEqual(requests, [open, { action: 'inspect', app }, { action: 'pressMenu', app, menuToken: view }])
+})
+
+test('macOS screenshot-only mode never grants a windowless menu action', async t => {
+  const { run, requests } = session(t, { invoke: async () => ({
+    menu: { pid: 17, title: '新建', background: true, token: `menu-${requests.length}` },
+  }) })
+  const view = viewOf(await run(open))
+  await assert.rejects(run({ action: 'inspect', output: 'screenshot' }), /没有可截图的窗口/)
+  await assert.rejects(run({ action: 'click', index: 0, view }), /凭据/)
+  await assert.rejects(run({ action: 'key', key: 'cmd+n', view: 'menu-2' }), /凭据/)
+  assert.equal(requests.length, 2)
+})
+
+test('macOS keeps the explicit input mode across inspect and resets it on each open', async t => {
+  const { run, requests } = session(t)
+  for (const input of [{ ...open, foreground: true }, open]) {
+    await run(input)
+    const view = viewOf(await run({ action: 'inspect' })) // target is already frontmost
+    await run({ action: 'click', view, x: 5, y: 10 })
+  }
+  assert.deepEqual(requests.map(r => r.foreground), [true, true, true, undefined, undefined, undefined])
+})
+
+test('macOS a failed foreground open or a restarted app cannot grant global pointer input', async t => {
+  let pid = 17
+  const { run, requests } = session(t, { invoke: async request => {
+    if (request.action === 'open' && pid === 17) throw new Error('activation failed')
+    const result = reply(1)
+    result.frame!.pid = pid
+    return result
+  } })
+  const front = { ...open, foreground: true }
+  await assert.rejects(run(front), /activation failed/)
+  for (const next of [18, 19]) {
+    pid = next
+    const view = viewOf(await run({ action: 'inspect' }))
+    await run({ action: 'click', x: 5, y: 10, view })
+    assert.equal(requests.at(-1)?.foreground, undefined)
+    if (pid === 18) await run(front)
+  }
+})
+
 test('open authorizes once and returns the window image with a full accessibility tree', async t => {
   const s = session(t)
   const first = await s.run(open)
