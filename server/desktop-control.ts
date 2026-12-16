@@ -4,6 +4,8 @@ import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import type { PromptTool } from './tool-prompt'
 import { StringEnum, Type, type Static } from '@mariozechner/pi-ai'
+import { expandShiftedKey, pointerParameters, validateGesture } from './desktop-input'
+import { desktopHelper } from './desktop-helper'
 import { requestDesktopAccess } from './file-access'
 import { createWindowsDesktopTools } from './desktop-control-windows'
 
@@ -11,7 +13,8 @@ import { createWindowsDesktopTools } from './desktop-control-windows'
 // accessibility tree scoped to a view token; input must cite the latest view.
 // Coordinates are screenshot pixels, and element indices resolve to stable AX keys,
 // so a stale index fails instead of clicking whatever moved into its place.
-const actions = ['apps', 'open', 'inspect', 'click', 'type', 'key', 'scroll', 'drag', 'set', 'paste'] as const
+const modifiers = ['ctrl', 'shift', 'alt', 'cmd'] as const
+const actions = ['apps', 'open', 'inspect', 'move', 'click', 'type', 'key', 'scroll', 'drag', 'set', 'paste'] as const
 const macParameters = Type.Object({
   action: StringEnum(actions, { description: 'apps lists running bundle IDs. open activates and captures (asks the user). inspect re-observes. Everything else acts on the latest observation.' }),
   app: Type.Optional(Type.String({ description: 'Bundle ID of the app named by the user (TextEdit: com.apple.TextEdit). One app per turn. Not needed for apps.', maxLength: 255 })),
@@ -21,11 +24,12 @@ const macParameters = Type.Object({
   y: Type.Optional(Type.Integer({ minimum: 0, maximum: 8192, description: 'Screenshot pixel Y from the image top-left. Fallback when accessibility actions fail.' })),
   toX: Type.Optional(Type.Integer({ minimum: 0, maximum: 8192, description: 'Drag end X in screenshot pixels.' })),
   toY: Type.Optional(Type.Integer({ minimum: 0, maximum: 8192, description: 'Drag end Y in screenshot pixels.' })),
+  ...pointerParameters,
+  modifier: Type.Optional(StringEnum(modifiers, { description: 'Modifier held during a click, drag or scroll.' })),
   text: Type.Optional(Type.String({ maxLength: 65_536, description: 'Text to type, paste, or set on an accessibility element.' })),
   key: Type.Optional(Type.String({ maxLength: 128, description: 'Key or combination: Return, Tab, Escape, Up, a, super+c, shift+Tab, F5.' })),
   direction: Type.Optional(StringEnum(['up', 'down', 'left', 'right'] as const, { description: 'Scroll direction.' })),
   pages: Type.Optional(Type.Number({ minimum: 0.05, maximum: 20, description: 'Scroll distance in pages; decimals allowed. Default 1.' })),
-  count: Type.Optional(Type.Integer({ minimum: 1, maximum: 2, description: 'Click count; 2 double-clicks. Default 1.' })),
   full: Type.Optional(Type.Boolean({ description: 'For inspect, return the complete accessibility tree instead of a diff.' })),
 })
 
@@ -45,6 +49,9 @@ type Request = {
   direction?: 'up' | 'down' | 'left' | 'right'
   pages?: number
   count?: number
+  button?: Input['button']
+  modifier?: Input['modifier']
+  holdMs?: number
   previous?: { key: string; id: number }[]
 }
 type Reply = { frame?: Frame; image?: string; elements?: Element[]; truncated?: boolean; apps?: AppInfo[] }
@@ -52,55 +59,7 @@ type Observation = { view: string; frame: Frame; elements: Map<number, Element> 
 
 const swift = fileURLToPath(new URL('../scripts/desktop-control.swift', import.meta.url))
 const overlayScript = fileURLToPath(new URL('../scripts/desktop-overlay.swift', import.meta.url))
-const inputActions = new Set<Action>(['click', 'type', 'key', 'scroll', 'drag', 'set', 'paste'])
-
-function desktopError(stderr: string) {
-  const line = stderr.trim().split('\n').filter(Boolean).at(-1)
-  if (!line) return
-  try {
-    const parsed = JSON.parse(line) as { error?: { code?: unknown; message?: unknown } }
-    if (typeof parsed.error?.message !== 'string') return
-    const code = typeof parsed.error.code === 'string' ? parsed.error.code : undefined
-    const error = new Error(parsed.error.message) as Error & { code?: string }
-    error.code = code
-    return error
-  } catch { return }
-}
-
-// Use a fixed executable and stdin, never the user's shell or workspace. The Swift
-// helper may start an app: abort the entire process group, not just the driver.
-async function invoke(request: Request, signal: AbortSignal): Promise<Reply> {
-  signal.throwIfAborted()
-  const result = await new Promise<string>((resolve, reject) => {
-    const child = spawn('/usr/bin/swift', [swift], { detached: true, cwd: '/', stdio: 'pipe' })
-    const stop = () => {
-      if (!child.pid) return
-      try { process.kill(-child.pid, 'SIGKILL') }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') child.kill('SIGKILL') }
-    }
-    const chunks: Buffer[] = []
-    let bytes = 0, stderr = '', failure = ''
-    const timer = setTimeout(() => { failure = '桌面工具超时；请查看窗口现状，不要重复输入。'; stop() }, 90_000)
-    signal.addEventListener('abort', stop, { once: true })
-    child.stdout.on('data', (chunk: Buffer) => {
-      bytes += chunk.length
-      if (bytes <= 8 * 1024 * 1024) chunks.push(chunk)
-      else { failure = '窗口截图或无障碍树过大，请缩小窗口后重试。'; stop() }
-    })
-    child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-6000) })
-    child.once('error', () => { failure = '无法启动 Swift。请安装 Xcode Command Line Tools 并重启 Alpha。' })
-    child.once('close', code => {
-      clearTimeout(timer)
-      signal.removeEventListener('abort', stop)
-      if (signal.aborted) return reject(new Error('桌面操作已取消。'))
-      if (failure || code !== 0) return reject(failure ? new Error(failure) : desktopError(stderr) ?? new Error(stderr.trim() || 'Swift 桌面工具未能运行，请检查系统版本及 Command Line Tools。'))
-      resolve(Buffer.concat(chunks).toString('utf8'))
-    })
-    child.stdin.on('error', () => { /* early exit is reported via close */ })
-    child.stdin.end(JSON.stringify(request))
-  })
-  return JSON.parse(result)
-}
+const inputActions = new Set<Action>(['move', 'click', 'type', 'key', 'scroll', 'drag', 'set', 'paste'])
 
 // The window indicator is decoration: it never carries input, so a failed start or an
 // exited overlay must not fail the action. Its panel ignores mouse events, never becomes
@@ -188,7 +147,7 @@ function renderAx(elements: Element[], previous: Element[] | undefined, full: bo
 type Deps = {
   platform?: NodeJS.Platform
   authorize?: typeof requestDesktopAccess
-  invoke?: typeof invoke
+  invoke?: (request: Request, signal: AbortSignal) => Promise<Reply>
   invokeWindows?: NonNullable<Parameters<typeof createWindowsDesktopTools>[3]>['invoke']
   overlay?: typeof startOverlay
 }
@@ -199,7 +158,12 @@ let owner: symbol | undefined
 let closingOverlay: Promise<void> | undefined
 function createMacDesktopTools(provider: string, supportsImages: boolean | undefined, turn: AbortSignal, deps: Deps): PromptTool[] {
   const authorize = deps.authorize ?? requestDesktopAccess
-  const run = deps.invoke ?? invoke
+  const run = deps.invoke ?? desktopHelper<Request, Reply>(turn, {
+    start: () => spawn('/usr/bin/swift', [swift], { detached: true, cwd: '/', stdio: 'pipe' }),
+    startupError: '无法启动 Swift。请安装 Xcode Command Line Tools 并重启 Alpha。',
+    maxReplyBytes: 8 * 1024 * 1024,
+    processGroup: true,
+  })
   const session = Symbol(), release = () => { if (owner === session) owner = undefined }
   let app: string | undefined, last: Observation | undefined
   let busy = false, denied = false, canceled = false
@@ -216,6 +180,7 @@ function createMacDesktopTools(provider: string, supportsImages: boolean | undef
       const signal = toolSignal ? AbortSignal.any([toolSignal, turn]) : turn
       signal.throwIfAborted()
       if (canceled || denied) throw new Error('本轮桌面操作已取消或授权已拒绝，不能继续操作。')
+      validateGesture(input, modifiers)
       if (input.action === 'apps') {
         if (busy || (owner && owner !== session)) throw new Error('另一个桌面操作正在进行；请稍后重新查看窗口。')
         busy = true
@@ -228,7 +193,7 @@ function createMacDesktopTools(provider: string, supportsImages: boolean | undef
             : '没有找到可操作的普通应用。'
           return { content: [{ type: 'text', text }], details: { resultSummary: `应用 ${reply.apps.length} 个` } }
         } finally {
-          if (signal.aborted) { canceled = true; last = undefined; release() }
+          if (signal.aborted) { stopOverlay(); canceled = true; last = undefined; release() }
           busy = false
         }
       }
@@ -261,9 +226,12 @@ function createMacDesktopTools(provider: string, supportsImages: boolean | undef
             if (!target) throw new Error('元素索引已失效；请重新 inspect，并使用新返回的索引。')
             request.target = { key: target.key }
           }
-          if (input.action === 'click') {
+          if (input.button !== undefined) request.button = input.button
+          if (input.modifier !== undefined) request.modifier = input.modifier
+          if (input.holdMs !== undefined) request.holdMs = input.holdMs
+          if (input.action === 'click' || input.action === 'move') {
             if (index === undefined) {
-              if (!pixel(input.x, frame.pixelWidth) || !pixel(input.y, frame.pixelHeight)) throw new Error('点击坐标不在截图内；请按左上角起算的像素坐标重试。')
+              if (!pixel(input.x, frame.pixelWidth) || !pixel(input.y, frame.pixelHeight)) throw new Error('鼠标坐标不在截图内；请按左上角起算的像素坐标重试。')
               request.x = input.x; request.y = input.y
             } else if (input.x !== undefined || input.y !== undefined) throw new Error('元素索引与点击坐标只能二选一。')
             if (input.count !== undefined) request.count = input.count
@@ -271,7 +239,7 @@ function createMacDesktopTools(provider: string, supportsImages: boolean | undef
             request.text = input.text
           } else if (input.action === 'key') {
             if (!input.key) throw new Error('请提供按键，例如 Return 或 super+c。')
-            request.key = input.key
+            request.key = expandShiftedKey(input.key)
           } else if (input.action === 'scroll') {
             if (!input.direction) throw new Error('请提供滚动方向。')
             if (index === undefined && (!pixel(input.x, frame.pixelWidth) || !pixel(input.y, frame.pixelHeight))) throw new Error('滚动位置不在截图内。')
@@ -282,7 +250,8 @@ function createMacDesktopTools(provider: string, supportsImages: boolean | undef
           } else if (input.action === 'drag') {
             if (index !== undefined) throw new Error('drag 只接受截图像素坐标。')
             if (!pixel(input.x, frame.pixelWidth) || !pixel(input.y, frame.pixelHeight) ||
-                !pixel(input.toX, frame.pixelWidth) || !pixel(input.toY, frame.pixelHeight)) throw new Error('拖动起点或终点不在截图内。')
+                !pixel(input.toX, frame.pixelWidth) || !pixel(input.toY, frame.pixelHeight) ||
+                (input.x === input.toX && input.y === input.toY)) throw new Error('请指定截图内不同的拖动起点和终点。')
             request.x = input.x; request.y = input.y; request.toX = input.toX; request.toY = input.toY
           } else if (input.action === 'set') {
             if (index === undefined) throw new Error('set 需要无障碍元素索引。')
@@ -296,9 +265,9 @@ function createMacDesktopTools(provider: string, supportsImages: boolean | undef
             if (input.text.includes('\0') || Buffer.byteLength(input.text) > 65_536) throw new Error('文字不能含 NUL 或超过 65536 字节。')
             request.text = input.text
           }
-          // Even a failed action could have posted input; discard the frame before dispatch.
-          last = undefined
         }
+        // A failed refresh, activation or input leaves no verified observation.
+        last = undefined
         signal.throwIfAborted()
         const reply = await run(request, signal)
         signal.throwIfAborted()

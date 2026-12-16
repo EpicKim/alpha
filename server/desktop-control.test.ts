@@ -182,6 +182,59 @@ test('actions map element or pixel targets onto the native protocol', async t =>
   assert.deepEqual(s.requests.map(request => request.action), ['open', 'scroll', 'key', 'type', 'paste', 'set', 'drag', 'click'])
 })
 
+test('macOS forwards button, count, modifier and hold without losing the indexed or pixel target', async t => {
+  const { run, requests } = session(t)
+  let view = viewOf(await run(open))
+  for (const action of [
+    { action: 'click', index: 1, button: 'right' }, { action: 'move', index: 1 },
+    { action: 'click', x: 1, y: 2, button: 'middle', holdMs: 3000 },
+    { action: 'click', index: 1, button: 'left', modifier: 'cmd', count: 3 },
+    { action: 'drag', button: 'right', x: 1, y: 2, toX: 98, toY: 79, modifier: 'alt' },
+    { action: 'click', x: 0, y: 0, button: 'x1' }, { action: 'click', x: 1, y: 1, button: 'x2' },
+    { action: 'scroll', index: 1, direction: 'down', modifier: 'ctrl' },
+    { action: 'key', key: 'shift+Left', holdMs: 250 },
+  ]) {
+    const used = view
+    view = viewOf(await run({ ...action, view, app }))
+    const { previous, frame, ...sent } = requests.at(-1)!
+    const { index, ...fields } = action
+    assert.equal(frame?.windowId, 42)
+    assert.equal(previous?.length, 3)
+    assert.deepEqual(sent, index === undefined ? { ...fields, app } : { ...fields, app, target: { key: save().key } })
+    await assert.rejects(run({ ...action, view: used, app }), /截图凭据/)
+  }
+})
+
+test('macOS expands shifted punctuation once and preserves the shortcut modifiers', async t => {
+  const { run, requests } = session(t)
+  let view = viewOf(await run(open))
+  for (const [key, expected] of [['cmd++', 'cmd+shift+='], ['ctrl+?', 'ctrl+shift+/'], ['cmd+shift+{', 'cmd+shift+['], ['!', 'shift+1']]) {
+    view = viewOf(await run({ action: 'key', key, app, view }))
+    assert.equal(requests.at(-1)?.key, expected)
+  }
+})
+
+test('both platforms reject invalid gestures before dispatch and preserve Unicode text', async t => {
+  const mac = session(t), win = windowsSession(t)
+  const macView = viewOf(await mac.run(open)), winView = await win.run({ action: 'open' })
+  for (const input of [
+    { action: 'click', button: 'other' }, { action: 'click', modifier: 'other' }, { action: 'click', count: 2, holdMs: 5 },
+    { action: 'click', count: 0 }, { action: 'click', count: 4 }, { action: 'move', button: 'right' },
+    { action: 'key', key: 'a', holdMs: 3001 }, { action: 'drag', toX: 2, toY: 3, holdMs: 5 },
+    { action: 'scroll', direction: 'left', count: 1 }, { action: 'type', text: 'bad\0' },
+  ]) {
+    await assert.rejects(mac.run({ view: macView, app, x: 0, y: 0, ...input }))
+    await assert.rejects(win.run({ view: winView, x: 0, y: 0, ...input }))
+  }
+  const text = 'a'.repeat(23) + '😀中文\nCafe\u0301'
+  await mac.run({ view: macView, app, action: 'type', text })
+  await win.run({ view: winView, action: 'type', text })
+  for (const { requests } of [mac, win]) {
+    assert.equal(requests.length, 2)
+    assert.equal(requests[1].text, text)
+  }
+})
+
 test('apps lists running bundle IDs without asking for approval', async t => {
   const s = session(t, { invoke: async request => {
     assert.equal(request.action, 'apps')
@@ -217,10 +270,23 @@ test('invalid native readbacks are rejected and leave no usable input frame', as
   } })
   const view = viewOf(await s.run(open))
   await assert.rejects(s.run({ action: 'inspect', app }), /无障碍树/)
-  const key = { action: 'key', app, key: 'Return', view }
+  await assert.rejects(s.run({ action: 'key', app, key: 'Return', view }), /截图凭据/)
+  const key = { action: 'key', app, key: 'Return', view: viewOf(await s.run(open)) }
   await assert.rejects(s.run(key), /无障碍树/)
   await assert.rejects(s.run(key), /截图凭据/)
-  assert.deepEqual(s.requests.map(request => request.action), ['open', 'inspect', 'key'])
+  assert.deepEqual(s.requests.map(request => request.action), ['open', 'inspect', 'open', 'key'])
+})
+
+test('macOS discards the previous view if a new open fails', async t => {
+  let attempts = 0
+  const s = session(t, { invoke: async () => {
+    if (++attempts === 2) throw new Error('failed to activate')
+    return reply(attempts)
+  } })
+  const view = viewOf(await s.run(open))
+  await assert.rejects(s.run(open), /failed to activate/)
+  await assert.rejects(s.run({ action: 'click', app, index: 1, view }), /截图凭据/)
+  assert.equal(attempts, 2)
 })
 
 test('only open may start a session and the authorized bundle cannot change', async t => {
@@ -362,11 +428,13 @@ test('Windows keys support one chord, timed holds and single-use frames', async 
   const { requests, run } = windowsSession(t)
   let view = await run({ action: 'open' })
   for (const [key, codes] of [['w', [87]], ['Shift+D', [16, 68]], ['Ctrl+Shift+S', [17, 16, 83]],
-    ['new', [17, 78]], ['tab', [9]], ['1', [49]], ['F12', [123]], ['alt+left', [18, 37]], ['space', [32]]] as const) {
+    ['F13', [124]], ['F24', [135]], ['kp_0', [96]], ['kp_9', [105]], ['kp_divide', [111]], ['menu', [93]],
+    ['Ctrl+?', [17, 16, 191]], ['ctrl+kp_enter', [17, 13]], ['enter', [13]], ['Ctrl++', [17, 16, 187]], ['shift+plus', [16, 187]], ['new', [17, 78]], ['tab', [9]], ['1', [49]], ['F12', [123]], ['alt+left', [18, 37]], ['space', [32]]] as const) {
     const holdMs = key === 'w' ? 800 : undefined
     const used = view
     view = await run({ action: 'key', key, holdMs, view })
     assert.deepEqual(requests.at(-1)?.codes, codes)
+    assert.equal(requests.at(-1)?.keypadEnter, key === 'ctrl+kp_enter' ? true : undefined)
     assert.equal(requests.at(-1)?.holdMs, holdMs)
     await assert.rejects(run({ action: 'key', key, view: used }), /截图凭据/)
   }
@@ -377,7 +445,8 @@ test('Windows pointer actions carry coordinates, modifiers, button and scroll un
   let view = await run({ action: 'open' })
   for (const action of [{ action: 'move' }, { action: 'click', button: 'right', count: 1 },
     { action: 'click', button: 'left', count: 2, modifier: 'ctrl' }, { action: 'click', button: 'middle', count: 1, holdMs: 3000 },
-    { action: 'drag', button: 'right', toX: 99, toY: 79 }, { action: 'scroll', direction: 'down', ticks: 3 },
+    { action: 'click', button: 'x1', count: 1, modifier: 'alt' }, { action: 'click', button: 'left', count: 3 },
+    { action: 'drag', button: 'x2', toX: 1, toY: 1 }, { action: 'drag', button: 'right', toX: 99, toY: 79 }, { action: 'scroll', direction: 'down', ticks: 3 },
     { action: 'scroll', direction: 'left', ticks: 1, modifier: 'shift' }]) {
     view = await run({ ...action, view, x: 0, y: 0 })
     const { frame, ...sent } = requests.at(-1)!
@@ -389,12 +458,12 @@ test('Windows pointer actions carry coordinates, modifiers, button and scroll un
 test('Windows rejects bad holds, out-of-frame endpoints, sequences and system switching before dispatch', async t => {
   const { requests, run } = windowsSession(t)
   const view = await run({ action: 'open' })
-  for (const key of ['w+a', 'w,w', 'shift+shift+d', 'win+r', 'alt+tab', 'alt+F4', 'ctrl+esc', 'ctrl+shift+escape', 'F13', '']) {
+  for (const key of ['w+a', 'w,w', 'shift+shift+d', 'win+r', 'alt+tab', 'alt+F4', 'ctrl+esc', 'ctrl+shift+escape', 'F25', 'ctrl+', 'ctrl+alt+delete', '']) {
     await assert.rejects(run({ action: 'key', view, key }), /按键/)
   }
   for (const holdMs of [-1, 0, 1.5, 3001, NaN]) await assert.rejects(run({ action: 'key', key: 'w', holdMs, view }), /holdMs/)
   for (const input of [{ action: 'click', button: 'other' }, { action: 'click', count: 2, holdMs: 5 },
-    { action: 'click', count: 3 }, { action: 'move', x: 100 }, { action: 'drag', toX: 30, toY: 80 },
+    { action: 'click', count: 4 }, { action: 'move', x: 100 }, { action: 'drag', toX: 30, toY: 80 },
     { action: 'scroll', direction: 'up', ticks: 21 }, { action: 'scroll', direction: 'bad' }, { action: 'drag' }]) {
     await assert.rejects(run({ view, x: 0, y: 0, ...input }))
   }
@@ -451,6 +520,26 @@ test('macOS shows one window indicator per turn and closes it with the turn', as
   assert.deepEqual(events, ['track 17 42', 'track 17 43', 'track 17 43'])
   assert.equal(started, 1)
   turn.abort()
+  assert.equal(ended, 1)
+})
+
+test('cancelling an apps query ends the current indicator before another session opens', async t => {
+  const cancel = new AbortController()
+  let ended = 0
+  const first = session(t, {
+    overlay: () => ({ write() {}, async end() { ended++ } }),
+    async invoke(request) {
+      if (request.action !== 'apps') return reply(1)
+      cancel.abort()
+      return { apps: [] }
+    },
+  })
+  await first.run(open)
+  await assert.rejects(first.run({ action: 'apps', holdMs: 100 }), /holdMs/)
+  await assert.rejects(first.run({ action: 'apps' }, cancel.signal), { name: 'AbortError' })
+  await session(t).run(open)
+  assert.equal(ended, 1)
+  first.turn.abort()
   assert.equal(ended, 1)
 })
 

@@ -47,6 +47,7 @@ namespace Alpha
         public double? y { get; set; }
         public string text { get; set; }
         public int[] codes { get; set; }
+        public bool keypadEnter { get; set; }
         public int? holdMs { get; set; }
         public double? toX { get; set; }
         public double? toY { get; set; }
@@ -79,6 +80,7 @@ namespace Alpha
         const uint MOUSEEVENTF_LEFTUP = 0x0004;
         const uint MOUSEEVENTF_RIGHTDOWN = 0x0008, MOUSEEVENTF_RIGHTUP = 0x0010;
         const uint MOUSEEVENTF_MIDDLEDOWN = 0x0020, MOUSEEVENTF_MIDDLEUP = 0x0040;
+        const uint MOUSEEVENTF_XDOWN = 0x0080, MOUSEEVENTF_XUP = 0x0100;
         const uint MOUSEEVENTF_WHEEL = 0x0800, MOUSEEVENTF_HWHEEL = 0x1000;
         const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
         const uint KEYEVENTF_KEYUP = 0x0002;
@@ -287,30 +289,24 @@ namespace Alpha
             if (target.Pid != frame.pid || WindowId(target.Window) != frame.windowId) throw new DesktopFailure(Stale);
             Match(frame, target);
             Post(request, target);
-            Thread.Sleep(200);
+            CheckConnected();
+            Thread.Sleep(60);
             return Settle(request.app, target);
         }
 
-        // A window that just activated still paints and animates. A frame is only usable
-        // for later comparison once two consecutive captures agree.
+        // Encode the exact stable capture (or the last frame of an animation).
         static Dictionary<string, object> Settle(string app, Target target)
         {
-            Dictionary<string, object> latest = Snapshot(app, target, Now(), false);
-            string previous = Hash(latest);
-            for (int pass = 0; pass < 4; pass++)
+            Dictionary<string, object> shot = Snapshot(app, target, Now(), false);
+            foreach (int delay in new int[] { 50, 90 })
             {
-                Thread.Sleep(150);
-                latest = Snapshot(app, target, Now(), false);
-                string current = Hash(latest);
-                if (current == previous) return Snapshot(app, target, Now());
-                previous = current;
+                Thread.Sleep(delay);
+                string previous = (string)((Dictionary<string, object>)shot["frame"])["sha256"];
+                shot = Snapshot(app, target, Now(), previous: previous);
+                if (shot.ContainsKey("image")) return shot;
             }
+            Thread.Sleep(150);
             return Snapshot(app, target, Now());
-        }
-
-        static string Hash(Dictionary<string, object> reply)
-        {
-            return (string)((Dictionary<string, object>)reply["frame"])["sha256"];
         }
 
         static string Validate(DesktopRequest request)
@@ -321,10 +317,14 @@ namespace Alpha
                 action != "move" && action != "scroll" && action != "drag") throw new DesktopFailure("不支持的窗口操作。");
             if (request.holdMs.HasValue && ((action != "key" && !(action == "click" && request.count == 1)) ||
                 request.holdMs < 1 || request.holdMs > 3000)) throw new DesktopFailure("无效的长按请求。");
-            if (request.modifier != null && request.modifier != "ctrl" && request.modifier != "shift") throw new DesktopFailure("无效的修饰键。");
-            if ((action == "click" || action == "drag") && request.button != "left" && request.button != "right" && request.button != "middle")
+            if (request.modifier != null && ((action != "click" && action != "drag" && action != "scroll") ||
+                (request.modifier != "ctrl" && request.modifier != "shift" && request.modifier != "alt")))
+                throw new DesktopFailure("无效的修饰键。");
+            if (request.button != null && action != "click" && action != "drag") throw new DesktopFailure("无效的鼠标按钮。");
+            if ((action == "click" || action == "drag") && request.button != "left" && request.button != "right" && request.button != "middle" &&
+                request.button != "x1" && request.button != "x2")
                 throw new DesktopFailure("无效的鼠标按钮。");
-            if (action == "click" && request.count != 1 && request.count != 2) throw new DesktopFailure("无效的点击次数。");
+            if (action == "click" && (request.count < 1 || request.count > 3)) throw new DesktopFailure("无效的点击次数。");
             if (action == "scroll" && (request.ticks < 1 || request.ticks > 20 || (request.direction != "left" && request.direction != "right" &&
                 request.direction != "up" && request.direction != "down"))) throw new DesktopFailure("无效的滚动请求。");
             if (action == "key" && (request.codes == null || request.codes.Length < 1 || request.codes.Length > 4))
@@ -472,16 +472,20 @@ namespace Alpha
             throw new DesktopFailure("应用未前置或没有可见窗口；请手动前置并打开文稿后 inspect。");
         }
 
-        static Dictionary<string, object> Snapshot(string app, Target target, long capturedAt)
-        {
-            return Snapshot(app, target, capturedAt, true);
-        }
-
-        // Comparison passes only need the frame: skip the PNG encode they never read.
-        static Dictionary<string, object> Snapshot(string app, Target target, long capturedAt, bool encode)
+        static RECT WindowBounds(Target target)
         {
             RECT rect;
-            if (!GetWindowRect(target.Window, out rect)) throw new DesktopFailure(Stale);
+            uint pid;
+            if (GetWindowThreadProcessId(target.Window, out pid) == 0 || pid != target.Pid ||
+                !IsWindowVisible(target.Window) || IsIconic(target.Window) || !GetWindowRect(target.Window, out rect))
+                throw new DesktopFailure(Stale);
+            return rect;
+        }
+
+        static Dictionary<string, object> Snapshot(string app, Target target, long capturedAt, bool encode = true, string previous = null, DesktopFrame match = null)
+        {
+            CheckConnected();
+            RECT rect = WindowBounds(target);
             int width = rect.Right - rect.Left;
             int height = rect.Bottom - rect.Top;
             if (width <= 0 || height <= 0) throw new DesktopFailure(Missing);
@@ -489,17 +493,27 @@ namespace Alpha
             Bitmap scaled = null;
             try
             {
+                // Do not return or compare a capture made while the target moved or was replaced.
+                RECT current = WindowBounds(target);
+                if (rect.Left != current.Left || rect.Top != current.Top || rect.Right != current.Right || rect.Bottom != current.Bottom)
+                    throw new DesktopFailure(Stale);
                 double scale = Math.Min(1.0, (double)MAX_PIXELS / Math.Max(width, height));
-                scaled = Resize(captured, Math.Max(1, (int)Math.Round(width * scale)), Math.Max(1, (int)Math.Round(height * scale)));
-                byte[] png = encode ? Encode(scaled) : new byte[0];
+                scaled = scale == 1 ? captured : Resize(captured, Math.Max(1, (int)Math.Round(width * scale)), Math.Max(1, (int)Math.Round(height * scale)));
+                // Large PNGs may have been reduced further. Reproduce those resize
+                // steps for pixel comparison without encoding another PNG.
+                for (int pass = 0; match != null && pass < 3 && scaled.Width > match.pixelWidth; pass++)
+                    scaled = Downscale(scaled, captured);
+                byte[] raster = Raster(scaled);
+                string hash = Digest(raster);
+                if (previous != null && hash != previous) encode = false;
+                byte[] png = encode ? Encode(scaled) : null;
                 // Escalate the downscale instead of failing: the model needs a frame.
                 for (int pass = 0; encode && png.Length > MAX_PNG; pass++)
                 {
                     if (pass >= 3) throw new DesktopFailure("PNG 超过 4 MiB；请缩小窗口后重试。");
-                    Bitmap smaller = Resize(scaled, Math.Max(1, (int)Math.Round(scaled.Width * 0.7)),
-                        Math.Max(1, (int)Math.Round(scaled.Height * 0.7)));
-                    scaled.Dispose();
-                    scaled = smaller;
+                    scaled = Downscale(scaled, captured);
+                    raster = Raster(scaled);
+                    hash = Digest(raster);
                     png = Encode(scaled);
                 }
                 Dictionary<string, object> frame = new Dictionary<string, object>();
@@ -513,8 +527,8 @@ namespace Alpha
                 frame["pixelWidth"] = scaled.Width;
                 frame["pixelHeight"] = scaled.Height;
                 frame["capturedAt"] = capturedAt;
-                frame["sha256"] = Hex(Digest(scaled));
-                frame["fingerprint"] = Fingerprint(scaled);
+                frame["sha256"] = hash;
+                if (encode || match != null) frame["fingerprint"] = Fingerprint(scaled, raster);
                 Dictionary<string, object> reply = new Dictionary<string, object>();
                 reply["frame"] = frame;
                 if (encode) reply["image"] = Convert.ToBase64String(png);
@@ -522,9 +536,17 @@ namespace Alpha
             }
             finally
             {
-                if (scaled != null) scaled.Dispose();
+                if (scaled != null && scaled != captured) scaled.Dispose();
                 captured.Dispose();
             }
+        }
+
+        static Bitmap Downscale(Bitmap source, Bitmap captured)
+        {
+            Bitmap smaller = Resize(source, Math.Max(1, (int)Math.Round(source.Width * 0.7)),
+                Math.Max(1, (int)Math.Round(source.Height * 0.7)));
+            if (source != captured) source.Dispose();
+            return smaller;
         }
 
         static Bitmap Capture(RECT rect, int width, int height, IntPtr window)
@@ -533,14 +555,15 @@ namespace Alpha
             // scaling of DPI-unaware windows. Fall back to PrintWindow only when covered.
             if (Unobscured(window, rect))
             {
+                Bitmap screen = null;
                 try
                 {
-                    Bitmap screen = new Bitmap(width, height, PixelFormat.Format32bppArgb);
+                    screen = new Bitmap(width, height, PixelFormat.Format32bppArgb);
                     using (Graphics graphics = Graphics.FromImage(screen))
                         graphics.CopyFromScreen(rect.Left, rect.Top, 0, 0, new Size(width, height), CopyPixelOperation.SourceCopy);
                     return screen;
                 }
-                catch (Exception) { }
+                catch (Exception) { if (screen != null) screen.Dispose(); }
             }
             return Printed(width, height, window);
         }
@@ -650,19 +673,18 @@ namespace Alpha
             }
         }
 
-        static byte[] Digest(Bitmap bitmap)
+        static string Digest(byte[] raster)
         {
-            using (SHA256 sha = SHA256.Create()) return sha.ComputeHash(Raster(bitmap));
+            using (SHA256 sha = SHA256.Create()) return Hex(sha.ComputeHash(raster));
         }
 
         // A caret, a cursor and title-bar animations repaint a handful of pixels. A coarse
         // per-cell average lets a frame be compared without pinning every pixel.
         const int CELLS = 16;
 
-        static int[] Fingerprint(Bitmap bitmap)
+        static int[] Fingerprint(Bitmap bitmap, byte[] raster)
         {
             int[] values = new int[CELLS * CELLS];
-            byte[] raster = Raster(bitmap);
             int stride = bitmap.Width * 4;
             for (int row = 0; row < CELLS; row++)
                 for (int column = 0; column < CELLS; column++)
@@ -717,7 +739,7 @@ namespace Alpha
 
         static bool ModifiersHeld()
         {
-            int[] keys = new int[] { 0x01, 0x02, 0x04, 0x10, 0x11, 0x12, 0x5B, 0x5C };
+            int[] keys = new int[] { 0x01, 0x02, 0x04, 0x05, 0x06, 0x10, 0x11, 0x12, 0x5B, 0x5C };
             foreach (int key in keys)
                 if ((GetAsyncKeyState(key) & 0x8000) != 0) return true;
             return false;
@@ -751,7 +773,7 @@ namespace Alpha
             if (ModifiersHeld()) throw new DesktopFailure(Held);
             for (int pass = 0; pass < 3; pass++)
             {
-                Dictionary<string, object> observed = Snapshot(frame.app, target, frame.capturedAt, false);
+                Dictionary<string, object> observed = Snapshot(frame.app, target, frame.capturedAt, false, match: frame);
                 Dictionary<string, object> seen = (Dictionary<string, object>)observed["frame"];
                 if ((long)seen["windowId"] != frame.windowId || (long)seen["pid"] != frame.pid ||
                     (double)seen["x"] != frame.x || (double)seen["y"] != frame.y ||
@@ -764,11 +786,26 @@ namespace Alpha
             throw new DesktopFailure(Stale);
         }
 
-        static void CheckActive(Target target, bool sustained)
+        static void CheckConnected()
         {
-            if (sustained && !PeekNamedPipe(GetStdHandle(-10), IntPtr.Zero, 0, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero))
-                throw new DesktopFailure("长按或拖拽已取消。");
+            if (!PeekNamedPipe(GetStdHandle(-10), IntPtr.Zero, 0, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero))
+                throw new DesktopFailure("桌面操作已取消。");
+        }
+
+        static void CheckActive(Target target)
+        {
+            CheckConnected();
             if (!FocusInside(target.Window, target.Pid)) throw new DesktopFailure(Focus);
+        }
+
+        static void CheckBeforeInput(Target target, DesktopFrame frame)
+        {
+            CheckFrame(frame);
+            RECT rect = WindowBounds(target);
+            if (rect.Left != frame.x || rect.Top != frame.y || rect.Right - rect.Left != frame.width || rect.Bottom - rect.Top != frame.height)
+                throw new DesktopFailure(Stale);
+            CheckActive(target);
+            if (ModifiersHeld()) throw new DesktopFailure(Held);
         }
 
         static void Hold(Target target, int milliseconds)
@@ -778,7 +815,7 @@ namespace Alpha
             while ((remaining = milliseconds - (int)timer.ElapsedMilliseconds) > 0)
             {
                 Thread.Sleep(Math.Min(20, remaining));
-                CheckActive(target, true);
+                CheckActive(target);
             }
         }
 
@@ -789,7 +826,7 @@ namespace Alpha
             for (int i = 1; i <= steps; i++)
             {
                 Thread.Sleep(12);
-                CheckActive(target, true);
+                CheckActive(target);
                 POINT next = new POINT();
                 next.X = start.X + (end.X - start.X) * i / steps;
                 next.Y = start.Y + (end.Y - start.Y) * i / steps;
@@ -805,11 +842,10 @@ namespace Alpha
         {
             bool drag = request.action == "drag";
             bool sustained = request.holdMs.HasValue || drag;
-            CheckActive(target, sustained);
-            if (ModifiersHeld()) throw new DesktopFailure(Held);
+            CheckBeforeInput(target, request.frame);
             if (request.action == "type")
             {
-                TypeText(request.text, target);
+                TypeText(request.text, target, request.frame);
                 return;
             }
             List<INPUT> down = new List<INPUT>(), up = new List<INPUT>();
@@ -819,8 +855,8 @@ namespace Alpha
                 foreach (int code in request.codes)
                 {
                     if ((GetAsyncKeyState(code) & 0x8000) != 0) throw new DesktopFailure("目标按键已按下，请先松开。");
-                    AddKey(down, code, false);
-                    AddKey(up, code, true);
+                    AddKey(down, code, false, request.keypadEnter);
+                    AddKey(up, code, true, request.keypadEnter);
                 }
             }
             else
@@ -836,7 +872,7 @@ namespace Alpha
                 if (request.action == "move") return;
                 if (request.modifier != null)
                 {
-                    int modifier = request.modifier == "ctrl" ? 17 : 16;
+                    int modifier = request.modifier == "ctrl" ? 17 : request.modifier == "alt" ? 18 : 16;
                     AddKey(down, modifier, false);
                     AddKey(up, modifier, true);
                 }
@@ -846,6 +882,12 @@ namespace Alpha
                     bool positive = request.direction == "right" || request.direction == "up";
                     AddMouse(down, horizontal ? MOUSEEVENTF_HWHEEL : MOUSEEVENTF_WHEEL, request.ticks * (positive ? 120 : -120));
                 }
+                else if (request.button == "x1" || request.button == "x2")
+                {
+                    int side = request.button == "x1" ? 1 : 2;
+                    AddMouse(down, MOUSEEVENTF_XDOWN, side);
+                    AddMouse(up, MOUSEEVENTF_XUP, side);
+                }
                 else
                 {
                     bool right = request.button == "right", middle = request.button == "middle";
@@ -854,13 +896,22 @@ namespace Alpha
                 }
             }
             up.Reverse();
-            CheckActive(target, sustained);
-            if (ModifiersHeld()) throw new DesktopFailure(Held);
+            CheckBeforeInput(target, request.frame);
+            if (request.action != "key")
+            {
+                POINT actual;
+                if (!GetCursorPos(out actual) || actual.X != point.X || actual.Y != point.Y || !PointInside(target.Window, actual))
+                    throw new DesktopFailure(Covered);
+            }
             if (!sustained)
             {
                 // Queue taps atomically, including modifiers. Never retry the press.
                 down.AddRange(up);
-                if (request.action == "click" && request.count == 2) down.AddRange(down);
+                if (request.action == "click" && request.count > 1)
+                {
+                    INPUT[] tap = down.ToArray();
+                    for (int i = 1; i < request.count; i++) down.AddRange(tap);
+                }
                 try { Send(down); }
                 catch (DesktopFailure) { Send(up); throw; }
                 return;
@@ -874,34 +925,23 @@ namespace Alpha
             finally { Send(up); }
         }
 
-        static void TypeText(string text, Target target)
+        static void TypeText(string text, Target target, DesktopFrame frame)
         {
-            List<INPUT> events = new List<INPUT>();
             if (string.IsNullOrEmpty(text) || Encoding.UTF8.GetByteCount(text) > MAX_TEXT || text.IndexOf('\0') >= 0)
                 throw new DesktopFailure("text 不能为空、含 NUL 或超过 4096 字节；请分段输入。");
-            // Keep each SendInput small: a full queue would drop the tail silently.
-            List<char> chunk = new List<char>();
+            // Bound the SendInput queue without splitting a UTF-16 surrogate pair.
+            List<INPUT> events = new List<INPUT>();
             for (int index = 0; index < text.Length; index++)
             {
-                chunk.Add(text[index]);
-                if (chunk.Count < 24) continue;
-                CheckActive(target, false);
-                EmitUnicode(events, chunk);
-                chunk.Clear();
+                AddUnicode(events, text[index], false);
+                AddUnicode(events, text[index], true);
+                bool last = index == text.Length - 1;
+                if (!last && (events.Count < 48 || char.IsHighSurrogate(text[index]))) continue;
+                CheckBeforeInput(target, frame);
+                Send(events);
+                events.Clear();
+                if (!last) Thread.Sleep(10);
             }
-            if (chunk.Count > 0) { CheckActive(target, false); EmitUnicode(events, chunk); }
-        }
-
-        static void EmitUnicode(List<INPUT> events, List<char> chunk)
-        {
-            for (int index = 0; index < chunk.Count; index++)
-            {
-                AddUnicode(events, chunk[index], false);
-                AddUnicode(events, chunk[index], true);
-            }
-            Send(events);
-            events.Clear();
-            Thread.Sleep(10);
         }
 
         static void Send(List<INPUT> inputs)
@@ -937,14 +977,15 @@ namespace Alpha
             inputs.Add(input);
         }
 
-        static void AddKey(List<INPUT> inputs, int code, bool up)
+        static void AddKey(List<INPUT> inputs, int code, bool up, bool keypadEnter = false)
         {
             INPUT input = new INPUT();
             input.type = INPUT_KEYBOARD;
             input.data.ki.wVk = (ushort)code;
             input.data.ki.wScan = (ushort)MapVirtualKey((uint)code, 0);
             input.data.ki.dwFlags = up ? KEYEVENTF_KEYUP : 0;
-            if ((code >= 33 && code <= 40) || code == 45 || code == 46) input.data.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+            if ((code == 13 && keypadEnter) || (code >= 33 && code <= 40) || code == 45 || code == 46 || code == 93 || code == 111)
+                input.data.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
             input.data.ki.time = 0;
             input.data.ki.dwExtraInfo = IntPtr.Zero;
             inputs.Add(input);

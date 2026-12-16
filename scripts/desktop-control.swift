@@ -1,4 +1,4 @@
-// swift scripts/desktop-control.swift < request.json  (one UTF-8 JSON document, then EOF)
+// Serial UTF-8 JSON lines on stdin and stdout, one process per turn.
 // Requires macOS 14.2+ and a logged-in, unlocked GUI session.
 //
 // Observation model: every open/inspect/action reply carries one window PNG and the
@@ -15,15 +15,13 @@ struct Failure: Error {
     let message: String
     init(_ message: String, code: String = "failed") { self.code = code; self.message = message }
 }
-func fail(_ error: Failure) -> Never {
-    let payload: [String: Any] = ["error": ["code": error.code, "message": error.message]]
-    if let data = try? JSONSerialization.data(withJSONObject: payload) {
-        FileHandle.standardError.write(data)
-        FileHandle.standardError.write(Data("\n".utf8))
+func writeError(_ error: Failure) {
+    let payload = ["error": ["code": error.code, "message": error.message]]
+    if var data = try? JSONSerialization.data(withJSONObject: payload) {
+        data.append(0x0a)
+        FileHandle.standardOutput.write(data)
     }
-    exit(1)
 }
-func fail(_ message: String) -> Never { fail(Failure(message)) }
 
 #if os(macOS)
 import AppKit
@@ -35,10 +33,41 @@ import ScreenCaptureKit
 import UniformTypeIdentifiers
 
 enum Action: String, Decodable {
-    case apps, open, inspect, click, type, key, scroll, drag, set, paste
+    case apps, open, inspect, move, click, type, key, scroll, drag, set, paste
     var observes: Bool { self == .open || self == .inspect }
 }
 enum Direction: String, Decodable { case up, down, left, right }
+
+enum Button: String, Decodable, CaseIterable {
+    case left, right, middle, x1, x2
+    var number: CGMouseButton {
+        switch self {
+        case .left: return .left
+        case .right: return .right
+        case .middle: return .center
+        case .x1: return CGMouseButton(rawValue: 3)!
+        case .x2: return CGMouseButton(rawValue: 4)!
+        }
+    }
+    var events: (down: CGEventType, up: CGEventType, drag: CGEventType) {
+        switch self {
+        case .left: return (.leftMouseDown, .leftMouseUp, .leftMouseDragged)
+        case .right: return (.rightMouseDown, .rightMouseUp, .rightMouseDragged)
+        default: return (.otherMouseDown, .otherMouseUp, .otherMouseDragged)
+        }
+    }
+}
+enum Modifier: String, Decodable {
+    case cmd, ctrl, alt, shift
+    var flag: CGEventFlags {
+        switch self {
+        case .cmd: return .maskCommand
+        case .ctrl: return .maskControl
+        case .alt: return .maskAlternate
+        case .shift: return .maskShift
+        }
+    }
+}
 
 struct Frame: Codable, Equatable {
     let app: String, pid: pid_t, windowId: CGWindowID
@@ -59,11 +88,13 @@ struct Request: Decodable {
     let keySpec: String?
     let direction: Direction?
     let pages: Double?
-    let count: Int?
+    let count, holdMs: Int?
+    let button: Button?
+    let modifier: Modifier?
     let previous: [Previous]?
 
     enum CodingKeys: String, CodingKey {
-        case action, app, frame, target, x, y, toX, toY, text, direction, pages, count, previous
+        case action, app, frame, target, x, y, toX, toY, text, direction, pages, count, holdMs, button, modifier, previous
         case keySpec = "key"
     }
 }
@@ -89,16 +120,21 @@ func fresh(_ f: Frame) throws {
     let now = nowMS()
     guard f.capturedAt <= now, f.capturedAt >= now - 60_000 else { throw stale }
 }
-func request() throws -> Request {
-    var data = Data()
-    while true {
-        let part = FileHandle.standardInput.readData(ofLength: 8192)
-        if part.isEmpty { break }
-        data.append(part)
-        guard data.count <= 1_048_576 else { throw Failure("请求过大；请勿回传 image。", code: "invalid_request") }
-    }
+func request(_ line: String) throws -> Request {
+    guard line.utf8.count <= 1_048_576 else { throw Failure("请求过大；请勿回传 image。", code: "invalid_request") }
+    let data = Data(line.utf8)
     guard let r = try? JSONDecoder().decode(Request.self, from: data) else {
         throw Failure("需要单个有效 JSON 请求和受支持的 action。", code: "invalid_request")
+    }
+    if let hold = r.holdMs {
+        guard (1...3000).contains(hold), r.action == .key || (r.action == .click && (r.count ?? 1) == 1) else {
+            throw Failure("长按仅支持单击或按键，时长应为 1 到 3000 毫秒。", code: "invalid_request")
+        }
+    }
+    if (r.button != nil && ![.click, .drag].contains(r.action)) ||
+        (r.modifier != nil && ![.click, .drag, .scroll].contains(r.action)) ||
+        (r.count != nil && r.action != .click) {
+        throw Failure("鼠标参数无效。", code: "invalid_request")
     }
     if r.action == .apps {
         guard r.app == nil && r.frame == nil else { throw Failure("apps 不接受 app 或 frame。", code: "invalid_request") }
@@ -116,14 +152,14 @@ func request() throws -> Request {
         guard r.target == nil, r.x == nil, r.y == nil, r.text == nil, r.keySpec == nil else {
             throw Failure("inspect 只接受 app 和可选 frame。", code: "invalid_request")
         }
-    case .click:
+    case .click, .move:
         guard let f = r.frame, f.app == app, f.pid > 0, f.windowId != 0 else { throw Failure("输入必须原样附带该应用上次返回的 frame。", code: "invalid_request") }
         try fresh(f)
         if r.target == nil {
-            guard let x = r.x, let y = r.y else { throw Failure("click 需要元素索引 target 或截图像素坐标 x、y。", code: "invalid_request") }
+            guard let x = r.x, let y = r.y else { throw Failure("鼠标操作需要元素索引 target 或截图像素坐标 x、y。", code: "invalid_request") }
             guard x.isFinite, y.isFinite else { throw Failure("点击坐标无效。", code: "invalid_request") }
         }
-        if let n = r.count, n < 1 || n > 2 { throw Failure("count 只能是 1 或 2。", code: "invalid_request") }
+        if let n = r.count, n < 1 || n > 3 { throw Failure("count 只能是 1、2 或 3。", code: "invalid_request") }
         if r.toX != nil || r.toY != nil || r.text != nil || r.keySpec != nil { throw Failure("click 参数无效。", code: "invalid_request") }
     case .type:
         guard let f = r.frame, f.app == app, f.pid > 0, f.windowId != 0 else { throw Failure("输入必须原样附带该应用上次返回的 frame。", code: "invalid_request") }
@@ -375,18 +411,37 @@ func supports(_ e: AXUIElement, _ action: String) -> Bool {
     guard AXUIElementCopyActionNames(e, &names) == .success, let list = names as? [String] else { return false }
     return list.contains(action)
 }
-// An indexed click asks the app's own accessibility implementation to press the
-// element. Mac Catalyst apps drop mouse events posted to their pid, so a
-// synthetic click at the element's centre is only the fallback.
-func pressElement(_ e: AXUIElement) -> Bool {
-    supports(e, kAXPressAction) && AXUIElementPerformAction(e, kAXPressAction as CFString) == .success
-}
-
 struct AXSnapshot {
     let elements: [Element]
-    let byKey: [String: AXUIElement]
-    let rects: [String: CGRect]
     let truncated: Bool
+}
+
+// Re-resolve just the path of an indexed target. Never keep AX handles across
+// observations or use a new node unless its complete key still matches.
+@available(macOS 14.2, *)
+@MainActor func resolveTarget(_ key: String, _ f: Frame) throws -> AXUIElement {
+    let ax = AXUIElementCreateApplication(f.pid)
+    AXUIElementSetMessagingTimeout(ax, 0.5)
+    let window = try element(ax, kAXFocusedWindowAttribute)
+    guard sameRect(try axRect(window), CGRect(x: f.x, y: f.y, width: f.width, height: f.height)) else { throw focus }
+    var node = window
+    let path = key.prefix { $0 != "|" }
+    let indices = path.split(separator: ".", omittingEmptySubsequences: false)
+    guard indices.first == "w", indices.count <= 41 else { throw stale }
+    for part in indices.dropFirst() {
+        try checkConnected()
+        var children: CFArray?
+        guard let index = Int(part), index >= 0,
+              AXUIElementCopyAttributeValues(node, kAXChildrenAttribute as CFString, index, 1, &children) == .success,
+              let child = (children as? [AXUIElement])?.first else { throw stale }
+        node = child
+    }
+    let role = string(optionalAttribute(node, kAXRoleAttribute)) ?? "AXUnknown"
+    let identifier = string(optionalAttribute(node, kAXIdentifierAttribute)) ?? ""
+    guard "\(path)|\(role)|\(identifier)" == key else { throw stale }
+    var pid: pid_t = 0
+    guard AXUIElementGetPid(node, &pid) == .success, pid == f.pid, try containingWindow(node, window) else { throw focus }
+    return node
 }
 
 // Stable keys keep element indices meaningful across consecutive observations:
@@ -401,12 +456,11 @@ struct AXSnapshot {
     let windowRect = CGRect(x: f.x, y: f.y, width: f.width, height: f.height)
     var nextId = (previous.values.max() ?? -1) + 1
     var elements: [Element] = []
-    var byKey: [String: AXUIElement] = [:]
-    var rects: [String: CGRect] = [:]
     var chars = 0
     var truncated = false
     var stack: [(AXUIElement, String, Int)] = [(window, "w", 0)]
     while let (node, path, depth) = stack.popLast() {
+        try checkConnected()
         guard elements.count < 300, depth <= 40, chars < 48_000 else { truncated = true; break }
         let a = attributeValues(node)
         let role = string(a[0]) ?? "AXUnknown"
@@ -441,21 +495,18 @@ struct AXSnapshot {
         let text = parts.joined(separator: " ")
         chars += text.count
         elements.append(Element(id: id, key: key, depth: depth, text: text))
-        byKey[key] = node
-        if let r = nodeRect { rects[key] = r }
         let children = (a[11] as? [AXUIElement]) ?? []
         for (i, child) in children.enumerated().reversed() {
             stack.append((child, "\(path).\(i)", depth + 1))
         }
     }
     guard !elements.isEmpty else { throw Failure("没有读到该窗口的无障碍树；请确认辅助功能权限并重新 inspect。", code: "ax_denied") }
-    return AXSnapshot(elements: elements, byKey: byKey, rects: rects, truncated: truncated)
+    return AXSnapshot(elements: elements, truncated: truncated)
 }
 
 struct KeySpec {
     let code: CGKeyCode
     let flags: CGEventFlags
-    let units: [UniChar]?
 }
 func parseKey(_ spec: String) throws -> KeySpec {
     let named: [String: CGKeyCode] = [
@@ -464,8 +515,13 @@ func parseKey(_ spec: String) throws -> KeySpec {
         "backspace": CGKeyCode(kVK_Delete), "delete": CGKeyCode(kVK_Delete), "forwarddelete": CGKeyCode(kVK_ForwardDelete),
         "left": CGKeyCode(kVK_LeftArrow), "right": CGKeyCode(kVK_RightArrow),
         "up": CGKeyCode(kVK_UpArrow), "down": CGKeyCode(kVK_DownArrow),
+        "help": CGKeyCode(kVK_Help), "insert": CGKeyCode(kVK_Help),
         "home": CGKeyCode(kVK_Home), "end": CGKeyCode(kVK_End),
         "pageup": CGKeyCode(kVK_PageUp), "pagedown": CGKeyCode(kVK_PageDown),
+        "kp_plus": CGKeyCode(kVK_ANSI_KeypadPlus), "kp_minus": CGKeyCode(kVK_ANSI_KeypadMinus),
+        "kp_multiply": CGKeyCode(kVK_ANSI_KeypadMultiply), "kp_divide": CGKeyCode(kVK_ANSI_KeypadDivide),
+        "kp_decimal": CGKeyCode(kVK_ANSI_KeypadDecimal), "kp_enter": CGKeyCode(kVK_ANSI_KeypadEnter),
+        "kp_equal": CGKeyCode(kVK_ANSI_KeypadEquals), "kp_clear": CGKeyCode(kVK_ANSI_KeypadClear),
         "minus": CGKeyCode(kVK_ANSI_Minus), "-": CGKeyCode(kVK_ANSI_Minus),
         "equal": CGKeyCode(kVK_ANSI_Equal), "=": CGKeyCode(kVK_ANSI_Equal),
         "comma": CGKeyCode(kVK_ANSI_Comma), ",": CGKeyCode(kVK_ANSI_Comma),
@@ -487,11 +543,12 @@ func parseKey(_ spec: String) throws -> KeySpec {
         CGKeyCode(kVK_ANSI_Y), CGKeyCode(kVK_ANSI_Z)]
     let digitCodes: [CGKeyCode] = [CGKeyCode(kVK_ANSI_0), CGKeyCode(kVK_ANSI_1), CGKeyCode(kVK_ANSI_2), CGKeyCode(kVK_ANSI_3),
         CGKeyCode(kVK_ANSI_4), CGKeyCode(kVK_ANSI_5), CGKeyCode(kVK_ANSI_6), CGKeyCode(kVK_ANSI_7), CGKeyCode(kVK_ANSI_8), CGKeyCode(kVK_ANSI_9)]
-    let rawTokens = spec.split(separator: "+").map(String.init)
-    let tokens = spec.lowercased().split(separator: "+").map(String.init)
+    let rawTokens = spec.components(separatedBy: "+").map { $0.trimmingCharacters(in: .whitespaces) }
+    let tokens = rawTokens.map { $0.lowercased() }
     guard let last = tokens.last, !last.isEmpty else { throw Failure("按键格式无效，例如 Return、super+c。", code: "invalid_request") }
     var flags: CGEventFlags = []
     for token in tokens.dropLast() {
+        let before = flags
         switch token {
         case "cmd", "command", "super", "meta": flags.insert(.maskCommand)
         case "ctrl", "control": flags.insert(.maskControl)
@@ -500,26 +557,29 @@ func parseKey(_ spec: String) throws -> KeySpec {
         case "fn": flags.insert(.maskSecondaryFn)
         default: throw Failure("不支持的修饰键：\(token)", code: "invalid_request")
         }
+        guard flags != before else { throw Failure("重复的修饰键。", code: "invalid_request") }
     }
     if last.count == 1, let ch = last.first, ch.isLetter, let i = letters.firstIndex(of: ch) {
-        if let raw = rawTokens.last, raw.count == 1, raw.first?.isUppercase == true { flags.insert(.maskShift) }
-        return KeySpec(code: letterCodes[i], flags: flags, units: nil)
+        if rawTokens.count == 1, rawTokens.last?.first?.isUppercase == true { flags.insert(.maskShift) }
+        return KeySpec(code: letterCodes[i], flags: flags)
     }
     if last.count == 1, let ch = last.first, let d = ch.wholeNumberValue, d >= 0, d <= 9 {
-        return KeySpec(code: digitCodes[d], flags: flags, units: nil)
+        return KeySpec(code: digitCodes[d], flags: flags)
     }
-    if let code = named[last] { return KeySpec(code: code, flags: flags, units: nil) }
-    if last.hasPrefix("f"), let n = Int(last.dropFirst()), n >= 1, n <= 12 {
+    if let code = named[last] { return KeySpec(code: code, flags: flags) }
+    if last.hasPrefix("f"), let n = Int(last.dropFirst()), n >= 1, n <= 20 {
         let codes: [CGKeyCode] = [CGKeyCode(kVK_F1), CGKeyCode(kVK_F2), CGKeyCode(kVK_F3), CGKeyCode(kVK_F4),
             CGKeyCode(kVK_F5), CGKeyCode(kVK_F6), CGKeyCode(kVK_F7), CGKeyCode(kVK_F8),
-            CGKeyCode(kVK_F9), CGKeyCode(kVK_F10), CGKeyCode(kVK_F11), CGKeyCode(kVK_F12)]
-        return KeySpec(code: codes[n - 1], flags: flags, units: nil)
+            CGKeyCode(kVK_F9), CGKeyCode(kVK_F10), CGKeyCode(kVK_F11), CGKeyCode(kVK_F12),
+            CGKeyCode(kVK_F13), CGKeyCode(kVK_F14), CGKeyCode(kVK_F15), CGKeyCode(kVK_F16),
+            CGKeyCode(kVK_F17), CGKeyCode(kVK_F18), CGKeyCode(kVK_F19), CGKeyCode(kVK_F20)]
+        return KeySpec(code: codes[n - 1], flags: flags)
     }
     if last.hasPrefix("kp_"), let d = Int(last.dropFirst(3)), d >= 0, d <= 9 {
         let codes: [CGKeyCode] = [CGKeyCode(kVK_ANSI_Keypad0), CGKeyCode(kVK_ANSI_Keypad1), CGKeyCode(kVK_ANSI_Keypad2),
             CGKeyCode(kVK_ANSI_Keypad3), CGKeyCode(kVK_ANSI_Keypad4), CGKeyCode(kVK_ANSI_Keypad5), CGKeyCode(kVK_ANSI_Keypad6),
             CGKeyCode(kVK_ANSI_Keypad7), CGKeyCode(kVK_ANSI_Keypad8), CGKeyCode(kVK_ANSI_Keypad9)]
-        return KeySpec(code: codes[d], flags: flags, units: nil)
+        return KeySpec(code: codes[d], flags: flags)
     }
     throw Failure("不支持的按键：\(last)", code: "invalid_request")
 }
@@ -590,52 +650,125 @@ func isAncestor(_ ancestor: AXUIElement, of node: AXUIElement) -> Bool {
     // A password field may have enabled secure input while AX was answering.
     guard !IsSecureEventInputEnabled() else { throw Failure("安全输入已启用；请退出密码输入界面后重试。", code: "secure_input") }
     try fresh(f)
+    try checkReadyForInput()
+}
+
+func checkReadyForInput() throws {
+    try checkConnected()
     let held = CGEventSource.flagsState(.combinedSessionState)
     guard held.intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift, .maskSecondaryFn]).isEmpty,
-          !CGEventSource.buttonState(.combinedSessionState, button: .left), !CGEventSource.buttonState(.combinedSessionState, button: .right) else {
+          !Button.allCases.contains(where: { CGEventSource.buttonState(.combinedSessionState, button: $0.number) }) else {
         throw Failure("请松开修饰键和鼠标按钮，重新 inspect 后重试。", code: "modifiers_held")
     }
 }
 
-@available(macOS 14.2, *)
-@MainActor func postClick(_ app: NSRunningApplication, _ f: Frame, _ p: CGPoint, count: Int, expected: AXUIElement?, posted: inout Bool) throws {
-    guard let src = CGEventSource(stateID: .privateState) else { throw Failure("无法创建输入源；请检查辅助功能权限。", code: "input_failed") }
-    var focusedElement: AXUIElement?
-    func mouse(_ type: CGEventType) -> CGEvent? {
-        let e = CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: p, mouseButton: .left)
-        e?.flags = []
-        return e
+// No further request is allowed before the reply. EOF means cancellation.
+func checkConnected() throws {
+    var input = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+    guard poll(&input, 1, 0) == 0 else { throw Failure("桌面操作已取消。", code: "cancelled") }
+}
+
+@MainActor func checkActive(_ app: NSRunningApplication, _ f: Frame, requireBounds: Bool = false) throws {
+    try checkConnected()
+    let list = try windows(), window = try selected(list, app)
+    guard !IsSecureEventInputEnabled(), app.isActive, NSWorkspace.shared.frontmostApplication?.processIdentifier == f.pid,
+          window.id == f.windowId else { throw focus }
+    // A drag can move the window itself. Direct AX actions require the original bounds.
+    if requireBounds {
+        guard window.rect == CGRect(x: f.x, y: f.y, width: f.width, height: f.height),
+              list.filter({ $0.pid == f.pid && $0.rect == window.rect }).count == 1 else { throw stale }
     }
-    for n in 1...count {
-        guard let down = mouse(.leftMouseDown), let up = mouse(.leftMouseUp) else {
-            throw Failure("无法创建输入事件；请检查辅助功能权限。", code: "input_failed")
-        }
-        down.setIntegerValueField(.mouseEventClickState, value: Int64(n))
-        up.setIntegerValueField(.mouseEventClickState, value: Int64(n))
-        try checkInput(app, f, p, expected: expected, focusedElement: &focusedElement)
-        // Click through the HID tap: events posted to a pid are dropped by Mac
-        // Catalyst apps, and the tap moves the cursor to this verified pixel.
-        down.post(tap: .cghidEventTap); up.post(tap: .cghidEventTap)
-        posted = true
+}
+
+@MainActor func hold(_ app: NSRunningApplication, _ f: Frame, _ milliseconds: Int) throws {
+    let until = DispatchTime.now().uptimeNanoseconds + UInt64(milliseconds) * 1_000_000
+    while true {
+        let now = DispatchTime.now().uptimeNanoseconds
+        if now >= until { return }
+        usleep(useconds_t(min(20_000, (until - now) / 1000)))
+        try checkActive(app, f)
     }
 }
 
 @available(macOS 14.2, *)
-@MainActor func postKey(_ app: NSRunningApplication, _ f: Frame, _ spec: KeySpec, expected: AXUIElement?) throws {
+@MainActor func postPointer(_ app: NSRunningApplication, _ f: Frame, _ r: Request, _ p: CGPoint,
+                            end: CGPoint? = nil, expected: AXUIElement? = nil, posted: inout Bool) throws {
+    guard let src = CGEventSource(stateID: .privateState) else { throw Failure("无法创建输入源；请检查辅助功能权限。", code: "input_failed") }
+    let button = r.button ?? .left
+    var focusedElement: AXUIElement?
+    func mouse(_ type: CGEventType, _ point: CGPoint) throws -> CGEvent {
+        guard let event = CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: point, mouseButton: button.number) else {
+            throw Failure("无法创建鼠标事件；请检查辅助功能权限。", code: "input_failed")
+        }
+        event.flags = r.modifier?.flag ?? []
+        event.setIntegerValueField(.mouseEventButtonNumber, value: Int64(button.number.rawValue))
+        return event
+    }
+    if r.action == .move {
+        let move = try mouse(.mouseMoved, p)
+        try checkInput(app, f, p, expected: expected, focusedElement: &focusedElement)
+        move.post(tap: .cghidEventTap)
+        posted = true
+        return
+    }
+    if let end { try checkInput(app, f, end, focusedElement: &focusedElement) }
+    for n in 1...(r.count ?? 1) {
+        let down = try mouse(button.events.down, p), up = try mouse(button.events.up, p)
+        down.setIntegerValueField(.mouseEventClickState, value: Int64(n))
+        up.setIntegerValueField(.mouseEventClickState, value: Int64(n))
+        try checkInput(app, f, p, expected: expected, focusedElement: &focusedElement)
+        // Use the HID tap for Catalyst apps. Release even on cancellation, at
+        // the last verified point, never at an unvisited drag destination.
+        down.timestamp = DispatchTime.now().uptimeNanoseconds
+        down.post(tap: .cghidEventTap)
+        posted = true
+        defer {
+            up.timestamp = DispatchTime.now().uptimeNanoseconds
+            up.post(tap: .cghidEventTap)
+        }
+        if let ms = r.holdMs { try hold(app, f, ms) }
+        if let end {
+            for i in 1...14 {
+                usleep(12_000)
+                try checkActive(app, f)
+                let t = Double(i) / 14
+                let next = CGPoint(x: p.x + (end.x - p.x) * t, y: p.y + (end.y - p.y) * t)
+                let screen = NSPoint(x: next.x, y: CGDisplayBounds(CGMainDisplayID()).height - next.y)
+                guard NSWindow.windowNumber(at: screen, belowWindowWithWindowNumber: 0) == Int(f.windowId) else { throw covered }
+                try mouse(button.events.drag, next).post(tap: .cghidEventTap)
+                up.location = next
+            }
+        }
+    }
+}
+
+@available(macOS 14.2, *)
+@MainActor func postKey(_ app: NSRunningApplication, _ f: Frame, _ spec: KeySpec, expected: AXUIElement?, holdMs: Int? = nil,
+                        pasteboardChange: Int? = nil, posted: inout Bool) throws {
     guard let src = CGEventSource(stateID: .privateState) else { throw Failure("无法创建输入源；请检查辅助功能权限。", code: "input_failed") }
     var focusedElement: AXUIElement?
     guard let down = CGEvent(keyboardEventSource: src, virtualKey: spec.code, keyDown: true),
           let up = CGEvent(keyboardEventSource: src, virtualKey: spec.code, keyDown: false) else {
         throw Failure("无法创建输入事件；请检查辅助功能权限。", code: "input_failed")
     }
-    for e in [down, up] {
-        e.flags = spec.flags
-        if let units = spec.units, !units.isEmpty {
-            units.withUnsafeBufferPointer { e.keyboardSetUnicodeString(stringLength: $0.count, unicodeString: $0.baseAddress!) }
-        }
-    }
+    down.flags = spec.flags
+    up.flags = spec.flags
     try checkInput(app, f, nil, expected: expected, focusedElement: &focusedElement)
-    down.postToPid(f.pid); up.postToPid(f.pid)
+    // AX checks can block while the user copies something else.
+    if let pasteboardChange {
+        guard NSPasteboard.general.changeCount == pasteboardChange else {
+            throw Failure("剪贴板已变化，未发送粘贴按键。", code: "paste_failed")
+        }
+        try checkConnected()
+    }
+    down.timestamp = DispatchTime.now().uptimeNanoseconds
+    down.postToPid(f.pid)
+    posted = true
+    defer {
+        up.timestamp = DispatchTime.now().uptimeNanoseconds
+        up.postToPid(f.pid)
+    }
+    if let ms = holdMs { try hold(app, f, ms) }
 }
 
 @available(macOS 14.2, *)
@@ -645,67 +778,68 @@ func isAncestor(_ ancestor: AXUIElement, of node: AXUIElement) -> Bool {
     // One grapheme per key event: apps that read keys one at a time (Mac
     // Catalyst calculators, games) drop the rest of a multi-character payload,
     // and a single grapheme never splits a surrogate pair or a combining mark.
-    let chunks = text.map { Array(String($0).utf16) }
-    for units in chunks {
+    let ax = AXUIElementCreateApplication(f.pid)
+    AXUIElementSetMessagingTimeout(ax, 0.5)
+    var isTextField: Bool?
+    var remaining = 0
+    var deadline: UInt64 = 0
+    for character in text {
+        let units = Array(String(character).utf16)
+        let control = units.contains { $0 < 32 || $0 == 127 }
         guard let down = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: true),
               let up = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: false) else {
             throw Failure("无法创建输入事件；请检查辅助功能权限。", code: "input_failed")
         }
         for e in [down, up] { units.withUnsafeBufferPointer { e.keyboardSetUnicodeString(stringLength: $0.count, unicodeString: $0.baseAddress!) } }
-        try checkInput(app, f, nil, expected: expected, focusedElement: &focusedElement)
+        // Avoid two full window enumerations per character in a text field.
+        // Always check the focused control, even inside a short burst. Other
+        // controls and transitions such as Tab still get the full check.
+        let fullCheck = remaining == 0 || control || DispatchTime.now().uptimeNanoseconds >= deadline
+        if !fullCheck, let field = focusedElement {
+            guard CFEqual(try element(ax, kAXFocusedUIElementAttribute), field), app.isActive,
+                  NSWorkspace.shared.frontmostApplication?.processIdentifier == f.pid,
+                  !IsSecureEventInputEnabled() else { throw focus }
+            try fresh(f)
+            try checkReadyForInput()
+            remaining -= 1
+        } else {
+            try checkInput(app, f, nil, expected: expected, focusedElement: &focusedElement)
+            remaining = 0
+        }
         down.postToPid(f.pid); up.postToPid(f.pid)
         posted = true
+        if isTextField == nil, let field = focusedElement {
+            let role = string(optionalAttribute(field, kAXRoleAttribute))
+            isTextField = role == kAXTextFieldRole || role == kAXTextAreaRole
+        }
+        if fullCheck, !control, isTextField == true {
+            remaining = 11
+            deadline = DispatchTime.now().uptimeNanoseconds + 40_000_000
+        }
     }
 }
 
 @available(macOS 14.2, *)
-@MainActor func postScroll(_ app: NSRunningApplication, _ f: Frame, _ p: CGPoint, _ direction: Direction, _ pages: Double, expected: AXUIElement?, posted: inout Bool) throws {
+@MainActor func postScroll(_ app: NSRunningApplication, _ f: Frame, _ p: CGPoint, _ direction: Direction, _ pages: Double, modifier: Modifier?, expected: AXUIElement?, posted: inout Bool) throws {
     guard let src = CGEventSource(stateID: .privateState) else { throw Failure("无法创建输入源；请检查辅助功能权限。", code: "input_failed") }
     var focusedElement: AXUIElement?
     let vertical = direction == .up || direction == .down
     let amount = max(1, Int((pages * (vertical ? f.height : f.width) * 0.85).rounded()))
-    let chunks = 6
-    for _ in 0..<chunks {
-        let step = amount / chunks + 1
+    let chunks = min(amount, 3)
+    for i in 0..<chunks {
+        let step = (i + 1) * amount / chunks - i * amount / chunks
         let wheel1: Int32 = vertical ? (direction == .up ? Int32(step) : -Int32(step)) : 0
         let wheel2: Int32 = vertical ? 0 : (direction == .right ? Int32(step) : -Int32(step))
         guard let event = CGEvent(scrollWheelEvent2Source: src, units: .pixel, wheelCount: 2, wheel1: wheel1, wheel2: wheel2, wheel3: 0) else {
             throw Failure("无法创建滚动事件；请检查辅助功能权限。", code: "input_failed")
         }
         event.location = p
-        event.flags = []
+        event.flags = modifier?.flag ?? []
         try checkInput(app, f, p, expected: expected, focusedElement: &focusedElement)
         event.postToPid(f.pid)
         posted = true
-        usleep(6_000)
+        if i + 1 < chunks { usleep(6_000) }
     }
-}
-
-@available(macOS 14.2, *)
-@MainActor func postDrag(_ app: NSRunningApplication, _ f: Frame, _ start: CGPoint, _ end: CGPoint, posted: inout Bool) throws {
-    guard let src = CGEventSource(stateID: .privateState) else { throw Failure("无法创建输入源；请检查辅助功能权限。", code: "input_failed") }
-    var focusedElement: AXUIElement?
-    func mouse(_ type: CGEventType, _ p: CGPoint) -> CGEvent? {
-        let e = CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: p, mouseButton: .left)
-        e?.flags = []
-        return e
-    }
-    guard let down = mouse(.leftMouseDown, start) else { throw Failure("无法创建拖动事件；请检查辅助功能权限。", code: "input_failed") }
-    try checkInput(app, f, start, expected: nil, focusedElement: &focusedElement)
-    // A drag session is driven by the real cursor; pid-targeted events never
-    // reach Mac Catalyst apps and skip the window server's own tracking.
-    down.post(tap: .cghidEventTap)
-    posted = true
-    let steps = 14
-    for i in 1...steps {
-        let t = Double(i) / Double(steps)
-        let p = CGPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t)
-        guard let move = mouse(.leftMouseDragged, p) else { throw Failure("无法创建拖动事件；请检查辅助功能权限。", code: "input_failed") }
-        move.post(tap: .cghidEventTap)
-        usleep(12_000)
-    }
-    guard let up = mouse(.leftMouseUp, end) else { throw Failure("无法创建拖动事件；请检查辅助功能权限。", code: "input_failed") }
-    up.post(tap: .cghidEventTap)
 }
 
 func savePasteboard() -> [[NSPasteboard.PasteboardType: Data]] {
@@ -730,10 +864,11 @@ func restorePasteboard(_ saved: [[NSPasteboard.PasteboardType: Data]]) {
 // The model never needs to sleep between calls.
 @available(macOS 14.2, *)
 @MainActor func settled(_ app: NSRunningApplication, _ bundle: String) async throws -> (frame: Frame, image: CGImage) {
-    try await Task.sleep(nanoseconds: 150_000_000)
+    try await Task.sleep(nanoseconds: 60_000_000)
     var shot = try await snapshot(app, bundle)
-    for _ in 0..<5 {
-        try await Task.sleep(nanoseconds: 110_000_000)
+    for delay: UInt64 in [50, 90, 150] {
+        try await Task.sleep(nanoseconds: delay * 1_000_000)
+        try checkConnected()
         let next = try await snapshot(app, bundle)
         if next.frame.sha256 == shot.frame.sha256 { return next }
         shot = next
@@ -766,11 +901,7 @@ func write(_ reply: Reply) throws {
 }
 
 @available(macOS 14.2, *)
-@MainActor func run() async throws {
-    let r = try request()
-    DispatchQueue.global().asyncAfter(deadline: .now() + 60) {
-        fail(Failure("桌面服务超时；如已要求输入，请先 inspect 检查结果，勿直接重试。", code: "timeout"))
-    }
+@MainActor func run(_ r: Request) async throws {
     if r.action == .apps {
         try write(appsReply())
         return
@@ -804,6 +935,7 @@ func write(_ reply: Reply) throws {
             // capture. Wait passively before checking pixels or posting input.
             let workspace = NSWorkspace.shared
             for _ in 0..<25 {
+                try checkConnected()
                 guard workspace.frontmostApplication?.bundleIdentifier == "com.apple.UserNotificationCenter" else { break }
                 try await Task.sleep(nanoseconds: 200_000_000)
             }
@@ -816,6 +948,7 @@ func write(_ reply: Reply) throws {
             // never relax the identity/geometry check or post a speculative key.
             var matched = false
             for pass in 0..<4 {
+                try checkConnected()
                 var observed = try await snapshot(app, bundle).frame
                 observed.capturedAt = f.capturedAt
                 if observed == f { matched = true; break }
@@ -825,14 +958,7 @@ func write(_ reply: Reply) throws {
                 if pass < 3 { try await Task.sleep(nanoseconds: 170_000_000) }
             }
             guard matched else { throw stale }
-            let ax = try axSnapshot(app, f, previous)
-            var targetElement: AXUIElement?
-            var targetRect: CGRect?
-            if let key = r.target?.key {
-                guard let el = ax.byKey[key] else { throw Failure("元素索引已失效；请重新 inspect，并使用新返回的索引。", code: "stale_view") }
-                targetElement = el
-                targetRect = ax.rects[key]
-            }
+            let targetElement = try r.target.map { try resolveTarget($0.key, f) }
             func screenPoint(_ px: Double, _ py: Double) throws -> CGPoint {
                 guard px >= 0, py >= 0, px < Double(f.pixelWidth), py < Double(f.pixelHeight) else {
                     throw Failure("坐标不在截图内；请按图像左上角起算的像素坐标重试。", code: "invalid_request")
@@ -841,7 +967,7 @@ func write(_ reply: Reply) throws {
                                y: f.y + (floor(py) + 0.5) * f.height / Double(f.pixelHeight))
             }
             func targetPoint() throws -> CGPoint {
-                if let targetRect {
+                if let targetElement, let targetRect = try? axRect(targetElement) {
                     guard targetRect.width > 0, targetRect.height > 0 else { throw Failure("该元素没有可点击区域。", code: "invalid_target") }
                     let center = CGPoint(x: targetRect.midX, y: targetRect.midY)
                     guard CGRect(x: f.x, y: f.y, width: f.width, height: f.height).contains(center) else { throw covered }
@@ -851,43 +977,52 @@ func write(_ reply: Reply) throws {
                 guard let x = r.x, let y = r.y else { throw Failure("缺少元素索引或坐标。", code: "invalid_request") }
                 return try screenPoint(x, y)
             }
-            switch r.action {
-            case .click:
-                // A single indexed click uses the element's own action; double
-                // clicks and coordinate clicks stay synthetic to keep their
-                // semantics (text selection, drag targets, uncovered pixels).
-                if let targetElement, (r.count ?? 1) == 1, pressElement(targetElement) {
-                    posted = true
-                } else {
-                    let point = try targetPoint()
-                    try postClick(app, f, point, count: r.count ?? 1, expected: targetElement, posted: &posted)
+            // Direct AX operations must still be bound to the frontmost window
+            // after resolving the path, including when no mouse event is posted.
+            func checkTarget() throws {
+                try fresh(f)
+                try checkActive(app, f, requireBounds: true)
+                try checkReadyForInput()
+            }
+            func focusTarget() throws {
+                guard let targetElement else { return }
+                try checkTarget()
+                guard AXUIElementSetAttributeValue(targetElement, kAXFocusedAttribute as CFString, true as CFTypeRef) == .success else {
+                    throw Failure("无法聚焦该控件；请点击后再输入。", code: "invalid_target")
                 }
+            }
+            switch r.action {
+            case .click, .move:
+                // AXPress is only equivalent to a plain primary click.
+                if r.action == .click, (r.button ?? .left) == .left, r.modifier == nil, r.holdMs == nil,
+                   (r.count ?? 1) == 1, let targetElement, supports(targetElement, kAXPressAction) {
+                    try checkTarget()
+                    let result = AXUIElementPerformAction(targetElement, kAXPressAction as CFString)
+                    // A timeout can mean the press was already handled. Do not replay it.
+                    if result != .actionUnsupported {
+                        posted = true
+                        guard result == .success else { throw Failure("无法确认控件点击结果。", code: "input_failed") }
+                        break
+                    }
+                }
+                try postPointer(app, f, r, targetPoint(), expected: targetElement, posted: &posted)
             case .key:
                 guard let raw = r.keySpec, let spec = try? parseKey(raw) else {
                     throw Failure("不支持的按键；例如 Return、super+c、a。", code: "invalid_request")
                 }
-                if let targetElement, AXUIElementSetAttributeValue(targetElement, kAXFocusedAttribute as CFString, true as CFTypeRef) != .success {
-                    throw Failure("无法聚焦该控件；请点击后再按键。", code: "invalid_target")
-                }
-                try postKey(app, f, spec, expected: targetElement)
-                posted = true
+                try focusTarget()
+                try postKey(app, f, spec, expected: targetElement, holdMs: r.holdMs, posted: &posted)
             case .type:
-                if let targetElement {
-                    let err = AXUIElementSetAttributeValue(targetElement, kAXFocusedAttribute as CFString, true as CFTypeRef)
-                    guard err == .success else { throw Failure("无法聚焦该控件；请点击后再输入。", code: "invalid_target") }
-                }
+                try focusTarget()
                 try typeText(app, f, r.text ?? "", expected: targetElement, posted: &posted)
-                posted = true
             case .scroll:
                 let point = try targetPoint()
                 guard let direction = r.direction else { throw Failure("缺少滚动方向。", code: "invalid_request") }
-                try postScroll(app, f, point, direction, r.pages ?? 1, expected: targetElement, posted: &posted)
-                posted = true
+                try postScroll(app, f, point, direction, r.pages ?? 1, modifier: r.modifier, expected: targetElement, posted: &posted)
             case .drag:
                 guard let x = r.x, let y = r.y, let tx = r.toX, let ty = r.toY else { throw Failure("缺少拖动坐标。", code: "invalid_request") }
                 let start = try screenPoint(x, y), end = try screenPoint(tx, ty)
-                try postDrag(app, f, start, end, posted: &posted)
-                posted = true
+                try postPointer(app, f, r, start, end: end, posted: &posted)
             case .set:
                 guard let targetElement else { throw Failure("set 需要元素索引。", code: "invalid_request") }
                 var settable = DarwinBoolean(false)
@@ -895,24 +1030,25 @@ func write(_ reply: Reply) throws {
                       settable.boolValue else {
                     throw Failure("该控件不支持直接设值；请点击后输入。", code: "invalid_target")
                 }
+                try checkTarget()
                 let err = AXUIElementSetAttributeValue(targetElement, kAXValueAttribute as CFString, (r.text ?? "") as CFTypeRef)
-                guard err == .success else { throw Failure("无法设置该控件的值；请点击后输入。", code: "invalid_target") }
+                posted = err == .success || err == .cannotComplete
+                guard err == .success else { throw Failure("无法确认控件设值结果。", code: "invalid_target") }
             case .paste:
+                try focusTarget()
+                let board = NSPasteboard.general, original = board.changeCount
                 let saved = savePasteboard()
-                defer { restorePasteboard(saved) }
-                if let targetElement, AXUIElementSetAttributeValue(targetElement, kAXFocusedAttribute as CFString, true as CFTypeRef) != .success {
-                    throw Failure("无法聚焦该控件；请点击后再粘贴。", code: "invalid_target")
-                }
-                let board = NSPasteboard.general
-                board.clearContents()
+                try checkTarget()
+                guard board.changeCount == original else { throw Failure("剪贴板已变化，请重试。", code: "paste_failed") }
+                let ownChange = board.declareTypes([.string], owner: nil)
+                defer { if board.changeCount == ownChange { restorePasteboard(saved) } }
                 guard board.setString(r.text ?? "", forType: .string) else { throw Failure("无法写入剪贴板。", code: "paste_failed") }
-                guard let spec = try? parseKey("super+v") else { throw Failure("无法创建粘贴按键。", code: "paste_failed") }
-                try postKey(app, f, spec, expected: targetElement)
-                posted = true
+                try postKey(app, f, parseKey("super+v"), expected: targetElement, pasteboardChange: ownChange, posted: &posted)
                 try await Task.sleep(nanoseconds: 400_000_000)
             case .apps, .open, .inspect:
                 throw Failure("不是输入操作。", code: "invalid_request")
             }
+            try checkConnected()
             shot = try await settled(app, bundle)
         }
         let ax = try axSnapshot(app, shot.frame, previous)
@@ -928,8 +1064,14 @@ func write(_ reply: Reply) throws {
     }
 }
 if #available(macOS 14.2, *) {
-    do { try await run() } catch let e as Failure { fail(e) } catch { fail("请求失败；请检查桌面状态后重试。") }
-} else { fail("需要 macOS 14.2 或更新版本，以及匹配的 Swift/系统 SDK。") }
+    // Keep the main thread free for AppKit while waiting for the next request.
+    // The parent owns the per-call watchdog and closes stdin on cancellation.
+    while let line = await Task.detached(operation: { readLine() }).value {
+        do { try await run(request(line)) }
+        catch let e as Failure { writeError(e) }
+        catch { writeError(Failure("请求失败；请检查桌面状态后重试。")) }
+    }
+} else { writeError(Failure("需要 macOS 14.2 或更新版本，以及匹配的 Swift/系统 SDK。")) }
 #else
-fail("此工具仅支持 macOS 14.2 或更新版本的本地图形桌面。")
+writeError(Failure("此工具仅支持 macOS 14.2 或更新版本的本地图形桌面。"))
 #endif
