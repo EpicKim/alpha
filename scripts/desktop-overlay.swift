@@ -87,6 +87,20 @@ final class GlowView: NSView {
 let app = NSApplication.shared
 // The indicator may order its panel but must never activate its own process.
 app.setActivationPolicy(.prohibited)
+
+// WindowServer stacking includes click-through windows. Ask AppKit which
+// window would receive mouseDown, without moving the pointer or sending input.
+let args = CommandLine.arguments
+if args.dropFirst().first == "--hit-test" {
+    guard args.count == 6, let pid = pid_t(args[2]), let id = Int(args[3]),
+          let x = Double(args[4]), let y = Double(args[5]), x.isFinite, y.isFinite,
+          NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { exit(1) }
+    let point = NSPoint(x: x, y: CGDisplayBounds(CGMainDisplayID()).height - y)
+    let hit = NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0)
+    print(hit == id ? "hit" : "miss")
+    exit(0)
+}
+
 var panel: Panel?
 var closing = false
 var visibilityCheck: Timer?

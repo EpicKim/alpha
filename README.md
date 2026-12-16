@@ -19,7 +19,7 @@ npm run dev
 
 Alpha runs Cua Driver in a separate process for each active desktop turn. Keep npm's optional dependencies enabled so the native library for your platform is installed. No Hermes installation or shared Cua daemon is required. On macOS, check **Settings → Permissions → Desktop control** for Accessibility and Screen Recording access.
 
-Window access is approved per app. Temporary foreground input, persistent activation, and read-only full-screen captures each require separate one-time approval. Text-only models use the accessibility tree without screenshots.
+Window access is approved per app. Input defaults to the background. An authorized window can be brought forward when needed without another approval. Read-only full-screen captures still require separate one-time approval. Text-only models use the accessibility tree without screenshots.
 
 ## Project agents
 

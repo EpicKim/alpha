@@ -24,7 +24,7 @@ export type FileQuestion = {
 } | {
   operation: 'desktop_access'
   provider: string
-  desktopScope?: 'transient' | 'persistent' | 'screen'
+  desktopScope?: 'screen'
   directory?: never
   background?: never
   windowsHostTerminal?: never

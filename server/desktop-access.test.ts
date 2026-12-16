@@ -31,7 +31,7 @@ test('desktop consent shows the app, screenshot recipient and Codex-style choice
     assert.equal(q.provider, provider)
     assert.equal(q.requestId, 'turn-1')
     const dialog = renderToStaticMarkup(createElement(FileAccessDialog, { chat, question: q }))
-    for (const text of [app, provider, '窗口截图', '仅此一次', '本会话', '始终允许', '拒绝']) assert.ok(dialog.includes(text), text)
+    for (const text of [app, provider, '窗口截图', '必要时切到前台', '仅此一次', '本会话', '始终允许', '拒绝']) assert.ok(dialog.includes(text), text)
     assert.ok(!dialog.includes('仅本轮允许'))
     const allow = { ...q, choice: 'once' }
     for (const change of [{ provider: undefined }, { provider: 'other' }, { target: 'com.example.Other' }, { requestId: 'wrong-turn' }, { operation: 'run_terminal' }]) {
@@ -175,24 +175,22 @@ test('desktop consent fails closed on tool abort or manager turn end', async t =
   assert.deepEqual(fileQuestions(chat), [])
 })
 
-test('a remembered app grant cannot authorize foreground or full-screen access', async () => {
+test('a remembered app grant cannot authorize full-screen access', async () => {
   const chat = 'desktop-focus'
   await withFileAccess(chat, 'turn', async () => {
     const grant = requestDesktopAccess(app, provider, AbortSignal.timeout(5000))
     const [pending] = fileQuestions(chat)
     if (pending) decideFileAccess(chat, { ...pending, choice: 'session' })
     await grant
-    for (const focus of ['transient', 'persistent', 'screen'] as const) {
-      const ask = requestDesktopAccess(app, provider, AbortSignal.timeout(5000), focus)
-      const [q] = fileQuestions(chat)
-      assert.equal(q.desktopScope, focus)
-      const dialog = renderToStaticMarkup(createElement(FileAccessDialog, { chat, question: q }))
-      assert.match(dialog, focus === 'screen' ? /仅截图一次/ : focus === 'transient' ? /恢复焦点/ : /保持置前/)
-      assert.doesNotMatch(dialog, /始终允许/)
-      assert.throws(() => decideFileAccess(chat, { ...q, desktopScope: undefined, choice: 'once' }), /失效/)
-      for (const choice of ['always', 'session']) assert.throws(() => decideFileAccess(chat, { ...q, choice }), /单次授权/)
-      decideFileAccess(chat, { ...q, choice: 'once' })
-      await ask
-    }
+    const ask = requestDesktopAccess('screen', provider, AbortSignal.timeout(5000), 'screen')
+    const [q] = fileQuestions(chat)
+    assert.equal(q.desktopScope, 'screen')
+    const dialog = renderToStaticMarkup(createElement(FileAccessDialog, { chat, question: q }))
+    assert.match(dialog, /仅截图一次/)
+    assert.doesNotMatch(dialog, /始终允许|切到前台/)
+    assert.throws(() => decideFileAccess(chat, { ...q, desktopScope: undefined, choice: 'once' }), /失效/)
+    for (const choice of ['always', 'session']) assert.throws(() => decideFileAccess(chat, { ...q, choice }), /单次授权/)
+    decideFileAccess(chat, { ...q, choice: 'once' })
+    await ask
   })
 })

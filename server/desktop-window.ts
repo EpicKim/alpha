@@ -8,12 +8,12 @@ export type Invoke = (req: DriverRequest, signal: AbortSignal) => Promise<Driver
 export type Mode = 'som' | 'ax' | 'vision'
 type App = { name: string; bundle_id?: string; launch_path?: string; pid: number; active: boolean; running: boolean }
 type Rect = { x: number; y: number; width: number; height: number }
-type Window = { pid: number; window_id: number; title: string; bounds: Rect; layer?: number; z_index?: number | null; is_on_screen: boolean; on_current_space?: boolean }
+type Window = { pid: number; window_id: number; title: string; app_name?: string; bounds: Rect; layer?: number; z_index?: number | null; is_on_screen: boolean; on_current_space?: boolean }
 export type Target = { app: string; pid: number; window_id: number }
 type Element = { element_index?: number; role: string; label?: string; depth: number; value?: string; actions?: string[]; element_token?: string;
   selected?: boolean; enabled?: boolean; screenshot_frame?: { x: number; y: number; w: number; h: number } }
 export type Snapshot = { target: Target; width: number; height: number; bounds?: Rect; hash?: string; captureId?: string;
-  elements: Map<number, { token: string; identity: string; center?: number[] }>; lines: string[]; image?: string; note: string }
+  elements: Map<number, { token: string; center?: number[] }>; lines: string[]; image?: string; note: string }
 export type Call = (action: string, args: DriverRequest['args']) => Promise<DriverReply>
 export const exact = ({ pid, window_id }: Target) => ({ pid, window_id })
 const positive = (n: number) => Number.isSafeInteger(n) && n > 0
@@ -83,6 +83,23 @@ export function discovery(platform: NodeJS.Platform, call: Call, signal: AbortSi
     if (pixelBounds && (Math.abs(window.bounds.width - pixelBounds.width) > 1 || Math.abs(window.bounds.height - pixelBounds.height) > 1)) {
       throw new Error('窗口尺寸已变化，请重新 capture。')
     }
+    return window
+  }
+  async function raise(target: Target) {
+    const raised = await call('bring_to_front', exact(target))
+    const d = raised.data
+    if (d.error || d.refusal || d.status === 'refused' || d.effect === 'refused') throw failure(raised)
+    if (!raised.failed && d.verified !== false && d.activated !== false && d.status !== 'partial' && d.effect !== 'partial') return
+
+    // Focus and pointer hit-testing are separate on macOS. Even a full-size
+    // click-through layer counts as a front window to WindowServer.
+    const effect = d.exact_window_effect as { focused?: boolean; target_visible_ordinary?: boolean; front_in_process_on_display?: boolean } | undefined
+    const observed = d.observed as { focused_window_id?: number; frontmost_pid?: number } | undefined
+    if (platform !== 'darwin' || driverCode(raised) !== 'bring_to_front_exact_window_unverified' || d.status !== 'partial' ||
+      d.pid !== target.pid || d.window_id !== target.window_id || d.process_activated !== true || d.request_accepted !== true ||
+      effect?.focused !== true || effect.target_visible_ordinary !== true || effect.front_in_process_on_display !== false ||
+      observed?.frontmost_pid !== target.pid || observed.focused_window_id !== target.window_id) throw failure(raised)
+    return `窗口 ${target.window_id} 已获得键盘焦点。上层另有窗口，坐标点击将核对实际接收窗口。`
   }
   async function listApps() {
     return (await apps()).sort((a, b) => Number(b.running) - Number(a.running)).slice(0, 400)
@@ -96,7 +113,7 @@ export function discovery(platform: NodeJS.Platform, call: Call, signal: AbortSi
       validRect(w.bounds)).sort((a, b) => visibility(b) - visibility(a) ||
       (b.z_index ?? -1) - (a.z_index ?? -1))
   }
-  async function select(app: string, { app: name, pid, window_id: windowId, action }: Input) {
+  async function select(app: string, { app: name, pid, window_id: windowId, action }: Input, userText?: string) {
     const desktop = name === 'desktop'
     const canLaunch = platform === 'darwin' && !!name && !desktop && !pid && !windowId
     let deadline = Date.now() + (action === 'focus_app' ? 2000 : 0)
@@ -110,14 +127,28 @@ export function discovery(platform: NodeJS.Platform, call: Call, signal: AbortSi
         if (desktop) return platform === 'darwin' ? (w.layer ?? 0) < 0 : /^(program manager|workerw|progman|desktop|桌面)$/i.test(w.title)
         return !w.layer
       })
-      const chosen = candidates[0]
+      // A localized title (飞书) may differ from the process name (Lark).
+      // Use a unique named window or app title only within the authorized PID.
+      const visible = candidates.filter(w => w.is_on_screen)
+      let preferred: Window | undefined
+      if (name && current && !desktop && !windowId && visible.length > 1) {
+        const named = visible.filter(w => w.title?.length >= 2 && userText?.includes(w.title))
+        const main = visible.filter(w => w.title && (matches(current, w.title) || w.title === w.app_name))
+        if (named.length === 1) preferred = named[0]
+        else if (main.length === 1) preferred = main[0]
+      }
+      const chosen = preferred ?? candidates[0]
       // Unknown z-order is not an ordering. Never let the enumeration order
       // decide which of two equally visible documents receives input.
-      if (chosen && !windowId && candidates.slice(1).some(w => visibility(w) === visibility(chosen) &&
+      if (chosen && !preferred && !windowId && candidates.slice(1).some(w => visibility(w) === visibility(chosen) &&
         (w.z_index == null || chosen.z_index == null || w.z_index === chosen.z_index))) {
         throw new Error('无法确定最前面的窗口，请用 list_windows 核对并指定 window_id。')
       }
-      if (chosen && current) return { app, pid: current.pid, window_id: chosen.window_id }
+      if (chosen && current) {
+        const choices = !windowId && visible.length > 1 ? visible.filter(w => w.title).slice(0, 10)
+          .map(w => `${w.window_id}: ${literal(w.title)}`).join(', ') : ''
+        return { target: { app, pid: current.pid, window_id: chosen.window_id }, choices }
+      }
       // macOS apps may outlive their last window. Ask Launch Services to
       // open/reopen once, then wait for a real window on the authorized app.
       if (canLaunch && !launched) {
@@ -141,9 +172,10 @@ export function discovery(platform: NodeJS.Platform, call: Call, signal: AbortSi
     const current = await processFor(app, pid)
     if (!current && pid) throw new Error('目标进程已改变。')
     const list = current ? await windows(current.pid) : []
-    return { running: !!current, windows: list.slice(0, 100).map(w => ({ pid: w.pid, window_id: w.window_id, title: clean(w.title || ''), on_screen: w.is_on_screen })) }
+    return { running: !!current, windows: list.slice(0, 100).map(w => ({ pid: w.pid, window_id: w.window_id, title: clean(w.title || ''), on_screen: w.is_on_screen,
+      bounds: w.bounds, layer: w.layer, z_index: w.z_index })) }
   }
-  return { resolve, verify, listApps, listWindows, select }
+  return { resolve, verify, raise, listApps, listWindows, select }
 }
 
 export function readWindow(target: Target, mode: Mode, preview = false, query?: string): DriverRequest['args'] {
@@ -154,6 +186,16 @@ export function readWindow(target: Target, mode: Mode, preview = false, query?: 
 
 function validRect(r?: Rect): r is Rect {
   return !!r && [r.x, r.y, r.width, r.height].every(Number.isFinite) && r.width > 0 && r.height > 0
+}
+
+// Convert bound screenshot pixels to Quartz points for AppKit hit-testing only.
+// Cua still receives the original pixels and the single-use capture ID.
+export function clickPoint(frame: Snapshot, b: Rect, [px, py]: number[]) {
+  const before = frame.bounds
+  if (!before || !frame.captureId || b.x !== before.x || b.y !== before.y || b.width !== before.width || b.height !== before.height) {
+    throw new Error('置前后窗口位置或大小不确定，未发送点击，请重新 capture。')
+  }
+  return [b.x + px * b.width / frame.width, b.y + py * b.height / frame.height]
 }
 
 export function pixels(reply: DriverReply) {
@@ -181,7 +223,7 @@ export function snapshot(target: Target, mode: Mode, reply: DriverReply): Snapsh
   if (!Array.isArray(rows)) throw new Error('未收到无障碍树。')
   const notes: string[] = []
   if (d.degraded_reason) notes.push(String(d.degraded_reason))
-  let size = 0
+  let size = 0, webDepth = Infinity
   for (const e of rows as Element[]) {
     if (!e?.role || typeof e.role !== 'string') continue
     const index = e.element_index, token = e.element_token
@@ -189,7 +231,11 @@ export function snapshot(target: Target, mode: Mode, reply: DriverReply): Snapsh
       e.enabled === false && 'disabled', e.selected && 'selected', e.actions?.length && `[${e.actions.slice(0, 10).map(clean).join(',')}]`]
     // Use the driver's delivered pixel rectangle, not the OS window bounds:
     // e.g. the Windows DWM bitmap origin excludes invisible resize borders.
-    const f = e.screenshot_frame
+    // Web content can expose unscaled text bounds at non-default zoom.
+    // Retain the AX tokens, but don't paint static labels as click targets.
+    if (e.depth <= webDepth) webDepth = e.role === 'AXWebArea' ? e.depth : Infinity
+    const webLabel = webDepth !== Infinity && (e.role === 'AXWebArea' || e.role === 'AXStaticText' && !e.actions?.includes('AXPress'))
+    const f = webLabel ? undefined : e.screenshot_frame
     let center: number[] | undefined
     if (f && f.w > 0 && f.h > 0 && width) {
       const x = Math.floor(f.x + f.w / 2)
@@ -201,11 +247,13 @@ export function snapshot(target: Target, mode: Mode, reply: DriverReply): Snapsh
     if (size > 24000 || lines.length >= 300) { notes.push('元素列表已截断，可用 query 缩小范围'); break }
     if (index !== undefined) {
       if (!Number.isSafeInteger(index) || index < 0 || elements.has(index) || !token || token !== `${d.snapshot_id}:${index}` || !/^s[0-9a-f]{8}:\d+$/.test(token)) throw new Error('无效或重复的元素凭据。')
-      elements.set(index, { token, identity: line, center })
+      elements.set(index, { token, center })
     }
     lines.push(line)
   }
-  if (axOnly && !lines.length) throw new Error('未获取到无障碍元素，请检查辅助功能权限或调整查询。')
+  if (!lines.length && d.filtered_element_count === 0 && Number(d.total_element_count) > 0) {
+    notes.push('当前窗口没有匹配 query 的控件。可调整查询、用 vision 查看或用 list_windows 核对弹窗。')
+  } else if (axOnly && !lines.length) throw new Error('未获取到无障碍元素，请检查辅助功能权限或调整查询。')
   if (axOnly && mode === 'som') notes.push('未获取到窗口截图，仅返回无障碍树。')
   if (d.truncated) notes.push(`无障碍树不完整：${d.truncation_reason ?? '已截断'}`)
   return { target, image, elements, lines, width, height, bounds, note: notes.join(' · '),

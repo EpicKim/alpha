@@ -25,7 +25,7 @@ function session(t: TestContext, options: Omit<Deps, 'invoke'> & {
   t.after(() => turn.abort())
   let n = 0
   const [tool] = createDesktopTools(provider, options.images !== false, turn.signal, {
-    platform: 'darwin', ...options,
+    platform: 'darwin', hitTest: async () => { throw new Error('unexpected hit test') }, ...options,
     async authorize(id, recipient, signal, focus) {
       assert.equal(recipient, provider)
       approvals.push(focus ?? id)
@@ -202,6 +202,9 @@ test('confirmation wins over escalation, and only zero delivery recommends set_v
   const failure = verdict('click', { failed: true, data: { code: 'background_unavailable', escalation: { recommended: 'foreground' } } })
   assert.equal(failure.decision, 'escalate')
   assert.equal(failure.recommended, 'foreground')
+  const wrongWindow = verdict('press_key', { data: { effect: 'refused', error: { code: 'window_not_key' }, escalation } })
+  assert.equal(wrongWindow.decision, 'escalate')
+  assert.equal(wrongWindow.recommended, 'list_windows')
   assert.equal(classify({ effect: 'unverifiable', code: 'other' }).decision, 'verify_fresh_state')
   const zero = { code: 'type_text_incomplete', requested_chars: 10, delivered_chars: 0 }
   const empty = classify(zero), partial = classify({ ...zero, delivered_chars: 2 })
@@ -210,21 +213,106 @@ test('confirmation wins over escalation, and only zero delivery recommends set_v
   assert.equal(partial.decision, 'verify_fresh_state')
 })
 
-test('foreground is never an automatic retry and requires its own one-time approval', async t => {
-  const s = session(t, { respond: req => req.action === 'click' ? { data: { effect: 'suspected_noop', escalation: { target: 'foreground', reason: 'suspected_noop' } } } : undefined })
-  const { view } = await s.run(capture)
-  const front = { ...step, delivery_mode: 'foreground' }
-  await assert.rejects(s.run({ ...front, view }), /前台/)
-  const result = await s.run({ ...step, view })
+test('a background no-op upgrades the next click on the same window without replay or further approval', async t => {
+  const user = { text: '用computer-use操作飞书，我要把语言改成英文' }
+  const s = session(t, { userRequest: () => user, hitTest: async (pid, id) => pid === 17 && id === 41, respond: ({ action, args }) => {
+    if (action === 'list_apps') return { data: { apps: [{ ...apps[0], name: 'Lark', bundle_id: 'com.electron.lark' }] } }
+    if (action === 'list_windows') return { data: { windows: [
+      { ...windows[1], title: '群聊会话记录', is_on_screen: true },
+      { ...windows[0], title: '飞书', is_on_screen: true },
+    ] } }
+    if (action === 'click' && !args.delivery_mode) return { data: { effect: 'suspected_noop', escalation: { target: 'foreground' } } }
+  } })
+  const first = await s.run({ action: 'capture', app: 'Lark', mode: 'vision' })
+  assert.match(first.text, /窗口 41/)
+  assert.match(first.text, /42: "群聊会话记录"/)
+  const click = { action: 'click', mode: 'vision', coordinate: [72, 37] }
+  const result = await s.run({ ...click, view: first.view })
   assert.match(result.text, /escalate/)
   assert.equal(s.inputs().length, 1)
   assert.equal(s.inputs()[0].args.delivery_mode, undefined)
-  await assert.rejects(s.run({ ...front, view: result.view, element: 2 }), /前台/)
-  await assert.rejects(s.run({ ...front, view: result.view, bring_to_front: true }), /前台/)
-  const next = await s.run({ ...front, view: result.view })
-  assert.deepEqual(s.approvals, [app, 'transient'])
-  assert.equal(s.inputs()[1].args.delivery_mode, 'foreground')
-  await assert.rejects(s.run({ ...front, view: next.view }), /前台/)
+  const fresh = await s.run({ action: 'capture', window_id: 41, mode: 'vision' })
+  await assert.rejects(s.run({ ...click, view: result.view }), /凭据/)
+  const next = await s.run({ ...click, coordinate: [44, 38], view: fresh.view })
+  assert.equal(s.inputs()[1].action, 'bring_to_front')
+  assert.deepEqual(s.inputs()[2].args, { pid: 17, window_id: 41, x: 44, y: 38, button: 'left', capture_id: 'c3', delivery_mode: 'foreground' })
+  await s.run({ ...click, view: next.view })
+  assert.equal(s.inputs()[3].args.delivery_mode, 'foreground')
+  const pinned = await s.run({ action: 'capture', window_id: 42 })
+  await s.run({ ...click, view: pinned.view })
+  assert.equal(s.inputs()[4].args.window_id, 42)
+  assert.equal(s.inputs()[4].args.delivery_mode, undefined)
+  assert.deepEqual(s.approvals, ['com.electron.lark'])
+})
+
+test('AX pixel advice survives scroll and observation; a menu stays active through the next selection', async t => {
+  const s = session(t, { hitTest: async () => true, respond({ action, args }) {
+    if (action === 'get_window_state' && args.query) return { image, data: {
+      pid: 17, window_id: 42, snapshot_id: 's0000000a', window_bounds: bounds, elements: [
+        { role: 'AXWebArea', depth: 1 },
+        { role: 'AXStaticText', depth: 2, label: '简体中文', element_index: 83, element_token: 's0000000a:83',
+          screenshot_frame: { x: 10, y: 20, w: 10, h: 10 } },
+      ],
+    } }
+    if (action === 'click' && args.element_token) return { data: { effect: 'suspected_noop', escalation: { target: 'pixel' } } }
+  } })
+  const first = await s.run({ ...capture, query: '简体中文' })
+  assert.match(first.text, /\[83\] AXStaticText/)
+  assert.doesNotMatch(first.text, /@15,25/)
+  await s.run({ action: 'click', element: 83, view: first.view, capture_after: false })
+  const fresh = await s.run({ ...capture, mode: 'vision' })
+  const scrolled = await s.run({ action: 'scroll', direction: 'up', view: fresh.view })
+  const expanded = await s.run({ action: 'click', coordinate: [50, 36], view: scrolled.view })
+  await s.run({ action: 'click', coordinate: [50, 58], view: expanded.view })
+  assert.deepEqual(s.inputs().map(r => [r.action, r.args.delivery_mode]), [
+    ['click', undefined], ['scroll', undefined], ['bring_to_front', undefined], ['click', 'foreground'], ['click', 'foreground'],
+  ])
+  assert.deepEqual(s.approvals, [app])
+})
+
+test('a failed background delivery returns a fresh view; a partial activation never sends the input', async t => {
+  const s = session(t, { respond: ({ action }) => {
+    if (action === 'click') return { failed: true, data: { code: 'background_unavailable', escalation: { recommended: 'foreground' } } }
+    if (action === 'bring_to_front') return { data: { effect: 'partial' } }
+  } })
+  const { view } = await s.run(capture)
+  const fresh = await s.run({ ...step, view })
+  assert.ok(fresh.view)
+  await assert.rejects(s.run({ ...step, view: fresh.view, delivery_mode: 'foreground', bring_to_front: true }), /未完成/)
+  assert.deepEqual(s.inputs().map(r => r.action), ['click', 'bring_to_front'])
+})
+
+test('a focused macOS window under a full-size overlay keeps its view; actual pointer hits decide delivery', async t => {
+  const panel = { ...windows[1], is_on_screen: true, title: '' }
+  const observed = { focused_window_id: 41, frontmost_pid: 17, process_front_window_on_display: 42 }
+  const hits: number[][] = []
+  const s = session(t, { async hitTest(pid, id, x, y) {
+    hits.push([pid, id, x, y])
+    return x === -70
+  }, respond({ action, args }) {
+    if (action === 'list_windows') return { data: { windows: [{ ...windows[0], is_on_screen: true }, panel] } }
+    if (action === 'bring_to_front') return { failed: true, code: 'bring_to_front_exact_window_unverified', data: {
+      ...args, status: 'partial', process_activated: true, request_accepted: true, observed,
+      exact_window_effect: { focused: true, target_visible_ordinary: true, front_in_process_on_display: false },
+    } }
+    if (action === 'get_window_state' && args.query) return { data: { pid: 17, window_id: 41, elements: [], filtered_element_count: 0, total_element_count: 123 } }
+  } })
+  const observe = () => s.run({ ...capture, window_id: 41, mode: 'vision' })
+  const click = { action: 'click', coordinate: [60, 35], bring_to_front: true, mode: 'ax', query: 'English' }
+  const first = await s.run({ action: 'focus_app', app, raise_window: true, window_id: 41, mode: 'vision' })
+  assert.match(first.text, /窗口 41 已获得键盘焦点/)
+  await assert.rejects(s.run({ ...click, bring_to_front: false, view: first.view, coordinate: [20, 20] }), /遮挡.*未发送点击/)
+  await assert.rejects(s.run({ ...click, view: first.view }), /凭据/)
+  observed.focused_window_id = 42
+  await assert.rejects(s.run({ ...click, view: (await observe()).view }), /unverified/)
+  observed.focused_window_id = 41
+  const result = await s.run({ ...click, view: (await observe()).view })
+  assert.deepEqual(hits, [[17, 41, -90, 130], [17, 41, -70, 137.5]])
+  assert.match(result.text, /没有匹配 query/)
+  assert.doesNotMatch(result.text, /capture_error|权限/)
+  assert.deepEqual(s.inputs().filter(r => r.action === 'click'), [{ action: 'click', args: {
+    pid: 17, window_id: 41, delivery_mode: 'foreground', x: 60, y: 35, button: 'left', capture_id: 'c3',
+  } }])
 })
 
 test('a structured refusal with a successful transport still revokes permission', async t => {
@@ -236,19 +324,21 @@ test('a structured refusal with a successful transport still revokes permission'
   assert.equal(s.inputs().length, 1)
 })
 
-test('persistent focus is bound to the named app and current user direction, not the first app', async t => {
-  let user = { text: '请把编辑器切到前台，然后打开其他应用' }
+test('authorized foreground input and persistent focus need no special wording or further grant', async t => {
+  const user = { text: '允许' }
   const s = session(t, { userRequest: () => user })
-  const front = { action: 'focus_app', app, raise_window: true }
-  await assert.rejects(s.run({ ...front, app: other }), /前台/)
-  await s.run(front)
-  assert.deepEqual(s.approvals, [app, 'persistent'])
-  assert.deepEqual(s.inputs(), [{ action: 'bring_to_front', args: { pid: 17, window_id: 42 } }])
-  for (const text of ['不要切到前台', '为什么又是foreground？默认应该是后台', '前台操作是什么意思？', '我没让你切到前台', 'Do not bring the app to the front', '请写下以下文字：\n前台操作编辑器', '如果能后台就不要切到前台']) {
-    user = { text }
-    await assert.rejects(s.run(front), /前台/)
+  const { view } = await s.run({ ...capture, window_id: 41 })
+  const front = { ...step, delivery_mode: 'foreground' }
+  const next = await s.run({ ...front, view })
+  await s.run({ ...front, view: next.view, bring_to_front: true })
+  const raised = await s.run({ action: 'focus_app', app, pid: 17, raise_window: true })
+  await s.run({ ...step, view: raised.view, bring_to_front: true })
+  assert.deepEqual(s.inputs().map(r => r.action), ['click', 'bring_to_front', 'click', 'bring_to_front', 'bring_to_front', 'click'])
+  for (const { action, args } of s.inputs()) {
+    assert.equal(args.window_id, 41)
+    if (action === 'click') assert.equal(args.delivery_mode, 'foreground')
   }
-  assert.equal(s.inputs().length, 1)
+  assert.deepEqual(s.approvals, [app])
 })
 
 test('a new instruction during approval or activation stops the next input', async t => {
@@ -260,7 +350,7 @@ test('a new instruction during approval or activation stops the next input', asy
   const { view } = await s.run(capture)
   await assert.rejects(s.run({ ...step, view, delivery_mode: 'foreground', bring_to_front: true }), /已变化/)
   assert.deepEqual(s.inputs().map(i => i.action), ['bring_to_front'])
-  assert.deepEqual(s.approvals, [app, 'transient', 'persistent'])
+  assert.deepEqual(s.approvals, [app])
 })
 
 test('live preview uses display_only and cannot replace the snapshot', async t => {
@@ -383,8 +473,13 @@ test('background-only user instructions override escalation advice and prevent u
   const { view } = await s.run(capture)
   const result = await s.run({ ...step, view })
   await assert.rejects(s.run({ ...step, view: result.view, delivery_mode: 'foreground' }), /前台/)
-  await assert.rejects(s.run({ action: 'focus_app', app: other, raise_window: true }), /前台/)
-  assert.deepEqual(s.inputs().map(i => i.action), ['click'])
+  await s.run({ ...step, view: result.view })
+  assert.equal(s.inputs()[1].args.delivery_mode, undefined)
+  for (const text of ['只在后台操作', '不要切到前台', '别抢焦点', 'Do not bring the app to the front']) {
+    user.text = text
+    await assert.rejects(s.run({ action: 'focus_app', app: other, raise_window: true }), /前台/)
+  }
+  assert.deepEqual(s.inputs().map(i => i.action), ['click', 'click'])
   assert.deepEqual(s.approvals, [app])
 })
 

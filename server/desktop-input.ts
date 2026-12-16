@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import { StringEnum, Type, type Static } from '@mariozechner/pi-ai'
 import type { DriverReply, DriverRequest } from './desktop-native'
 import { driverCode, exact, type Snapshot } from './desktop-window'
@@ -35,9 +34,9 @@ export const parameters = Type.Object({
   text: Type.Optional(Type.String({ maxLength: 65536 })), value: Type.Optional(Type.String({ maxLength: 65536, description: 'set_value: field value, slider value or option label.' })),
   keys: Type.Optional(Type.String({ maxLength: 128, description: 'Key or chord, e.g. return, cmd+s, ctrl+shift+t.' })),
   seconds: Type.Optional(Type.Number({ minimum: 0, maximum: 30 })),
-  raise_window: Type.Optional(Type.Boolean({ description: 'focus_app only. Persistent activation requires separate approval.' })),
-  delivery_mode: Type.Optional(StringEnum(['background', 'foreground'] as const, { description: 'Default background. Temporary foreground requires separate approval.' })),
-  bring_to_front: Type.Optional(Type.Boolean({ description: 'Persistent activation before foreground input; separate approval.' })),
+  raise_window: Type.Optional(Type.Boolean({ description: 'focus_app only. Activate the selected window and leave it in front.' })),
+  delivery_mode: Type.Optional(StringEnum(['background', 'foreground'] as const, { description: 'Background by default. Foreground temporarily activates the authorized window without further approval.' })),
+  bring_to_front: Type.Optional(Type.Boolean({ description: 'Keep the target in front across interactions, e.g. a menu. Implies foreground delivery.' })),
   capture_after: Type.Optional(Type.Boolean({ description: 'Return a fresh observation after input (default true).' })),
 }, { additionalProperties: false })
 export type Input = Static<typeof parameters>
@@ -114,15 +113,6 @@ export function inputRequest(input: Input, view: Snapshot, platform: NodeJS.Plat
   }
 }
 
-// Advice to retry in the foreground is specific to this input. A fresh
-// capture rotates driver tokens, so compare the element's observed identity
-// instead. Do not retain the typed text in the escalation record.
-export function inputIdentity(request: DriverRequest, view: Snapshot, element?: number) {
-  const { capture_id, delivery_mode, element_token, ...args } = request.args
-  const control = element === undefined ? undefined : view.elements.get(element)?.identity
-  return createHash('sha256').update(JSON.stringify([request.action, args, control])).digest('hex')
-}
-
 // A successful transport is not evidence that a control changed. Match the
 // Hermes delivery ladder, with confirmation taking precedence over advice.
 export function verdict(action: string, reply: DriverReply) {
@@ -137,6 +127,11 @@ export function verdict(action: string, reply: DriverReply) {
   const evidence = { ok: !failed && !refused, effect: d.effect, route: d.route, delivery_mode: delivery?.mode, code,
     delivered_chars: delivered, requested_chars: d.requested_chars, message: reply.message ?? error?.hint }
   if (d.effect === 'confirmed') return { ...evidence, decision: 'done' as const }
+  // A different key window is a targeting problem, not a delivery failure.
+  // Never promote a rejected key into a foreground key on the wrong window.
+  if (code === 'window_not_key' && (refused || failed)) {
+    return { ...evidence, decision: 'escalate' as const, recommended: 'list_windows', reason: code }
+  }
   // Zero delivery on an incomplete write is distinct from a synthesis budget
   // refusal. The latter can require chunking, not replacing the whole field.
   if (typed && code === 'type_text_incomplete' && delivered === 0 && Number(d.requested_chars) > 0) {
