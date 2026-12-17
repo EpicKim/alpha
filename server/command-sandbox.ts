@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdtemp, realpath, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { isAbsolute, join, resolve } from 'node:path'
+import { delimiter, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const macosNetworkPolicy = `(allow system-socket
@@ -133,12 +133,13 @@ export async function prepareWorkspaceCommand(cwd: string, command: string, opti
     ) : {}
     const launch = () => spawn(spec.path, spec.args, {
       cwd, detached: !windows, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...windowsEnv, ALPHA_MODEL: options.model?.id, ALPHA_PROVIDER: options.model?.provider, ALPHA_CHAT_ID: options.chatId, ...(windows && {
+      env: { ...windowsEnv, ALPHA_MODEL: options.model?.id, ALPHA_PROVIDER: options.model?.provider, ALPHA_CHAT_ID: options.chatId,
+        PATH: [join(process.cwd(), 'bin'), process.env.PATH].filter(Boolean).join(delimiter), ...(windows && {
         ALPHA_JOB_SOURCE: fileURLToPath(new URL('./windows-terminal-job.cs', import.meta.url)),
         // Let PowerShell flush formatted objects on success. An unconditional
         // exit here would drop short tables such as Get-NetTCPConnection.
         ALPHA_COMMAND: command + '\nif ($?) { $global:LASTEXITCODE = 0 } elseif (-not $LASTEXITCODE) { $global:LASTEXITCODE = 1 }',
-      }), PATH: process.env.PATH, HOME: process.env.HOME, LANG: process.env.LANG, LC_ALL: process.env.LC_ALL,
+      }), HOME: process.env.HOME, LANG: process.env.LANG, LC_ALL: process.env.LC_ALL,
         TMPDIR: scratch, TMP: scratch, TEMP: scratch, XDG_CACHE_HOME: scratch, npm_config_cache: scratch },
     })
     const cleanup = () => rm(scratch, { recursive: true, force: true, maxRetries: 3 })

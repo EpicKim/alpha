@@ -191,7 +191,7 @@ export async function executeManagerTask(agent: AgentId, input: string, cwd: str
   const language = replyLanguage === 'en' ? '英语' : replyLanguage === 'zh-CN' ? '简体中文' : '用户的语言'
   const languageInstruction = `用${language}自然回复`
   const preferredLanguage = replyLanguage && replyLanguage !== 'auto' ? languageInstruction + '。' : ''
-  const alphaCliInstruction = '需要操作 Alpha 自身时，使用 alpha CLI，不要直接操作 Alpha 的内部文件或数据库。'
+  const alphaCliInstruction = '需要操作 Alpha 自身时，使用 alpha CLI，不要直接操作 Alpha 的内部文件或数据库。小A是 Alpha 的管家 super agent，查询小A或管家自身的对话使用 alpha chats 和 alpha chat，不要使用 alpha agents 或 alpha agent，后者只查询具体项目 Agent。'
   let instructions = roleInstructions ? preferredLanguage + roleInstructions : `${languageInstruction}，需要查证或执行任务时调用工具，缺少关键信息时直接提问。用户要求只给方案或先别修改时，以解释和建议作答。遵循执行中收到的补充要求。`
   instructions += `\n${alphaCliInstruction}`
   if (projectReply) instructions += `\n在本项目会话交付结果，说明实际完成和验证的内容。如果本轮有适合提交且尚未提交的代码改动，可询问用户是否查看差异或提交。按用户回复继续，提交前核对本轮改动范围。需要用户答复或决定时，最终回复首行写 ${clarificationMarkers[0]}，下一行起写给用户看的完整消息。`
