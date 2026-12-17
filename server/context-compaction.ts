@@ -36,12 +36,15 @@ function excerpt(lines: string[], capacity: number) {
 }
 
 // Pi retains the original messages for tool execution, steering and auditing.
-// Project a checkpoint onto subsequent requests only for the same recipient.
+// A checkpoint summarizes a message boundary in the live transcript. Keep it
+// across model switches so a smaller context window does not summarize the
+// already-compressed prefix from scratch.
 export function contextCompactor() {
-  let checkpoint: { recipient: string; through: Message; text: string } | undefined
-  return (model: Model<Api>, context: Context, recipient: string, unchanged: () => boolean) => {
+  let checkpoint: { through: Message; text: string } | undefined
+  return (model: Model<Api>, context: Context, _recipient: string, unchanged: () => boolean) => {
     const { messages } = context
-    const start = checkpoint?.recipient === recipient ? messages.indexOf(checkpoint.through) + 1 : 0
+    const checkpointIndex = checkpoint ? messages.indexOf(checkpoint.through) : -1
+    const start = checkpointIndex >= 0 ? checkpointIndex + 1 : 0
     function project(end: number, text: string): Context {
       // Keep user requests (including steering and attachments) verbatim.
       const users = messages.slice(0, end).filter(message => message.role === 'user' && !isInternalMessage(message))
@@ -114,7 +117,7 @@ export function contextCompactor() {
       if (!unchanged()) throw new Error('模型已切换，请重试。')
       const text = result.content.filter(block => block.type === 'text').map(block => block.text).join('\n').trim().slice(0, 4800)
       if (!['stop', 'length'].includes(result.stopReason) || !text) throw new Error(result.errorMessage || '上下文压缩未生成摘要。')
-      checkpoint = { recipient, through: pending[end - 1], text }
+      checkpoint = { through: pending[end - 1], text }
       onActivity?.('正在请求模型')
       return project(start + end, text)
     }

@@ -274,7 +274,7 @@ function retryModelRequest(model: Model<Api>, signal: AbortSignal | undefined, o
           const failed = event.type === 'error' ? event.error : event.type === 'done' && event.reason === 'length' ? event.message : undefined
           if (!hasContent && failed && !failed.content.length) {
             lastError = failed.errorMessage
-            retry = attempt < maxModelRequestAttempts && !signal?.aborted
+            retry = attempt < maxModelRequestAttempts && !signal?.aborted && !isContextOverflow(failed, model.contextWindow)
             if (retry) break
           }
           if (start) { output.push(start); start = undefined }
@@ -538,7 +538,7 @@ async function promptPi(prompt: string | (() => string), signal: AbortSignal, sy
   let requestSnapshot: ContextSnapshot | undefined
   let comparePrefix: ReturnType<typeof capturePrefix>
   const stream = compactingStream()
-  const omittedHistory = new Set<string>()
+  let omittedHistory = false
   const instance = new Agent({
     sessionId: sessionFor(recipientId(initial, selection.model)),
     getApiKey: () => activeConfig.key,
@@ -598,7 +598,7 @@ async function promptPi(prompt: string | (() => string), signal: AbortSignal, sy
       let replayed: boolean | undefined
       return stream(selected.model, current, next.key, streamOptions?.signal, options.onActivity, input => {
         const active = prefix.length ? { ...input, messages: [...prefix, ...input.messages] } : input
-        if (omittedHistory.has(recipient)) return open({ ...active, systemPrompt: current.systemPrompt + '\n历史记录因容量限制已省略，涉及先前工具结果时请重新查证。' })
+        if (omittedHistory) return open({ ...active, systemPrompt: current.systemPrompt + '\n历史记录因容量限制已省略，涉及先前工具结果时请重新查证。' })
         // Never refill space freed by recovery with history that did not fit before.
         if (replayed === false) return open(active)
         const reports = live.reportHistory?.replay(recipient, selected.model, active) ?? []
@@ -607,7 +607,7 @@ async function promptPi(prompt: string | (() => string), signal: AbortSignal, sy
         return open(replayed ? { ...input, messages: [...prefix, ...previous, ...input.messages] } : active)
       }, recipient, unchanged, () => {
         if (!replayed) return false
-        omittedHistory.add(recipient)
+        omittedHistory = true
         return true
       })
     }) : guardedStream((model, input, streamOptions) => stream(model, input, initial.key, streamOptions?.signal, options.onActivity, context => {
