@@ -13,7 +13,6 @@ import type { AgentRequest } from './agents'
 import { workflowContext, workflowMaterialTool, type WorkflowMaterial } from './workflow-context'
 import { appendActivity, appendText, maxLiveText } from './agent-progress'
 import { InputRequired } from './clarification'
-import { projectAgentTool } from './project-agent-tool'
 import type { ChatAttachment } from '../shared/chat-attachments'
 import { attachmentBlocks } from './chat-attachments'
 import { withFileAccess, fileQuestions } from './file-access'
@@ -523,7 +522,7 @@ export class Runner {
             } else this.updates.emit(run.id)
           }
         },
-        agent, source, model, reasoningEffort, inbox, queryTool: projectAgentTool(this.store),
+        agent, source, model, reasoningEffort, inbox,
         attachmentContent: attachmentBlocks(this.store, run.attachments), handoff,
         materialTool: workflowMaterialTool(getMaterials),
         get prompt() { return workflowContext(getMaterials()).prompt }, cwd, signal, loopReport: !!roundInstructions,

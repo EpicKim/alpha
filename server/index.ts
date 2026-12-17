@@ -34,6 +34,7 @@ import { managerPreview } from './manager-preview'
 import { memorySettingsRoute } from '../shared/memory-settings.js'
 import { memorySettingsRequest } from './memory-settings-http.js'
 import { assignSubagentAliases } from './manager-planner'
+import { createProjectDirectory } from './project-initialization'
 import { browseWorkspace, dataDirectory, listWorkspaceEntries, resolveWorkspacePath } from './paths'
 import { purgeWorkspaceTrash } from './workspace-trash'
 import { renameWorkspace } from './workspace-rename'
@@ -162,6 +163,18 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
       return json(res, 200, store.saveClientPreferences(body.values))
     }
     throw new HttpError(405, '不支持此请求方法。')
+  }
+  if (pathname === '/api/workspaces/create' && method === 'POST') {
+    const { name } = await readObject(req)
+    const reserved = [...store.workspaceHistory.history?.paths ?? [], ...store.workspaceHistory.history?.trashedPaths ?? []]
+    const workspacePath = createProjectDirectory(projectRoot, name as string, reserved)
+    store.discoverProject(workspacePath)
+    store.seedWorkspaceChoice(workspacePath, store.preferredModelChoice)
+    const snapshot = store.workspaceHistory
+    const history = snapshot.history ?? { current: workspacePath, paths: [] }
+    const paths = [...history.paths, workspacePath]
+    store.saveWorkspaceHistory(snapshot.revision, { ...history, current: workspacePath, paths })
+    return json(res, 201, { workspacePath })
   }
   if (pathname === '/api/workspaces/trash/delete') {
     if (method !== 'POST') throw new HttpError(405, '不支持此请求方法。')

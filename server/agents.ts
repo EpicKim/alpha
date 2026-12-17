@@ -99,7 +99,6 @@ export async function configurePi(sourceId: string): Promise<Discovery> {
 
 export interface AgentRequest extends AgentExecution {
   contextRecorder?: Pick<LiveManager, 'onContext' | 'chatId'>
-  queryTool?: AgentTool
   materialTool?: AgentTool
   attachmentContent?: AttachmentBlock[]
   prompt: string
@@ -113,8 +112,8 @@ export interface AgentRequest extends AgentExecution {
   loopReport?: boolean
 }
 
-function executionTools(cwd: string, browser: AgentTool[], notifications: AgentTool[], queryTool?: AgentTool, chatId?: string) {
-  return [...workspaceTools(cwd), managerTerminal(cwd, chatId), ...browser, ...notifications, ...(queryTool ? [queryTool] : [])]
+function executionTools(cwd: string, browser: AgentTool[], notifications: AgentTool[], chatId?: string) {
+  return [...workspaceTools(cwd), managerTerminal(cwd, chatId), ...browser, ...notifications]
 }
 
 export async function executeAgent(request: AgentRequest): Promise<string> {
@@ -125,7 +124,7 @@ export async function executeAgent(request: AgentRequest): Promise<string> {
   const interactiveInstructions = handoff
     ? [meta?.agentAlias && `当前工作流 subagent：${meta.agentAlias}`, `需要等待用户回答时，首行写 ${clarificationMarkers[0]}，下一行写问题。结合已确认的问答完成任务。`].filter(Boolean).join('\n') : ''
   if (agent !== 'pi') throw new Error('未知 Agent。')
-  const instructions = '你是 Alpha 工作流的 subagent。按照工作流主 Agent 的固定分工，在共享工作区完成自己的任务。交接时简明写出已完成的工作、仍有效的约束、证据或产物路径、未解决的问题和下一步。长篇成果可保存在共享工作区，报告中给出路径；遵守用户要求的交付格式。'
+  const instructions = '你是 Alpha 工作流的 subagent。按照工作流主 Agent 的固定分工，在共享工作区完成自己的任务。交接时简明写出已完成的工作、仍有效的约束、证据或产物路径、未解决的问题和下一步。长篇成果可保存在共享工作区，报告中给出路径；遵守用户要求的交付格式。需要操作 Alpha 自身时，使用 alpha CLI，不要直接操作 Alpha 的内部文件或数据库。'
   const disabled = disabledCapabilities()
   const images = disabled.has('generate_image') ? [] : await imageTools(cwd)
   const readers = disabled.has('read_skill') ? [] : skillTools((await discoverSkills()).filter(s => !images.length || s.id !== 'gpt-image'))
@@ -136,7 +135,7 @@ export async function executeAgent(request: AgentRequest): Promise<string> {
     const notifications = notificationTools(meta ? [meta.runId] : [], onActivity, child?.inbox)
     const reply = await withMcpTools(meta?.templateId ? { workflowId: meta.workflowId, subagentId: meta.templateId } : meta, signal, (mcp, unavailable) =>
       promptPi(() => request.prompt, signal, [instructions, interactiveInstructions, mcpStatus(unavailable)].filter(Boolean).join('\n'),
-        [...executionTools(cwd, browser.tools, notifications, request.queryTool), ...(request.materialTool ? [request.materialTool] : []), ...images, ...readers, ...mcp], settings,
+        [...executionTools(cwd, browser.tools, notifications), ...(request.materialTool ? [request.materialTool] : []), ...images, ...readers, ...mcp], settings,
         { cwd, disabled, contextRecorder: request.contextRecorder, onActivity, onText, onSubagent, desktopFactory: createDesktopTools, clarify: !!handoff, loopReport, inbox: child?.inbox, attachmentContent }))
     return handoff ? readSubagentReply(reply) : reply
   } finally { child?.close(); await browser.close() }
@@ -164,7 +163,7 @@ function scopedDesktop(tools: AgentTool[], scope: string): AgentTool[] {
 }
 
 type DesktopToolFactory = typeof createDesktopTools
-type DirectOptions = Pick<AgentRequest, 'queryTool' | 'onActivity' | 'onText' | 'onSubagent' | 'attachmentContent'> & {
+type DirectOptions = Pick<AgentRequest, 'onActivity' | 'onText' | 'onSubagent' | 'attachmentContent'> & {
   chatId: string
   browserTools: AgentTool[]
   desktopOnly?: boolean
@@ -187,12 +186,14 @@ export async function managerSkills(workspace: string | undefined, imageToolAvai
 }
 
 export async function executeManagerTask(agent: AgentId, input: string, cwd: string, signal: AbortSignal,
-  { chatId, browserTools, desktopOnly, workspacePath, creationTool, controlTool, queryTool, instructions: roleInstructions, replyLanguage, replyCorrection, autoReview, onReviewStart, history, desktopFactory = createDesktopTools, onActivity, onText, onSubagent, attachmentContent }: DirectOptions) {
+  { chatId, browserTools, desktopOnly, workspacePath, creationTool, instructions: roleInstructions, replyLanguage, replyCorrection, autoReview, onReviewStart, history, desktopFactory = createDesktopTools, onActivity, onText, onSubagent, attachmentContent }: DirectOptions) {
   const projectReply = !!workspacePath && !roleInstructions
   const language = replyLanguage === 'en' ? '英语' : replyLanguage === 'zh-CN' ? '简体中文' : '用户的语言'
   const languageInstruction = `用${language}自然回复`
   const preferredLanguage = replyLanguage && replyLanguage !== 'auto' ? languageInstruction + '。' : ''
+  const alphaCliInstruction = '需要操作 Alpha 自身时，使用 alpha CLI，不要直接操作 Alpha 的内部文件或数据库。'
   let instructions = roleInstructions ? preferredLanguage + roleInstructions : `${languageInstruction}，需要查证或执行任务时调用工具，缺少关键信息时直接提问。用户要求只给方案或先别修改时，以解释和建议作答。遵循执行中收到的补充要求。`
+  instructions += `\n${alphaCliInstruction}`
   if (projectReply) instructions += `\n在本项目会话交付结果，说明实际完成和验证的内容。如果本轮有适合提交且尚未提交的代码改动，可询问用户是否查看差异或提交。按用户回复继续，提交前核对本轮改动范围。需要用户答复或决定时，最终回复首行写 ${clarificationMarkers[0]}，下一行起写给用户看的完整消息。`
   const live = liveManager.getStore()
   const disabled = disabledCapabilities()
@@ -208,9 +209,8 @@ export async function executeManagerTask(agent: AgentId, input: string, cwd: str
   const notifications = live?.coordination
     ? workflowNotificationTools(live.notificationRunIds ?? [], live.coordination.runner, live.coordination.messageId, onActivity)
     : notificationTools(live?.notificationRunIds, onActivity)
-  const tools = [...images, ...executionTools(cwd, browserTools, notifications, queryTool, chatId), ...readers]
+  const tools = [...images, ...executionTools(cwd, browserTools, notifications, chatId), ...readers]
   if (creationTool) tools.push(creationTool)
-  if (controlTool) tools.push(controlTool)
   return withMcpTools('manager', signal, (mcp, unavailable) => promptPi(input, signal,
     instructions + mcpStatus(unavailable), [...tools, ...mcp], managerExecution(agent),
     { chatId, cwd, teamName: workspaceAgentName(workspacePath), disabled, onActivity, onText, onSubagent, inbox: live?.inbox, live, attachmentContent, desktopFactory, history, replyCorrection, autoReview, onReviewStart, clarify: projectReply, terminalTool: creationTool?.name }))
@@ -393,7 +393,7 @@ async function promptPi(prompt: string | (() => string), signal: AbortSignal, sy
         const after = await codeSnapshot(cwd, signal).catch(() => undefined)
         if (after) for (const file of changedCode(before, after)) reviewChanges.add(file)
       }
-      if (tool.name === options.terminalTool || (tool.name === 'alpha_control' && (args as { action?: string }).action === 'workspace.create')) reviewBlocked = true
+      if (tool.name === options.terminalTool) reviewBlocked = true
       return result
     } }))
   }
@@ -407,7 +407,7 @@ async function promptPi(prompt: string | (() => string), signal: AbortSignal, sy
   const keys = new Set([initial.key])
   // Handoff tools pass arguments straight to another execution, bypassing
   // final-text redaction. Scrub their strings before validation and storage.
-  tools = tools.map(tool => tool.name !== options.terminalTool && tool.name !== 'alpha_control' ? tool : {
+  tools = tools.map(tool => tool.name !== options.terminalTool ? tool : {
     ...tool,
     execute(id, args, signal, update) {
       const clean = JSON.stringify(args, (_key, value) => typeof value === 'string' ? redactKeys(value, keys) : value)

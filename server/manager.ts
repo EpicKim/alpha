@@ -3,11 +3,6 @@ import { checkScheduleRevision } from './scheduler'
 import { chatScope, nextOccurrence, scheduleChatPrefix, type ScheduledTask } from '../shared/schedule'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
-import { rmdirSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { workspaceAgentName, workspaceKey } from '../shared/workspace'
-import { createProjectDirectory, projectHandoffContext } from './project-initialization'
-import { alphaControlTool } from './alpha-control'
 import { commitEnabled, commitKey, displayLanguage, displayLanguageKey, replyLanguage, replyLanguageKey } from '../shared/alpha-settings'
 import { join } from 'node:path'
 import { resolveGitSubmodule } from './git-changes'
@@ -26,7 +21,6 @@ import { withFileAccess } from './file-access'
 import { contextRequestText } from './context-window'
 import { HttpError } from './http'
 import { replyQuestion } from './clarification'
-import { projectAgentTool } from './project-agent-tool'
 import { Inbox, liveManager, updateLiveChoice, type LiveManager } from './live-agent'
 import { normalModelHistory, subagentHistory } from './model-history'
 import { managerTurnChoice } from './manager-models'
@@ -69,7 +63,7 @@ export class Manager {
     private readonly planner: typeof planTurn = planTurn,
     private readonly discover: typeof discoverAgents = () => discoverAgents(false),
     private readonly executeDirect: typeof executeManagerTask = executeManagerTask,
-    private readonly projectRoot = homedir(),
+    ..._legacy: unknown[]
   ) {}
 
   list(): ManagerSummary[] { return this.store.chatSummaries() }
@@ -343,113 +337,6 @@ export class Manager {
     } else if (result.message.modelChoice) managerTurnChoice.run(result.message.modelChoice, () => this.startTurn(result.chat, result.selected))
     else this.startTurn(result.chat, result.selected)
     return result.chat
-  }
-
-  private createChat(parentId: string, messageId: string, turn: PendingTurn, toolCallId: string) {
-    turn.controller.signal.throwIfAborted()
-    if (this.closed || this.active.get(parentId) !== turn) throw new HttpError(409, '当前会话已停止。')
-    turn.checkpoint?.()
-    const parent = this.get(parentId)
-    const users = parent.messages.filter(item => item.role === 'user')
-    const source = users.at(-1)
-    if (!source || source.id !== messageId || users.length < 2) throw new HttpError(409, '仅可将已有对话中的最新需求转交新会话。')
-    if (source.forwardedChatId) return { chatId: source.forwardedChatId, taskStarted: true }
-    const id = (parentId.startsWith(scheduleChatPrefix) ? scheduleChatPrefix : 'chat-') + randomUUID()
-    const now = new Date().toISOString()
-    const choice = turn.choice ?? parent.modelChoice
-    const child: ManagerChat = {
-      id, title: [...source.text.replace(/\s+/g, ' ')].slice(0, 36).join(''),
-      workspacePath: parent.workspacePath, modelChoice: choice,
-      status: 'pending', activeRequestId: 'initial', updatedAt: now,
-      messages: [{ id: 'initial', role: 'user', text: source.text, createdAt: now,
-        workspacePath: parent.workspacePath, modelChoice: choice, minimalMode: source.minimalMode,
-        attachments: source.attachments }],
-    }
-    // Persist both sides before stopping the original execution or starting the new one.
-    this.store.transaction(() => {
-      source.forwardedChatId = id
-      const reply = parent.messages.find(item => item.id === parent.activeAssistantId)
-      const text = displayLanguage(this.store.clientPreferences[displayLanguageKey]) === 'en'
-        ? 'Continued in a new chat.' : '已转到新会话处理。'
-      if (reply) {
-        reply.text = text
-        delete reply.liveText
-        reply.deliveredAt = now
-        parent.latestReplyId = reply.id
-      } else {
-        const receipt = { id: randomUUID(), role: 'assistant' as const, text, createdAt: now, deliveredAt: now }
-        parent.messages.push(receipt)
-        parent.latestReplyId = receipt.id
-      }
-      for (const item of parent.messages) {
-        interruptSubagents(item, text)
-        for (const progress of [item, ...(item.subagents ?? [])]) {
-          for (const entry of progress.activities ?? []) {
-            const tool = entry.tool
-            if (tool?.state !== 'running') continue
-            const transferred = tool.name === 'alpha_control' && tool.id.endsWith(':' + toolCallId)
-            tool.state = transferred ? 'succeeded' : 'cancelled'
-            tool.resultSummary = text
-          }
-        }
-      }
-      parent.status = parent.paused ? 'paused' : 'ready'
-      parent.updatedAt = now
-      delete parent.activeRequestId
-      delete parent.activeAssistantId
-      this.store.saveChat(child)
-      this.store.saveChat(parent)
-    })
-    this.active.delete(parentId)
-    turn.controller.abort()
-    if (choice) managerTurnChoice.run(choice, () => this.startTurn(child))
-    else this.startTurn(child)
-    return { chatId: id, taskStarted: true }
-  }
-
-  private initializeProject(parentId: string, messageId: string, name: string, task: string | undefined, turn: PendingTurn) {
-    turn.controller.signal.throwIfAborted()
-    if (this.closed || this.active.get(parentId) !== turn) throw new HttpError(409, '当前会话已停止。')
-    const parent = this.get(parentId)
-    const id = 'project-' + createHash('sha256').update(JSON.stringify([parentId, messageId])).digest('hex')
-    const existing = this.store.chat(id)
-    if (existing) return { name: workspaceAgentName(existing.workspacePath), workspacePath: existing.workspacePath!, chatId: id, taskStarted: existing.messages[0]?.id === 'initial' }
-    const listed = this.store.workspaceHistory.history
-    const workspacePath = createProjectDirectory(this.projectRoot, name, [...listed?.paths ?? [], ...listed?.trashedPaths ?? []])
-    const now = new Date().toISOString()
-    const choice = this.store.preferredModelChoice ?? turn.choice ?? parent.modelChoice
-    const child: ManagerChat = {
-      id, title: workspaceAgentName(workspacePath), workspacePath, projectOrigin: { chatId: parentId, messageId },
-      status: 'ready', updatedAt: now, ...(choice && { modelChoice: choice }), messages: [],
-    }
-    if (task) {
-      const input = '项目目录和工作区已初始化，你就是该项目的 Agent。请在当前工作目录完成以下任务，不要为本次交接重复创建项目。\n\n' + task +
-        '\n\n以下是发起 Agent 与用户的前期讨论，供理解项目需求；以以上交接任务和用户最新要求为准：\n' + JSON.stringify(projectHandoffContext(parent))
-      child.status = 'pending'
-      child.activeRequestId = 'initial'
-      child.messages.push({ id: 'initial', role: 'user', text: input, createdAt: now, workspacePath, minimalMode: true,
-        ...(choice && { modelChoice: choice }), attachments: recentAttachments(parent.messages) })
-    }
-    try {
-      this.store.transaction(() => {
-        this.store.discoverProject(workspacePath)
-        this.store.seedWorkspaceChoice(workspacePath, choice)
-        this.store.saveChat(child)
-        const { revision, history } = this.store.workspaceHistory
-        const state = history ?? { current: '', paths: [] }
-        const key = workspaceKey(workspacePath)
-        if (![...state.paths, ...(state.trashedPaths ?? [])].some(path => workspaceKey(path) === key)) {
-          this.store.saveWorkspaceHistory(revision, { ...state, paths: [...state.paths, workspacePath] })
-        }
-      })
-    } catch (error) {
-      // Only remove our still-empty directory if registration failed.
-      try { rmdirSync(workspacePath) } catch { /* Never remove project contents. */ }
-      throw error
-    }
-    if (task && choice) managerTurnChoice.run(choice, () => this.startTurn(child))
-    else if (task) this.startTurn(child)
-    return { name: workspaceAgentName(workspacePath), workspacePath, chatId: id, taskStarted: !!task }
   }
 
   private saveScheduledChat(task: ScheduledTask, id: string, now: number) {
@@ -752,11 +639,8 @@ export class Manager {
       turn.reportHistory = subagentHistory(this.store, chat, cwd)
       const plan = await this.withBrowser(chat.id, signal, async browser => {
         const scope = chatScope(chat)
-        const controlTool = !selected ? alphaControlTool(this.store, scope, this.projectRoot,
-          (name, task) => this.initializeProject(chat.id, userId, name, task, turn),
-          (toolCallId) => this.createChat(chat.id, userId, turn, toolCallId)) : undefined
         const language = replyLanguage(this.store.clientPreferences[replyLanguageKey(scope)])
-        const execution = { replyLanguage: language, chatId: chat.id, cwd, browserTools: browser.tools, onSubagent, controlTool, queryTool: projectAgentTool(this.store) }
+        const execution = { replyLanguage: language, chatId: chat.id, cwd, browserTools: browser.tools, onSubagent }
         const inbox = turn.inbox = new Inbox(() => {
           if (!signal.aborted && message.liveText?.trim()) continueAfter()
         }, () => {

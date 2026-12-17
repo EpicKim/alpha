@@ -13,7 +13,7 @@ import { orderedSubagents, parseAgentAlias, parseWorkflow, stringField, validate
 
 import type { AttachmentBlock } from './chat-attachments'
 
-export type ManagerExecution = Pick<Parameters<typeof executeManagerTask>[4], 'chatId' | 'browserTools' | 'onSubagent' | 'controlTool' | 'queryTool' | 'replyLanguage'> & { cwd: string }
+export type ManagerExecution = Pick<Parameters<typeof executeManagerTask>[4], 'chatId' | 'browserTools' | 'onSubagent' | 'replyLanguage'> & { cwd: string }
 
 interface Request {
   memory?: ConversationMemory
