@@ -14,22 +14,28 @@ export function projectDirectoryName(value: unknown) {
   return name
 }
 
-export function createProjectDirectory(root: string, name: string, reservedPaths: readonly string[] = []) {
+export function createProjectDirectory(root: string, name: string, reservedPaths: readonly string[] = [], allowSuffix = true) {
   name = projectDirectoryName(name)
   const parent = resolveWorkspacePath(root)!
   const reserved = new Set(reservedPaths.map(path => workspaceKey(path)))
-  for (let suffix = 1; suffix <= 1000; suffix++) {
+  for (let suffix = 1; suffix <= (allowSuffix ? 1000 : 1); suffix++) {
     const path = join(parent, name + (suffix === 1 ? '' : '-' + suffix))
-    if (reserved.has(workspaceKey(path))) continue
+    if (reserved.has(workspaceKey(path))) {
+      if (!allowSuffix) throw new HttpError(409, '这个项目已经存在。')
+      continue
+    }
     try {
       mkdirSync(path)
       return resolveWorkspacePath(path)!
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+        if (!allowSuffix) throw new HttpError(409, '这个项目已经存在。')
+        continue
+      }
       throw error
     }
   }
-  throw new HttpError(409, '同名项目过多，请换一个项目名称。')
+  throw new HttpError(409, allowSuffix ? '同名项目过多，请换一个项目名称。' : '这个项目已经存在。')
 }
 
 export function projectHandoffContext(parent: ManagerChat) {

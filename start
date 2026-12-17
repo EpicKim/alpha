@@ -2,10 +2,11 @@
 set -eu
 cd "$(dirname "$0")"
 root=$(pwd -P)
+node_bin=$(command -v node || true)
 electron="$root/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron"
 logdir="$root/output/launcher"
 mkdir -p "$logdir"
-command -v node >/dev/null && [[ -x "$electron" ]] || { echo 'Install Node.js and run npm ci first.' >&2; exit 1; }
+[[ -n "$node_bin" && -x "$electron" ]] || { echo 'Install Node.js and run npm ci first.' >&2; exit 1; }
 
 chat_id="${ALPHA_CHAT_ID:-}"
 case "${1:-}" in
@@ -31,36 +32,39 @@ if [[ -n "$chat_id" ]] && [[ ! "$chat_id" =~ ^[A-Za-z0-9_-]{1,128}$ ]]; then
   echo 'Invalid chat ID.' >&2
   exit 2
 fi
-# A restart must outlive the terminal command that requested it. The detached
-# launcher stops this service after the command has returned to the agent.
+# Commands launched by the service can be terminated when the old service
+# shuts down. Detach the actual restart first so it survives that shutdown.
 if [[ -n "$chat_id" && "${ALPHA_RESTART_DETACHED:-}" != 1 ]]; then
-  node --input-type=commonjs -e '
-    const { spawn } = require("node:child_process")
-    const child = spawn(process.argv[1], process.argv.slice(2), {
-      cwd: process.cwd(), detached: true, stdio: "ignore",
-      env: { ...process.env, ALPHA_RESTART_DETACHED: "1", ALPHA_CONTINUE_CHAT_ID: process.argv[2] },
-    })
-    child.unref()
-  ' "$0" "$chat_id"
+  "$node_bin" --input-type=commonjs - "$root/start" "$chat_id" <<'NODE'
+const { spawn } = require('node:child_process')
+const [script, chatId] = process.argv.slice(2)
+const child = spawn(script, [chatId], {
+  cwd: process.cwd(),
+  detached: true,
+  stdio: 'ignore',
+  env: { ...process.env, ALPHA_RESTART_DETACHED: '1', ALPHA_CONTINUE_CHAT_ID: chatId },
+})
+child.once('error', error => {
+  console.error(error.message)
+  process.exitCode = 1
+})
+child.unref()
+NODE
   echo "Alpha restart scheduled for chat $chat_id."
   exit 0
 fi
 
-listener() { lsof -nP -t -iTCP:5566 -sTCP:LISTEN 2>/dev/null | sort -u; }
-owned_server() {
-  local args
-  args=$(ps -ww -p "$1" -o command=) || return 1
-  case "$args" in
-    *' --import tsx server/index.ts'|*"$root/node_modules/tsx/dist/"*' server/index.ts')
-      lsof -a -p "$1" -d cwd -Fn 2>/dev/null | grep -Fxq "n$root" ;;
-    *) return 1 ;;
-  esac
+listener() {
+  lsof -nP -t -iTCP:5566 -sTCP:LISTEN 2>/dev/null | sort -u
 }
-old=$(listener)
-if [[ -n "$old" ]] && ! owned_server "$old"; then
-  echo 'Port 5566 is occupied by another process.' >&2; exit 1
-fi
-stop() {
+owned_server() {
+  local pid=$1 args cwd
+  args=$(ps -ww -p "$pid" -o command= 2>/dev/null) || return 1
+  cwd=$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')
+  [[ "$cwd" == "$root" ]] || return 1
+  [[ "$args" == *' --import tsx server/index.ts'* || "$args" == *"$root/node_modules/tsx/dist/"*' server/index.ts'* ]]
+}
+stop_process() {
   local pid=$1 i
   kill -TERM "$pid" 2>/dev/null || return 0
   for ((i=0; i<50; i++)); do
@@ -69,24 +73,90 @@ stop() {
   done
   kill -KILL "$pid" 2>/dev/null || true
 }
-while read -r pid args; do
-  [[ "$args" != "$electron ." ]] || stop "$pid"
-done < <(ps -axww -o pid=,command=)
-[[ -z "$old" ]] || stop "$old"
+wait_for_exit() {
+  local pid=$1 i
+  for ((i=0; i<50; i++)); do
+    kill -0 "$pid" 2>/dev/null || return 0
+    sleep 0.1
+  done
+  return 1
+}
+wait_for_listener_release() {
+  local i
+  for ((i=0; i<50; i++)); do
+    [[ -z "$(listener)" ]] && return 0
+    sleep 0.1
+  done
+  return 1
+}
+launch_detached() {
+  local log=$1
+  shift
+  "$node_bin" --input-type=commonjs - "$log" "$@" <<'NODE'
+const { openSync } = require('node:fs')
+const { spawn } = require('node:child_process')
+const [log, command, ...args] = process.argv.slice(2)
+const output = openSync(log, 'a')
+const child = spawn(command, args, {
+  cwd: process.cwd(),
+  detached: true,
+  stdio: ['ignore', output, output],
+  env: process.env,
+})
+child.once('error', error => {
+  console.error(error.message)
+  process.exitCode = 1
+})
+child.once('spawn', () => {
+  process.stdout.write(String(child.pid))
+  child.unref()
+})
+NODE
+}
+stop_electron() {
+  local pid args
+  while read -r pid args; do
+    [[ -z "$pid" ]] && continue
+    [[ "$args" == "$electron ." ]] || continue
+    stop_process "$pid"
+  done < <(ps -axww -o pid=,command=)
+}
+
+lockdir="$logdir/start.lock.d"
+for ((i=0; i<50; i++)); do
+  if mkdir "$lockdir" 2>/dev/null; then
+    trap 'rmdir "$lockdir" 2>/dev/null || true' EXIT
+    break
+  fi
+  sleep 0.1
+done
+[[ -d "$lockdir" ]] || { echo 'Another Alpha start is in progress.' >&2; exit 1; }
+
+old=$(listener)
+while read -r pid; do
+  [[ -z "$pid" ]] && continue
+  owned_server "$pid" || { echo 'Port 5566 is occupied by another process.' >&2; exit 1; }
+done <<< "$old"
+while read -r pid; do
+  [[ -z "$pid" ]] && continue
+  stop_process "$pid"
+done <<< "$old"
+wait_for_listener_release || { echo '旧服务未能释放 5566 端口。' >&2; exit 1; }
+stop_electron
+
 if [[ -n "$chat_id" ]]; then
-  ALPHA_CONTINUE_CHAT_ID="$chat_id" nohup node --import tsx server/index.ts </dev/null >"$logdir/service.log" 2>&1 &
+  export ALPHA_CONTINUE_CHAT_ID="$chat_id"
 else
-  nohup node --import tsx server/index.ts </dev/null >"$logdir/service.log" 2>&1 &
+  unset ALPHA_CONTINUE_CHAT_ID || true
 fi
-server=$!
+server=$(launch_detached "$logdir/service.log" "$node_bin" --import tsx server/index.ts)
 for ((i=0; i<30; i++)); do
-  kill -0 "$server" 2>/dev/null || break
-  if curl -fsS --max-time 1 http://127.0.0.1:5566/ >/dev/null 2>&1 && [[ $(listener) == "$server" ]]; then
-    nohup "$electron" . </dev/null >"$logdir/desktop.log" 2>&1 &
+  if [[ "$(listener)" == "$server" ]] && curl -fsS --max-time 1 http://127.0.0.1:5566/ >/dev/null 2>&1; then
+    launch_detached "$logdir/desktop.log" "$electron" . >/dev/null
     exit 0
   fi
   sleep 1
 done
-stop "$server"
+stop_process "$server"
 echo "Service startup failed. See $logdir/service.log" >&2
 exit 1

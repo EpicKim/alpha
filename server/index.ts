@@ -4,6 +4,7 @@ import { deleteSchedule, pauseSchedule, saveSchedule, editSchedule, scheduleSumm
 import { randomBytes, randomUUID } from 'node:crypto'
 import { automaticImageRoute, canOfferImageTool } from './image-route.js'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import type { ViteDevServer } from 'vite'
 import { isCustomSource, isSource, type Discovery } from '../shared/types'
@@ -167,7 +168,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
   if (pathname === '/api/workspaces/create' && method === 'POST') {
     const { name } = await readObject(req)
     const reserved = [...store.workspaceHistory.history?.paths ?? [], ...store.workspaceHistory.history?.trashedPaths ?? []]
-    const workspacePath = createProjectDirectory(projectRoot, name as string, reserved)
+    const workspacePath = createProjectDirectory(homedir(), name as string, reserved, false)
     store.discoverProject(workspacePath)
     store.seedWorkspaceChoice(workspacePath, store.preferredModelChoice)
     const snapshot = store.workspaceHistory
