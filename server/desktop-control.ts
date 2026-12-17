@@ -73,7 +73,9 @@ export function createDesktopTools(provider: string, supportsImages: boolean | u
   turn.addEventListener('abort', cancel, { once: true })
 
   function checkInterruption(reply: DriverReply) {
-    const code = [driverCode(reply), reply.data.degraded_reason].find(value =>
+    // Cua may append a window-specific explanation to degraded_reason.
+    const reason = reply.data.degraded_reason
+    const code = [driverCode(reply), typeof reason === 'string' ? reason.split(':', 1)[0] : reason].find(value =>
       ['screen_locked', 'user_intervened', 'permission_denied', 'authorization_denied', 'ax_denied', 'screen_denied'].includes(String(value)))
     if (typeof code === 'string') {
       cancel()
@@ -225,7 +227,9 @@ export function createDesktopTools(provider: string, supportsImages: boolean | u
         await overlay?.prepareCapture?.()
         const frame = request && (request.args.x !== undefined || request.action === 'drag') ? observed?.state : undefined
         let focusNote: string | undefined
-        if (persist) {
+        // Raising the parent again can dismiss its active sheet before we
+        // have a chance to identify the receiving window.
+        if (persist && !(holding && button)) {
           held = undefined
           await lookup.verify(current, frame?.bounds)
           focusNote = await lookup.raise(current)
@@ -254,11 +258,12 @@ export function createDesktopTools(provider: string, supportsImages: boolean | u
           const readdress = async (receiver: number | undefined) => {
             if (!button || !receiver || (window_id && window_id !== receiver)) throw new Error('无法确认按钮所在窗口，未发送点击。请用 list_windows 核对弹窗。')
             const next = { ...current, window_id: receiver }
-            const { state, coordinate, element, x, y } = await lookup.locateButton(next, button, !!supportsImages)
+            const { state, coordinate, element, x, y } = await lookup.locateButton(next, button, window, !!supportsImages)
             if (await hitTest(x, y) !== receiver) throw new Error('按钮接收窗口已变化，未发送点击。请重新 capture。')
             request = inputRequest({ action: 'click', coordinate, element, delivery_mode: 'foreground' }, state, platform)
-            current = target = next
-            held = { target: next, user }
+            // A dialog is a temporary input target. Commit a window switch
+            // only when we actually return a fresh view of that window.
+            current = next
             focusNote = undefined
             return call(request.action, request.args)
           }
@@ -278,7 +283,14 @@ export function createDesktopTools(provider: string, supportsImages: boolean | u
         }
         let state: Snapshot
         try {
-          const result = await call('get_window_state', readWindow(current, mode, false, input.query))
+          let result = await call('get_window_state', readWindow(current, mode, false, input.query))
+          // Confirmation commonly destroys the sheet. Observe only its exact
+          // original parent, never a newly selected window or a restarted PID.
+          if (current.window_id !== target.window_id && result.failed && driverCode(result) === 'window_id_not_found') {
+            current = target
+            await lookup.verify(current)
+            result = await call('get_window_state', readWindow(current, mode, false, input.query))
+          }
           state = snapshot(current, mode, result)
         } catch (error) {
           if (!evidence || signal.aborted || lifetime.signal.aborted) throw error
@@ -293,6 +305,10 @@ export function createDesktopTools(provider: string, supportsImages: boolean | u
         const image = unchanged ? undefined : mode === 'som' ? numberedImage(state) : state.image
         const text = [title, `view: ${view}`, evidence && JSON.stringify({ verdict: evidence }), choices && `可见窗口 (window_id): ${choices}`, focusNote, state.note,
           unchanged && '窗口图像无变化，沿用上一张截图。', ...state.lines].filter(Boolean).join('\n')
+        if (current !== target) {
+          if (held?.target === target && held.user === user) held = { target: current, user }
+          target = current
+        }
         last = { view, state, mode, user }
         if (platform !== 'linux') overlay ??= deps.overlay?.() ?? (deps.invoke ? undefined : desktopIndicator())
         if (platform === 'darwin') overlay?.write(`track ${current.pid} ${current.window_id}`)

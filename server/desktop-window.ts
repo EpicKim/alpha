@@ -11,8 +11,8 @@ type Rect = { x: number; y: number; width: number; height: number }
 type Window = { pid: number; window_id: number; title: string; app_name?: string; bounds: Rect; layer?: number; z_index?: number | null; is_on_screen: boolean; on_current_space?: boolean }
 export type Target = { app: string; pid: number; window_id: number }
 type Frame = { x: number; y: number; w: number; h: number }
-type Button = { label: string; x: number; y: number }
-type Element = { element_index?: number; role: string; label?: string; depth: number; value?: string; actions?: string[]; element_token?: string;
+type Button = { label: string; x: number; y: number; windowFrame?: Frame }
+type Element = { element_index?: number; role: string; subrole?: string; label?: string; depth: number; value?: string; actions?: string[]; element_token?: string;
   selected?: boolean; enabled?: boolean; frame?: Frame; screenshot_frame?: Frame }
 export type Snapshot = { target: Target; width: number; height: number; bounds?: Rect; hash?: string; captureId?: string;
   elements: Map<number, { token: string; center?: number[]; button?: Button }>; lines: string[]; image?: string; note: string }
@@ -179,14 +179,31 @@ export function discovery(platform: NodeJS.Platform, call: Call, signal: AbortSi
   }
   // An AX button exposed by the parent can belong to a separate native dialog.
   // Never re-use the parent's token or pixel frame on the receiving window.
-  async function locateButton(target: Target, button: Button, images: boolean) {
+  async function locateButton(target: Target, button: Button, source: Window, images: boolean) {
     const before = await verify(target)
     if (!before.is_on_screen) throw new Error('按钮所在窗口不可见，未发送点击。')
     const mode = images ? 'som' : 'ax'
     const result = await call('get_window_state', readWindow(target, mode, false, button.label))
     const state = snapshot(target, mode, result)
+    const rows = result.data.elements as Element[]
+    if (source.window_id !== target.window_id) {
+      // Two stacked documents can have identical buttons in the same place.
+      // Require a native dialog, or proof the original AX window was already
+      // the receiver rather than the bound WindowServer parent.
+      const root = rows[0]
+      const dialog = root?.depth === 0 && (root.role === 'AXSheet' || root.role === 'AXDialog' ||
+        (root.role === 'AXWindow' && (root.subrole === 'AXDialog' || root.subrole === 'AXSystemDialog')))
+      const r = button.windowFrame
+      const original = r && { x: r.x, y: r.y, width: r.w, height: r.h }
+      const matchesOriginal = sameBounds(original, before.bounds) && !sameBounds(original, source.bounds)
+      if (!dialog && !matchesOriginal) {
+        throw new Error('无法确认接收窗口是原弹窗，未发送点击。请用 list_windows 核对窗口。')
+      }
+    }
     const matches = [...state.elements].filter(([, { button: b }]) => b && b.label === button.label && b.x === button.x && b.y === button.y)
-    if (matches.length !== 1 || result.data.truncated) throw new Error('无法在接收窗口唯一定位原按钮，未发送点击。请用 list_windows 核对弹窗。')
+    if (matches.length !== 1 || result.data.truncated || state.lines.length !== rows.length) {
+      throw new Error('无法在接收窗口唯一定位原按钮，未发送点击。请用 list_windows 核对弹窗。')
+    }
     const [element, { center }] = matches[0]
     const after = await verify(target)
     if (!after.is_on_screen || !sameBounds(before.bounds, after.bounds)) throw new Error('弹窗位置已变化，未发送点击。请重新 capture。')
@@ -250,8 +267,10 @@ export function snapshot(target: Target, mode: Mode, reply: DriverReply): Snapsh
   const notes: string[] = []
   if (d.degraded_reason) notes.push(String(d.degraded_reason))
   let size = 0, webDepth = Infinity
+  let windowFrame: Frame | undefined
   for (const e of rows as Element[]) {
     if (!e?.role || typeof e.role !== 'string') continue
+    if (e.depth === 0) windowFrame = e.role === 'AXWindow' ? e.frame : undefined
     const index = e.element_index, token = e.element_token
     const fields = [clean(e.role), e.label && literal(e.label), e.value !== undefined && e.value !== e.label && `value=${literal(e.value)}`,
       e.enabled === false && 'disabled', e.selected && 'selected', e.actions?.length && `[${e.actions.slice(0, 10).map(clean).join(',')}]`]
@@ -278,7 +297,7 @@ export function snapshot(target: Target, mode: Mode, reply: DriverReply): Snapsh
       const r = e.frame
       const button = webDepth === Infinity && e.role === 'AXButton' && e.enabled !== false && e.actions?.includes('AXPress') &&
         e.label && e.label.length <= 200 && r && [r.x, r.y, r.w, r.h].every(Number.isFinite) && r.w > 0 && r.h > 0
-        ? { label: e.label, x: r.x + r.w / 2, y: r.y + r.h / 2 } : undefined
+        ? { label: e.label, x: r.x + r.w / 2, y: r.y + r.h / 2, windowFrame } : undefined
       elements.set(index, { token, center, button })
     }
     lines.push(line)

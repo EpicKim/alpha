@@ -305,6 +305,26 @@ test('a held AX-only observation binds the restart button to its actual dialog b
   await assert.rejects(s.run({ action: 'click', view, element: 2 }), /凭据/)
 })
 
+test('a repeated front request does not raise the parent over its sheet; closing it restores only that parent', async t => {
+  for (const capture_after of [true, false]) {
+    let closed = false
+    const s = session(t, { hitTest: async () => 41, respond: req => {
+      if (req.action === 'click') closed = true
+      if (closed && req.action === 'get_window_state' && req.args.window_id === 41) return { failed: true, code: 'window_id_not_found', data: {} }
+      if (closed && req.action === 'list_windows') return { data: { windows: windows.slice(1) } }
+      return dialogReply(req)
+    } })
+    const { view } = await s.run({ action: 'focus_app', app, raise_window: true, window_id: 42, mode: 'ax' })
+    const result = await s.run({ action: 'click', view, element: 2, bring_to_front: true, capture_after })
+    assert.match(result.text, /confirmed.*resolved_window_id":41/)
+    const fresh = capture_after ? result : await s.run({ action: 'capture' })
+    assert.match(fresh.text, /窗口 42/)
+    assert.ok(fresh.view)
+    assert.deepEqual(s.inputs().map(r => [r.action, r.args.window_id]), [['bring_to_front', 42], ['click', 41]])
+    s.turn.abort()
+  }
+})
+
 test('only a refused wrong-window button is re-addressed once, with a fresh AX token for text-only models', async t => {
   const s = session(t, { images: false, hitTest: async () => 41, respond: req => req.action === 'click' ? outside : dialogReply(req) })
   const { view } = await s.run(capture)
@@ -330,21 +350,28 @@ test('held button input stays foreground, and only an explicit refusal permits a
 })
 
 test('no recovery on uncertain delivery, explicit background, foreign or changing window hits', async t => {
-  for (const reason of ['unverifiable', 'background', 'foreign', 'moved', 'changed']) {
+  for (const reason of ['unverifiable', 'background', 'foreign', 'moved', 'changed', 'sibling', 'locked']) {
     let hits = 0
     const s = session(t, { hitTest: async () => {
       hits++
-      return reason === 'foreign' ? 43 : hits === 1 ? 41 : 42
+      return reason === 'foreign' ? 43 : reason === 'moved' && hits > 1 ? 42 : 41
     }, respond: req => {
       if (req.action === 'click') return reason === 'unverifiable' ? { data: { ...outside.data, effect: 'unverifiable' } } : outside
       const reply = dialogReply(req)
-      if (reason === 'changed' && req.args.window_id === 41 && reply) reply.data.elements = []
+      if (req.args.window_id === 41 && reply) {
+        if (reason === 'changed') reply.data.elements = []
+        if (reason === 'sibling') (reply.data.elements as unknown[])[0] = { role: 'AXWindow', subrole: 'AXStandardWindow', depth: 0 }
+        if (reason === 'locked') reply.data.degraded_reason = 'screen_locked: window_id 41 has no accessibility tree'
+      }
       return reply
     } })
     const { view } = await s.run(capture)
     const click = s.run({ action: 'click', view, element: 2, delivery_mode: reason === 'background' ? 'background' : undefined })
-    if (reason === 'foreign' || reason === 'moved' || reason === 'changed') await assert.rejects(click, /窗口/)
-    else { await click; assert.equal(hits, 0) }
+    if (reason === 'locked') {
+      await assert.rejects(click, /screen_locked/)
+      await assert.rejects(s.run(capture), /已取消/)
+    } else if (reason === 'unverifiable' || reason === 'background') { await click; assert.equal(hits, 0) }
+    else await assert.rejects(click, /窗口/)
     assert.equal(s.inputs().length, 1)
     assert.ok(s.requests.every(r => r.args.window_id !== 43))
     s.turn.abort()
