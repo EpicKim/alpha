@@ -380,17 +380,19 @@ async function promptPi(prompt: string | (() => string), signal: AbortSignal, sy
   const recorder = options.contextRecorder ?? live
   const desktopFactory = disabled?.has('computer_use') ? undefined : options.desktopFactory
   if (disabled) tools = tools.filter(tool => !disabled.has(tool.name))
-  let baseline: Promise<Map<string, string> | undefined> | undefined
+  const reviewChanges = new Set<string>()
   let reviewBlocked = false
   if (options.autoReview && options.cwd) {
     const cwd = options.cwd
     tools = tools.map(tool => ({ ...tool, async execute(id, args, abort, update) {
-      if (['write', 'edit', 'shell'].includes(tool.name)) {
-        baseline ??= codeSnapshot(cwd, signal).catch(() => undefined)
-        await baseline
-        signal.throwIfAborted()
-      }
+      const tracksCode = ['write', 'edit', 'shell'].includes(tool.name)
+      const before = tracksCode ? await codeSnapshot(cwd, signal).catch(() => undefined) : undefined
+      if (tracksCode) signal.throwIfAborted()
       const result = await tool.execute(id, args, abort, update)
+      if (tracksCode && before) {
+        const after = await codeSnapshot(cwd, signal).catch(() => undefined)
+        if (after) for (const file of changedCode(before, after)) reviewChanges.add(file)
+      }
       if (tool.name === options.terminalTool || (tool.name === 'alpha_control' && (args as { action?: string }).action === 'workspace.create')) reviewBlocked = true
       return result
     } }))
@@ -637,12 +639,9 @@ async function promptPi(prompt: string | (() => string), signal: AbortSignal, sy
   try {
     return await terminalModel.run(() => ({ id: activeSelection.model.id, provider: activeConfig.source }), () => readImageSupport.run(() => activeSelection.supportsImages, async () => {
       const reply = await runInstance(instance, typeof prompt === 'string' ? prompt : prompt(), signal, keys, { ...options, inbox }, scope)
-      if (baseline && !reviewBlocked) {
-        const before = await baseline
-        const after = before && await codeSnapshot(options.cwd!, signal).catch(() => undefined)
+      if (!reviewBlocked) {
         signal.throwIfAborted()
-        if (!before || !after) return reply + '\n\n无法读取工作区改动，本轮自动审查未执行。'
-        const files = changedCode(before, after)
+        const files = [...reviewChanges]
         if (files.length) {
           options.onReviewStart?.(reply)
           return runInstance(instance, '自动审查并修复本轮代码改动。结合本轮工具记录限定改动范围，验证修复，并汇总本轮结果。变动路径：' + JSON.stringify(files),
