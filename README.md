@@ -15,6 +15,17 @@ npm run dev
 2. Choose a project folder and ask the agent a question, such as “How do I run this project?”
 3. To try a multi-agent task, open **Workflows**, select the built-in coding workflow, and click **Run workflow**. Follow the handoffs from planning through implementation and review in the run history.
 
+### Restart and continue a chat
+
+The launcher accepts a chat ID and continues that chat after the service starts again. The current agent chat ID is also available to terminal commands as `ALPHA_CHAT_ID`.
+
+```sh
+./start <chat-id>
+./start --chat-id <chat-id>
+```
+
+On Windows, use the equivalent `start.ps1` forms. The launcher runs the restart in a detached process so the terminal command that requested it can finish before the old service exits.
+
 ## Desktop control
 
 Alpha runs Cua Driver in a separate process for each active desktop turn. Keep npm's optional dependencies enabled so the native library for your platform is installed. No Hermes installation or shared Cua daemon is required. On macOS, check **Settings → Permissions → Desktop control** for Accessibility and Screen Recording access.

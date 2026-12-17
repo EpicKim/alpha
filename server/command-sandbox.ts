@@ -99,6 +99,7 @@ function backend(cwd: string, scratch: string, command: string, writableRoots: s
 
 export interface CommandSandboxOptions {
   model?: { id: string; provider: string }
+  chatId?: string
   writableRoots?: string[]
   dangerFullAccess?: boolean
 }
@@ -132,7 +133,7 @@ export async function prepareWorkspaceCommand(cwd: string, command: string, opti
     ) : {}
     const launch = () => spawn(spec.path, spec.args, {
       cwd, detached: !windows, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...windowsEnv, ALPHA_MODEL: options.model?.id, ALPHA_PROVIDER: options.model?.provider, ...(windows && {
+      env: { ...windowsEnv, ALPHA_MODEL: options.model?.id, ALPHA_PROVIDER: options.model?.provider, ALPHA_CHAT_ID: options.chatId, ...(windows && {
         ALPHA_JOB_SOURCE: fileURLToPath(new URL('./windows-terminal-job.cs', import.meta.url)),
         // Let PowerShell flush formatted objects on success. An unconditional
         // exit here would drop short tables such as Get-NetTCPConnection.

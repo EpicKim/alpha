@@ -7,6 +7,45 @@ logdir="$root/output/launcher"
 mkdir -p "$logdir"
 command -v node >/dev/null && [[ -x "$electron" ]] || { echo 'Install Node.js and run npm ci first.' >&2; exit 1; }
 
+chat_id="${ALPHA_CHAT_ID:-}"
+case "${1:-}" in
+  '') ;;
+  --chat-id)
+    [[ $# -eq 2 ]] || { echo 'Usage: ./start [chat-id|--chat-id chat-id]' >&2; exit 2; }
+    chat_id=$2
+    ;;
+  --chat-id=*)
+    [[ $# -eq 1 ]] || { echo 'Usage: ./start [chat-id|--chat-id chat-id]' >&2; exit 2; }
+    chat_id=${1#--chat-id=}
+    ;;
+  --help|-h)
+    echo 'Usage: ./start [chat-id|--chat-id chat-id]'
+    exit 0
+    ;;
+  *)
+    [[ $# -eq 1 ]] || { echo 'Usage: ./start [chat-id|--chat-id chat-id]' >&2; exit 2; }
+    chat_id=$1
+    ;;
+esac
+if [[ -n "$chat_id" ]] && [[ ! "$chat_id" =~ ^[A-Za-z0-9_-]{1,128}$ ]]; then
+  echo 'Invalid chat ID.' >&2
+  exit 2
+fi
+# A restart must outlive the terminal command that requested it. The detached
+# launcher stops this service after the command has returned to the agent.
+if [[ -n "$chat_id" && "${ALPHA_RESTART_DETACHED:-}" != 1 ]]; then
+  node --input-type=commonjs -e '
+    const { spawn } = require("node:child_process")
+    const child = spawn(process.argv[1], process.argv.slice(2), {
+      cwd: process.cwd(), detached: true, stdio: "ignore",
+      env: { ...process.env, ALPHA_RESTART_DETACHED: "1", ALPHA_CONTINUE_CHAT_ID: process.argv[2] },
+    })
+    child.unref()
+  ' "$0" "$chat_id"
+  echo "Alpha restart scheduled for chat $chat_id."
+  exit 0
+fi
+
 listener() { lsof -nP -t -iTCP:5566 -sTCP:LISTEN 2>/dev/null | sort -u; }
 owned_server() {
   local args
@@ -34,7 +73,11 @@ while read -r pid args; do
   [[ "$args" != "$electron ." ]] || stop "$pid"
 done < <(ps -axww -o pid=,command=)
 [[ -z "$old" ]] || stop "$old"
-nohup node --import tsx server/index.ts </dev/null >"$logdir/service.log" 2>&1 &
+if [[ -n "$chat_id" ]]; then
+  ALPHA_CONTINUE_CHAT_ID="$chat_id" nohup node --import tsx server/index.ts </dev/null >"$logdir/service.log" 2>&1 &
+else
+  nohup node --import tsx server/index.ts </dev/null >"$logdir/service.log" 2>&1 &
+fi
 server=$!
 for ((i=0; i<30; i++)); do
   kill -0 "$server" 2>/dev/null || break

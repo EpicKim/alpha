@@ -113,8 +113,8 @@ export interface AgentRequest extends AgentExecution {
   loopReport?: boolean
 }
 
-function executionTools(cwd: string, browser: AgentTool[], notifications: AgentTool[], queryTool?: AgentTool) {
-  return [...workspaceTools(cwd), managerTerminal(cwd), ...browser, ...notifications, ...(queryTool ? [queryTool] : [])]
+function executionTools(cwd: string, browser: AgentTool[], notifications: AgentTool[], queryTool?: AgentTool, chatId?: string) {
+  return [...workspaceTools(cwd), managerTerminal(cwd, chatId), ...browser, ...notifications, ...(queryTool ? [queryTool] : [])]
 }
 
 export async function executeAgent(request: AgentRequest): Promise<string> {
@@ -208,7 +208,7 @@ export async function executeManagerTask(agent: AgentId, input: string, cwd: str
   const notifications = live?.coordination
     ? workflowNotificationTools(live.notificationRunIds ?? [], live.coordination.runner, live.coordination.messageId, onActivity)
     : notificationTools(live?.notificationRunIds, onActivity)
-  const tools = [...images, ...executionTools(cwd, browserTools, notifications, queryTool), ...readers]
+  const tools = [...images, ...executionTools(cwd, browserTools, notifications, queryTool, chatId), ...readers]
   if (creationTool) tools.push(creationTool)
   if (controlTool) tools.push(controlTool)
   return withMcpTools('manager', signal, (mcp, unavailable) => promptPi(input, signal,

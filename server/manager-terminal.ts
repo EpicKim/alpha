@@ -18,7 +18,7 @@ function result(text: string, resultSummary: string) {
   return { content: [{ type: 'text' as const, text }], details: { resultSummary } }
 }
 
-export function managerTerminal(cwd: string): PromptTool<typeof parameters> {
+export function managerTerminal(cwd: string, chatId?: string): PromptTool<typeof parameters> {
   // Keep the description free of the workspace path so the tool block stays identical
   // across workspaces and keeps its prompt cache entry. The path lives in the prompt.
   return {
@@ -43,7 +43,7 @@ export function managerTerminal(cwd: string): PromptTool<typeof parameters> {
       const actual = rewritten?.shell ?? command
       const mode = await authorizeTerminal(cwd, actual, signal, background, escalated ? { justification } : undefined)
       const dangerFullAccess = mode === 'yolo' || escalated
-      const run = await startCommand(terminalChat(), cwd, actual, background, { dangerFullAccess, model: terminalModel.getStore()?.() }, signal)
+      const run = await startCommand(terminalChat(), cwd, actual, background, { dangerFullAccess, model: terminalModel.getStore()?.(), chatId }, signal)
       if (background) return result(JSON.stringify(run.info), '后台任务已启动')
       try {
         if (rewritten) update?.({ content: [], details: { command: rewritten.display } })

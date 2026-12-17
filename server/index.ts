@@ -62,6 +62,9 @@ let stopScheduler: () => void
 let manager: Manager
 let a2a: A2AServer
 let startupImport: Discovery['startupImport']
+const continueChatId = process.env.ALPHA_CONTINUE_CHAT_ID
+if (continueChatId !== undefined && !/^[A-Za-z0-9_-]{1,128}$/.test(continueChatId))
+  throw new Error('ALPHA_CONTINUE_CHAT_ID 不是有效的聊天 ID。')
 async function autoImportProviders() {
   const sources = await importLocalProvidersIfNeeded().catch(() => {
     console.warn('无法自动导入本机供应商，请检查供应商配置和目录权限。')
@@ -522,6 +525,11 @@ server.listen(port, '127.0.0.1', async () => {
     }
     await runtime.prepare()
     console.log(`Alpha   http://127.0.0.1:${port}`)
+    if (continueChatId) {
+      void Promise.resolve().then(() => manager.continueAfterRestart(continueChatId))
+        .then(() => console.log(`已继续聊天 ${continueChatId}。`))
+        .catch(error => console.error(`无法继续聊天 ${continueChatId}：`, error))
+    }
     if (desktop && process.connected) process.send?.({ type: 'ready', desktopToken })
   } catch (error) {
     if (!closing) { console.error(error); process.exit(1) }

@@ -202,6 +202,17 @@ export class Manager {
     return choice ? managerTurnChoice.run(choice, resume) : resume()
   }
 
+  continueAfterRestart(id: string): ManagerChat {
+    const chat = this.get(id)
+    if ((chat.status === 'ready' || chat.status === 'pending') && !chat.paused) return chat
+    const user = chat.messages.findLast(message => message.role === 'user')
+    if (!user) return chat
+    const continueTask = () => this.send(id, randomUUID(), '继续', chat.workspacePath, user.workflowId,
+      !!user.minimalMode, !!chat.paused, undefined, true, !!user.gitRepository, user.gitRepository)
+    const choice = chat.modelChoice ?? chat.paused?.choice
+    return choice ? managerTurnChoice.run(choice, continueTask) : continueTask()
+  }
+
   controlWorkflow(id: string, runId: string, action: 'pause' | 'resume'): ManagerChat {
     return this.store.transaction(() => {
       const chat = this.get(id)

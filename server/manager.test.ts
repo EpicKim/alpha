@@ -102,6 +102,19 @@ test('a pending turn survives redraw and resubmission, then launches one run and
   }
 })
 
+test('a restart continues an interrupted chat from its last user request', async t => {
+  let planning = 0
+  const { manager, store } = fixture(t, async () => { planning++; return reply })
+  manager.send('restart-chat', 'request', '完成任务')
+  await until(() => manager.get('restart-chat').status === 'ready')
+  store.saveChat({ ...manager.get('restart-chat'), status: 'error', error: '服务已停止' })
+  const resumed = manager.continueAfterRestart('restart-chat')
+  assert.equal(resumed.status, 'pending')
+  assert.equal(resumed.messages.at(-1)?.text, '继续')
+  await until(() => manager.get('restart-chat').status === 'ready')
+  assert.equal(planning, 2)
+})
+
 test('deleting a chat removes its history and preserves neighboring chats', async t => {
   const { manager, store } = fixture(t, async () => reply)
   for (const id of ['first', 'second']) {
