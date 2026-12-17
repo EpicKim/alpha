@@ -77,10 +77,11 @@ interface ModalProps {
   children: ReactNode
   onClose: () => void
   headingAside?: ReactNode
+  className?: string
 }
 
-export function PreviewModal({ children, ...props }: ModalProps) {
-  return createPortal(<Modal {...props} className="preview-modal">
+export function PreviewModal({ children, className = '', ...props }: ModalProps) {
+  return createPortal(<Modal {...props} className={['preview-modal', className].filter(Boolean).join(' ')}>
     <div className="preview-modal-body">{children}</div>
   </Modal>, document.body)
 }

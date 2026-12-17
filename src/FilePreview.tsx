@@ -1,5 +1,5 @@
 import { t } from './locale'
-import { createContext, useContext, useEffect, lazy, Suspense, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useRef, lazy, Suspense, useState, type ReactNode } from 'react'
 import { mediaKind } from '../shared/media'
 import { ChatMedia, Lightbox } from './Media'
 import { PreviewModal } from './ui'
@@ -97,6 +97,30 @@ function LocalLink({ path, workspace, line, attachmentUrl, title, children }: Fi
   </>
 }
 
+function WebPreview({ href, sandbox }: { href: string; sandbox: string }) {
+  const frame = useRef<HTMLIFrameElement>(null)
+  useEffect(() => {
+    const iframe = frame.current
+    if (!iframe) return
+    const fit = () => {
+      try {
+        const document = iframe.contentDocument
+        if (!document) return
+        const height = Math.min(Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight ?? 0), 772)
+        if (!height) return
+        iframe.style.height = height + 'px'
+        const dialog = iframe.closest('dialog')
+        if (dialog) dialog.style.height = Math.min(height + 67, window.innerHeight * .75 + 52, window.innerHeight - 40) + 'px'
+      } catch {
+        // Cross-origin pages keep the normal viewport-sized preview.
+      }
+    }
+    iframe.addEventListener('load', fit)
+    return () => iframe.removeEventListener('load', fit)
+  }, [href])
+  return <iframe ref={frame} className="web-preview" title={t('网页预览', 'Web preview')} sandbox={sandbox} referrerPolicy="no-referrer" src={href} />
+}
+
 function servicePort(url: URL | Location) {
   return url.port || (url.protocol === 'https:' ? '443' : '80')
 }
@@ -133,9 +157,9 @@ export function PreviewLink({ href, title, children, attachmentUrl }: {
       if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
       event.preventDefault(); setOpen(true)
     }}>{children}</a>
-    {open && <PreviewModal title={title || (typeof children === 'string' ? children : href)} onClose={() => setOpen(false)}
+    {open && <PreviewModal className={web ? 'web-preview-modal' : ''} title={title || (typeof children === 'string' ? children : href)} onClose={() => setOpen(false)}
       headingAside={<a className="preview-modal-action" href={href} target="_blank" rel="noopener noreferrer">{web ? t('在新标签页打开', 'Open in new tab') : t('打开链接', 'Open link')}</a>}>
-      {web ? <iframe className="web-preview" title={t('网页预览', 'Web preview')} sandbox={sandbox} referrerPolicy="no-referrer" src={href} />
+      {web ? <WebPreview href={href} sandbox={sandbox} />
         : <p className="file-preview-note">{href}</p>}
     </PreviewModal>}
   </>

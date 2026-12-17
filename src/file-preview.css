@@ -10,4 +10,5 @@
 .file-preview-text :is(.hljs-comment, .hljs-quote) { color: #647168; }
 .file-preview-note { margin: 0; padding: 20px; color: var(--muted); font-size: 14px; }
 .web-preview, .file-preview-player { display: block; width: 100%; height: 100%; border: 0; }
+.web-preview-modal .web-preview { max-height: calc(100dvh - 107px); }
 .file-preview-audio { display: grid; height: 100%; place-items: center; }
