@@ -1,8 +1,6 @@
 $ErrorActionPreference = 'Stop'
-$node = (Get-Command node.exe).Source
 $entry = Join-Path $PSScriptRoot 'server\index.ts'
 $logDir = Join-Path $PSScriptRoot 'output\launcher'
-New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 
 $chatId = [string]$env:ALPHA_CHAT_ID
 if ($args.Count -gt 0) {
@@ -21,17 +19,54 @@ if ($args.Count -gt 0) {
 }
 if ($args.Count -gt 0 -and !$chatId) { throw 'Chat ID is required.' }
 if ($chatId -and $chatId -notmatch '^[A-Za-z0-9_-]{1,128}$') { throw 'Invalid chat ID.' }
+New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 # A restart must outlive the terminal command that requested it. The detached
 # launcher stops this service after the command has returned to the agent.
 if ($chatId -and $env:ALPHA_RESTART_DETACHED -ne '1') {
     $env:ALPHA_RESTART_DETACHED = '1'
     $env:ALPHA_CONTINUE_CHAT_ID = $chatId
     $scriptPath = '"' + $PSCommandPath + '"'
-    Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $scriptPath, $chatId) -WorkingDirectory $PSScriptRoot -WindowStyle Hidden | Out-Null
+    Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $scriptPath, $chatId) -WorkingDirectory $PSScriptRoot -WindowStyle Hidden `
+        -RedirectStandardOutput (Join-Path $logDir 'restart.log') -RedirectStandardError (Join-Path $logDir 'restart-error.log') | Out-Null
     Write-Output "Alpha restart scheduled for chat $chatId."
     exit 0
 }
 if ($chatId) { $env:ALPHA_CONTINUE_CHAT_ID = $chatId } else { Remove-Item Env:ALPHA_CONTINUE_CHAT_ID -ErrorAction SilentlyContinue }
+
+function Get-LaunchNode {
+    $systemNode = Get-Command node.exe -ErrorAction SilentlyContinue
+    if ($systemNode -and (Get-Command npm.cmd -ErrorAction SilentlyContinue)) {
+        $version = & $systemNode.Source -p 'process.versions.node'
+        if ($LASTEXITCODE -eq 0 -and [version]$version -ge [version]'22.13.0') { return $systemNode.Source }
+    }
+    if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64' -or $env:PROCESSOR_ARCHITEW6432 -eq 'ARM64') {
+        $arch = 'arm64'
+        $digest = 'e182bd1026a6811c5ef22d8380dcc0bbb78006f752ee911f830f9b418e0da22f'
+    } else {
+        $arch = 'x64'
+        $digest = '97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc'
+    }
+    $release = 'v24.24.0'
+    $name = "node-$release-win-$arch"
+    $dir = Join-Path $logDir $name
+    $exe = Join-Path $dir 'node.exe'
+    if (!(Test-Path -LiteralPath $exe) -or !(Test-Path -LiteralPath (Join-Path $dir 'npm.cmd'))) {
+        Write-Host 'Downloading Node.js...'
+        $work = Join-Path $logDir ([guid]::NewGuid().ToString())
+        New-Item -ItemType Directory -Path $work | Out-Null
+        try {
+            $archive = Join-Path $work 'node.zip'
+            Invoke-WebRequest -UseBasicParsing "https://nodejs.org/dist/$release/$name.zip" -OutFile $archive
+            if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $digest) { throw 'Node.js checksum mismatch.' }
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            [IO.Compression.ZipFile]::ExtractToDirectory($archive, $work)
+            if (Test-Path -LiteralPath $dir) { Move-Item -LiteralPath $dir -Destination (Join-Path $work 'old') }
+            Move-Item -LiteralPath (Join-Path $work $name) -Destination $logDir
+        } finally { Remove-Item -LiteralPath $work -Recurse -Force }
+    }
+    $env:Path = "$dir;$env:Path"
+    return $exe
+}
 
 function Stop-AlphaProcess($processId) {
     $process = Get-Process -Id $processId -ErrorAction SilentlyContinue
@@ -49,11 +84,8 @@ function Get-Listener {
 $lock = [IO.File]::Open((Join-Path $logDir 'start.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
 Push-Location -LiteralPath $PSScriptRoot
 try {
-    # Electron installs its runtime on first use and prints the path last.
-    $electron = & $node -p "require('electron')" | Select-Object -Last 1
-    if ($LASTEXITCODE -ne 0 -or !$electron -or !(Test-Path -LiteralPath $electron -PathType Leaf)) {
-        throw 'Could not resolve the Electron executable.'
-    }
+    $dist = if ($env:ELECTRON_OVERRIDE_DIST_PATH) { $env:ELECTRON_OVERRIDE_DIST_PATH } else { Join-Path $PSScriptRoot 'node_modules\electron\dist' }
+    $electron = Join-Path $dist 'electron.exe'
     $old = @(Get-Listener)
     if ($old.Count) {
         $service = Get-CimInstance Win32_Process -Filter "ProcessId = $($old[0])"
@@ -69,10 +101,15 @@ try {
             throw 'Port 5566 is occupied by another process.'
         }
     }
+    $node = Get-LaunchNode
     Get-CimInstance Win32_Process -Filter "Name = 'electron.exe'" | Where-Object {
         $_.ExecutablePath -eq $electron -and $_.CommandLine -match '\s"?\."?\s*$' -and $_.CommandLine -notmatch ' --type='
     } | ForEach-Object { Stop-AlphaProcess $_.ProcessId }
     if ($old.Count) { Stop-AlphaProcess $old[0] }
+
+    # npm ci replaces node_modules, so release Windows executable locks first.
+    & $node scripts/prepare-launch.mjs
+    if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $electron -PathType Leaf)) { throw 'Alpha dependency setup failed.' }
 
     # Give the service its own log handles and detach it from the launching console.
     $spawnService = @'

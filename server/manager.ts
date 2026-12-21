@@ -21,7 +21,7 @@ import { withFileAccess } from './file-access'
 import { contextRequestText } from './context-window'
 import { HttpError } from './http'
 import { replyQuestion } from './clarification'
-import { Inbox, liveManager, updateLiveChoice, type LiveManager } from './live-agent'
+import { Inbox, liveManager, OutputRate, updateLiveChoice, type LiveManager } from './live-agent'
 import { normalModelHistory, subagentHistory } from './model-history'
 import { managerTurnChoice } from './manager-models'
 import { planTurn, prepareNormalTurn, type ManagerExecution } from './manager-planner'
@@ -131,6 +131,10 @@ export class Manager {
       this.store.updateChatTranscript(chat)
       return chat
     })
+  }
+
+  tokensPerSecond(id: string) {
+    return this.active.get(id)?.outputRate?.tokensPerSecond()
   }
 
   progressCursor(id: string) {
@@ -388,7 +392,10 @@ export class Manager {
 
   private startTurn(chat: ManagerChat, selected?: Workflow) {
     const { id } = chat
-    const turn: PendingTurn = { chatId: id, requestId: chat.activeRequestId!, controller: new AbortController(), revision: 0, changed: new AbortController(), queued: [], choice: managerTurnChoice.getStore() ?? chat.modelChoice }
+    const turn: PendingTurn = {
+      chatId: id, requestId: chat.activeRequestId!, choice: managerTurnChoice.getStore() ?? chat.modelChoice,
+      controller: new AbortController(), revision: 0, changed: new AbortController(), queued: [], outputRate: new OutputRate(),
+    }
     this.active.set(id, turn)
     const respond = () => liveManager.run(turn, () => this.respond(chat, turn, selected))
     void (turn.choice ? managerTurnChoice.run(turn.choice, respond) : respond()).catch(error => {

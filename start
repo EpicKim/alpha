@@ -2,11 +2,8 @@
 set -eu
 cd "$(dirname "$0")"
 root=$(pwd -P)
-node_bin=$(command -v node || true)
-electron="$root/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron"
+electron="${ELECTRON_OVERRIDE_DIST_PATH:-$root/node_modules/electron/dist}/Electron.app/Contents/MacOS/Electron"
 logdir="$root/output/launcher"
-mkdir -p "$logdir"
-[[ -n "$node_bin" && -x "$electron" ]] || { echo 'Install Node.js and run npm ci first.' >&2; exit 1; }
 
 chat_id="${ALPHA_CHAT_ID:-}"
 case "${1:-}" in
@@ -32,16 +29,46 @@ if [[ -n "$chat_id" ]] && [[ ! "$chat_id" =~ ^[A-Za-z0-9_-]{1,128}$ ]]; then
   echo 'Invalid chat ID.' >&2
   exit 2
 fi
+mkdir -p "$logdir"
+ensure_node() {
+  if command -v npm >/dev/null && node -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major > 22 || major === 22 && minor >= 13 ? 0 : 1)' 2>/dev/null; then
+    return
+  fi
+  local arch digest name work version=v24.24.0
+  case "$(uname -m)" in
+    arm64) arch=arm64; digest=a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14 ;;
+    x86_64) arch=x64; digest=584e8ea7a28ae61bd74d550c23883026b6febf7c0def35588a0ff62128875272 ;;
+    *) echo 'Unsupported Mac architecture.' >&2; exit 1 ;;
+  esac
+  name="node-$version-darwin-$arch"
+  if [[ ! -x "$logdir/$name/bin/node" || ! -x "$logdir/$name/bin/npm" ]]; then
+    echo 'Downloading Node.js...'
+    (
+      work=$(mktemp -d "$logdir/node.XXXXXX")
+      trap 'rm -rf "$work"' EXIT
+      cd "$work"
+      curl -fLsS --retry 2 "https://nodejs.org/dist/$version/$name.tar.gz" -o node.tar.gz
+      echo "$digest  node.tar.gz" | shasum -a 256 -c -
+      tar -xzf node.tar.gz
+      if [[ -d "$logdir/$name" ]]; then mv "$logdir/$name" old; fi
+      mv "$name" "$logdir/"
+    )
+  fi
+  export PATH="$logdir/$name/bin:$PATH"
+}
+
 # Commands launched by the service can be terminated when the old service
 # shuts down. Detach the actual restart first so it survives that shutdown.
 if [[ -n "$chat_id" && "${ALPHA_RESTART_DETACHED:-}" != 1 ]]; then
-  "$node_bin" --input-type=commonjs - "$root/start" "$chat_id" <<'NODE'
+  ensure_node
+  node --input-type=commonjs - "$root/start" "$chat_id" <<'NODE'
 const { spawn } = require('node:child_process')
 const [script, chatId] = process.argv.slice(2)
+const output = require('node:fs').openSync('output/launcher/restart.log', 'a')
 const child = spawn(script, [chatId], {
   cwd: process.cwd(),
   detached: true,
-  stdio: 'ignore',
+  stdio: ['ignore', output, output],
   env: { ...process.env, ALPHA_RESTART_DETACHED: '1', ALPHA_CONTINUE_CHAT_ID: chatId },
 })
 child.once('error', error => {
@@ -122,27 +149,26 @@ stop_electron() {
   done < <(ps -axww -o pid=,command=)
 }
 
-lockdir="$logdir/start.lock.d"
-for ((i=0; i<50; i++)); do
-  if mkdir "$lockdir" 2>/dev/null; then
-    trap 'rmdir "$lockdir" 2>/dev/null || true' EXIT
-    break
-  fi
-  sleep 0.1
-done
-[[ -d "$lockdir" ]] || { echo 'Another Alpha start is in progress.' >&2; exit 1; }
+# A first install can take minutes. Keep a PID lock across setup and launch.
+lock="$logdir/start.pid"
+shlock -p $$ -f "$lock" || { echo 'Another Alpha start is in progress.' >&2; exit 1; }
+trap 'rm -f "$lock"' EXIT
 
 old=$(listener)
 while read -r pid; do
   [[ -z "$pid" ]] && continue
   owned_server "$pid" || { echo 'Port 5566 is occupied by another process.' >&2; exit 1; }
 done <<< "$old"
+ensure_node
+node_bin=$(command -v node)
 while read -r pid; do
   [[ -z "$pid" ]] && continue
   stop_process "$pid"
 done <<< "$old"
 wait_for_listener_release || { echo '旧服务未能释放 5566 端口。' >&2; exit 1; }
 stop_electron
+"$node_bin" scripts/prepare-launch.mjs
+[[ -x "$electron" ]] || { echo 'Electron installation failed.' >&2; exit 1; }
 
 if [[ -n "$chat_id" ]]; then
   export ALPHA_CONTINUE_CHAT_ID="$chat_id"

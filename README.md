@@ -4,12 +4,9 @@
 
 ## Quick start
 
-Install Node.js 22.13 or later, then run these commands from the project root.
+From the project root, run `./start` on macOS or `./start.ps1` in Windows PowerShell. The launcher installs missing dependencies, starts the service on port 5566 and opens Alpha. The first launch needs internet access.
 
-```sh
-npm install
-npm run dev
-```
+The launcher uses Node.js 22.13+ and npm if available. Otherwise it downloads and verifies a local Node.js runtime in `output/launcher/` without changing your system installation. To run just the web app with your own Node.js, use `npm ci` followed by `npm run dev`.
 
 1. Open the [local workspace](http://127.0.0.1:5566) and check **Providers**. Alpha can import model settings from Codex, Claude Code, and Claude Desktop. You can also add an API key manually.
 2. Choose a project folder and ask the agent a question, such as “How do I run this project?”

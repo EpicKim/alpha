@@ -419,6 +419,7 @@ function Conversation({ id, summary, workspacePath, onSummary, onNewChat, onSele
     return () => { active = false }
   }, [resuming, accept])
   const pending = chat?.status === 'pending'
+  const tokenRate = pending && !readError ? chat.tokensPerSecond ?? 0 : 0
   const rootRequest = pending ? chat?.activeRequestId : undefined
   function changeModel(next: ManagerChoice) {
     const write = models.change(next)
@@ -711,6 +712,9 @@ function Conversation({ id, summary, workspacePath, onSummary, onNewChat, onSele
               onChange={e => { void addFiles([...(e.target.files ?? [])]); e.target.value = '' }} />
             <button type="button" aria-label={t('添加附件', 'Add attachments')} title={t('添加附件', 'Add attachments')} className="mgr-attach" disabled={sending || readingFiles || !!resuming || needsFirstRead} onClick={() => filePicker.current?.click()}><Plus size={18} /></button>
             <ManagerModelPicker name={name} catalog={models.catalog} choice={modelChoice} change={changeModel} disabled={!models.ready || sending || !!resuming || needsFirstRead} />
+            {models.catalog?.agent && modelChoice && tokenRate > 0 && <span className="mgr-token-rate" title={t('实时输出速度（估算）', 'Live output speed (estimated)')}>
+              {tokenRate} tok/s
+            </span>}
             {projectFlows.length > 0 && <div className="mgr-project-flows" role="group" aria-label={t('项目工作流', 'Project workflows')}>
               {projectFlows.map(flow => <button className="mgr-attach" type="button" key={flow.id} title={flow.name}
                 aria-label={t(`打开工作流 ${flow.name}`, `Open workflow ${flow.name}`)} onClick={() => props.onOpenWorkflow(flow.id)}>

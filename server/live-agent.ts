@@ -212,7 +212,64 @@ export class Inbox {
   }
 }
 
+// Calibrate per model recipient from completed Pi messages. Only counts are
+// kept, never streamed reasoning or tool arguments. Start with the context
+// panel's UTF-8 estimate until we have three usage reports.
+const outputRatios = new Map<string, { bytes: number; tokens: number; replies: number }>()
+const rateWindowMs = 3000
+
+export class OutputRate {
+  private samples: { at: number; bytes: number }[] = []
+  private started = 0
+  private totalBytes = 0
+  private tokensPerByte = 0.25
+
+  add(recipient: string, delta: string) {
+    if (!delta) return
+    if (!this.totalBytes) {
+      const ratio = outputRatios.get(recipient)
+      this.tokensPerByte = ratio && ratio.replies >= 3 ? ratio.tokens / ratio.bytes : 0.25
+    }
+    const bytes = Buffer.byteLength(delta)
+    this.totalBytes += bytes
+    const now = performance.now()
+    const last = this.samples.at(-1)
+    if (!last || now - last.at >= rateWindowMs) this.started = now
+    if (last && now - last.at < 100) last.bytes += bytes
+    else {
+      this.samples.push({ at: now, bytes })
+      while (now - this.samples[0].at >= rateWindowMs) this.samples.shift()
+    }
+  }
+
+  tokensPerSecond() {
+    const now = performance.now()
+    const last = this.samples.at(-1)
+    if (!last || last.at - this.started < 100 || now - last.at >= rateWindowMs) return
+    const bytes = this.samples.reduce((sum, sample) => now - sample.at < rateWindowMs ? sum + sample.bytes : sum, 0)
+    const seconds = Math.min(rateWindowMs, Math.max(500, now - this.started)) / 1000
+    const speed = bytes * this.tokensPerByte / seconds
+    if (speed <= 10000) return Math.round(speed * 10) / 10
+  }
+
+  finish(recipient: string, output: number) {
+    const bytes = this.totalBytes
+    this.samples.length = 0
+    this.totalBytes = 0
+    // Hidden reasoning may be billed without ever appearing in the stream.
+    if (!recipient || !(output > 0 && output <= bytes)) return
+    const ratio = outputRatios.get(recipient) ?? { bytes: 0, tokens: 0, replies: 0 }
+    ratio.bytes += bytes
+    ratio.tokens += output
+    ratio.replies++
+    outputRatios.delete(recipient)
+    outputRatios.set(recipient, ratio)
+    if (outputRatios.size > 256) outputRatios.delete(outputRatios.keys().next().value!)
+  }
+}
+
 export interface LiveManager {
+  outputRate?: OutputRate
   chatId?: string
   desktopRequest?: { readonly text: string }
   choice?: ManagerChoice

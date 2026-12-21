@@ -295,6 +295,12 @@ body:has(.manager-main) :is(.mgr-page, .sidebar-content, dialog) svg.lucide { fi
 .mgr-compose-tools :is(.workspace-trigger, .model-trigger) { padding-inline: 6px; }
 .mgr-compose-tools .workspace-trigger { max-width: min(32%, 160px); }
 .mgr-compose-tools .model-trigger { max-width: min(53%, 252px); }
+.mgr-compose-tools > .mgr-token-rate {
+  margin-left: 0;
+  min-width: 9ch;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 .mgr-compose-tools .model-trigger strong { font-weight: inherit; }
 .mgr-compose-tools .model-trigger small { padding: 0; background: transparent; }
 .mgr-compose-tools .model-trigger svg:first-child { display: none; }

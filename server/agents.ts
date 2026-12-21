@@ -621,7 +621,13 @@ async function promptPi(prompt: string | (() => string), signal: AbortSignal, sy
     initialState: { ...selection, tools, systemPrompt: desktop.length ? withToolInstructions(systemPrompt, tools) : withoutDesktop },
   })
   const history = options.history
-  const stopRecording = (history || recorder?.onContext) && instance.subscribe(event => {
+  const rate = live?.outputRate
+  const stopRecording = (history || recorder?.onContext || rate) && instance.subscribe(event => {
+    if (event.type === 'message_update' && 'delta' in event.assistantMessageEvent) rate?.add(recipient, event.assistantMessageEvent.delta)
+    if (rate && event.type === 'message_end' && event.message.role === 'assistant') {
+      const { stopReason, usage } = event.message
+      rate.finish(recipient, stopReason === 'error' || stopReason === 'aborted' ? 0 : usage.output)
+    }
     if (requestSnapshot && event.type === 'message_end' && event.message.role === 'assistant') {
       const counted = applyUsage(requestSnapshot, event.message.usage)
       if (event.message.stopReason !== 'error' && event.message.stopReason !== 'aborted') {

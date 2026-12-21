@@ -72,6 +72,7 @@ export interface ManagerChat extends Omit<ManagerSummary, 'preview' | 'unreadRep
   reviewRequestId?: string
   activeRequestId?: string
   activeAssistantId?: string
+  tokensPerSecond?: number // Live snapshot only; not stored in the transcript.
   messages: ManagerMessage[]
   error?: string
   paused?: { manager: boolean; choice?: ManagerChoice; runIds: string[]; alreadyPaused?: string[] }
