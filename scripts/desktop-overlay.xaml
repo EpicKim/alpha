@@ -5,7 +5,7 @@
     </LinearGradientBrush>
   </Window.Resources>
   <Grid ClipToBounds="True">
-    <Grid x:Name="Edges">
+    <Grid x:Name="Edges" Visibility="Collapsed">
       <Rectangle Height="16" VerticalAlignment="Top" Fill="{StaticResource Edge}"/>
       <Rectangle Height="16" VerticalAlignment="Bottom" Fill="{StaticResource Edge}" RenderTransformOrigin="0.5,0.5"><Rectangle.RenderTransform><ScaleTransform ScaleY="-1"/></Rectangle.RenderTransform></Rectangle>
       <Rectangle Height="16" HorizontalAlignment="Left" Fill="{StaticResource Edge}"><Rectangle.LayoutTransform><RotateTransform Angle="-90"/></Rectangle.LayoutTransform></Rectangle>

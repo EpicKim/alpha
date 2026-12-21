@@ -138,9 +138,10 @@ func show(_ quartz: CGRect) {
     created.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
     created.isReleasedWhenClosed = false
     created.alphaValue = 0
-    let view = GlowView(frame: NSRect(origin: .zero, size: frame.size))
+    // Keep the click-through indicator window for lifecycle and capture
+    // coordination, but do not draw the purple frame around the user's app.
+    let view = NSView(frame: NSRect(origin: .zero, size: frame.size))
     view.autoresizingMask = [.width, .height]
-    view.configure()
     created.contentView = view
     created.orderFrontRegardless()
     panel = created

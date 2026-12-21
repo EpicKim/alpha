@@ -13,7 +13,10 @@ type StreamStatus = 'connecting' | 'live' | 'reconnecting' | 'unavailable' | 'en
 
 function PreviewPanel({ src, desktop, collapsed, onToggle }: { src: string; desktop: boolean; collapsed: boolean; onToggle: () => void }) {
   const [picture, setPicture] = useState<{ src: string; url: string }>()
-  const image = picture && (!desktop || picture.src === src) ? picture.url : undefined
+  // Keep the last desktop frame visible while the next computer-use action is
+  // being captured. The stream is intentionally re-established between calls,
+  // but the preview should not flash an empty "disconnected" state.
+  const image = picture && (desktop || picture.src === src) ? picture.url : undefined
   const [streamState, setStreamState] = useState<{ src: string; status: StreamStatus }>()
   const [large, setLarge] = useState(false)
   const status = streamState?.src === src ? streamState?.status : undefined
@@ -26,7 +29,7 @@ function PreviewPanel({ src, desktop, collapsed, onToggle }: { src: string; desk
   useEffect(() => {
     if (collapsed) return
     const setStatus = (status: StreamStatus) => setStreamState({ src, status })
-    const clear = () => { setPicture(undefined); setLarge(false) }
+    const clear = () => { if (!desktop) setPicture(undefined); setLarge(false) }
     const stream = new EventSource(src)
     stream.onopen = () => setStatus('connecting')
     stream.onmessage = event => {
@@ -41,10 +44,12 @@ function PreviewPanel({ src, desktop, collapsed, onToggle }: { src: string; desk
     stream.addEventListener('ended', () => { stream.close(); setStatus('ended') })
     stream.addEventListener('cleared', () => {
       stream.close()
-      clear()
-      setStatus('ended')
+      // A desktop preview is cleared while computer-use moves from one action
+      // to the next. Keep the last frame until the replacement arrives.
+      if (!desktop) clear()
+      setStatus(desktop ? 'reconnecting' : 'ended')
     })
-    return () => { stream.close(); if (desktop) clear() }
+    return () => { stream.close(); if (!desktop) clear() }
   }, [src, collapsed, desktop])
   const Icon = desktop ? Monitor : Globe
   const source = desktop ? 'Computer Use' : t('浏览器', 'Browser')
