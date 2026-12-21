@@ -423,12 +423,13 @@ test('a focused macOS window under a full-size overlay keeps its view; actual po
   } }])
 })
 
-test('a structured refusal with a successful transport still revokes permission', async t => {
+test('a structured permission refusal does not block a later retry', async t => {
   const s = session(t, { respond: req => req.action === 'click'
     ? { data: { effect: 'refused', route: 'accessibility', error: { code: 'permission_denied' } } } : undefined })
   const { view } = await s.run(capture)
   await assert.rejects(s.run({ ...step, view }), /permission_denied/)
-  await assert.rejects(s.run(capture), /取消/)
+  const retry = await s.run(capture)
+  assert.ok(retry.view)
   assert.equal(s.inputs().length, 1)
 })
 

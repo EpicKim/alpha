@@ -78,7 +78,12 @@ export function createDesktopTools(provider: string, supportsImages: boolean | u
     const code = [driverCode(reply), typeof reason === 'string' ? reason.split(':', 1)[0] : reason].find(value =>
       ['screen_locked', 'user_intervened', 'permission_denied', 'authorization_denied', 'ax_denied', 'screen_denied'].includes(String(value)))
     if (typeof code === 'string') {
-      cancel()
+      // A driver permission refusal is recoverable: the user may grant the
+      // underlying macOS/iPhone permission after this tool call and ask us to
+      // continue. Do not abort the whole desktop session, otherwise every
+      // subsequent capture is rejected before it can retry the permission.
+      // Safety/state interruptions still invalidate the session.
+      if (!['permission_denied', 'authorization_denied', 'ax_denied', 'screen_denied'].includes(code)) cancel()
       throw failure({ ...reply, code })
     }
   }
