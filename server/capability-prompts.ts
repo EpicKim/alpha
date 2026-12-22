@@ -1,5 +1,6 @@
 import { desktopDescription } from './desktop-control.js'
 import { browserUseDescription } from './ego-browser.js'
+import { grepDescription } from './grep.js'
 import { generateImageDescription } from './image-generation.js'
 import { memoryToolDescription } from './memory-tool.js'
 import { readSkillDescription } from './skills.js'
@@ -12,6 +13,7 @@ export function capabilityDescriptions(): Record<string, string> {
     browser_use: browserUseDescription,
     computer_use: desktopDescription,
     generate_image: generateImageDescription,
+    grep: grepDescription,
     memory: memoryToolDescription,
     read_skill: readSkillDescription,
     send_message: sendMessageDescription,

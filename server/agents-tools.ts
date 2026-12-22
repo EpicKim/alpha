@@ -11,6 +11,7 @@ import { Type } from '@mariozechner/pi-ai'
 import type { PromptTool } from './tool-prompt'
 import type { FileOperation } from '../shared/file-access'
 import { authorizeFile, hasFileAccessContext } from './file-access'
+import { grepTool } from './grep'
 import { readWorkspaceFile } from './read-file'
 import { isAttachmentPath } from './store'
 
@@ -38,7 +39,7 @@ function validatePath(path: string) {
   if (/^[\\/]{2}/.test(path) || ambiguous) throw new Error('无效的 Windows 本机路径。')
 }
 
-export async function workspacePath(root: string, path: string, operation: FileOperation, signal?: AbortSignal) {
+export async function workspacePath(root: string, path: string, operation: FileOperation | 'grep', signal?: AbortSignal) {
   if (!hasFileAccessContext() && isAbsolute(path)) throw new Error('Use a relative workspace path. Path is outside the workspace.')
   validatePath(path)
   const target = resolve(root, path)
@@ -304,7 +305,8 @@ export function workspaceTools(cwd: string, { readOnly = false } = {}): PromptTo
       } finally { await handle.close() }
     },
   }
-  if (readOnly) return [read]
+  const grep = grepTool((path, signal) => workspacePath(cwd, path, 'grep', signal))
+  if (readOnly) return [read, grep]
   const write: PromptTool<typeof writeSchema> = {
     name: 'write', label: '写入文件', description: 'Create or replace a UTF-8 text file.', parameters: writeSchema,
     async execute(_id, { path, content }, signal) {
@@ -334,5 +336,5 @@ export function workspaceTools(cwd: string, { readOnly = false } = {}): PromptTo
       })
     },
   }
-  return [read, write, edit]
+  return [read, write, edit, grep]
 }

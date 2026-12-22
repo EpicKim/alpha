@@ -6,6 +6,29 @@ import test from 'node:test'
 import { validateToolArguments } from '@mariozechner/pi-ai'
 import { workspaceTools } from './agents-tools'
 
+test('grep respects ignored paths with a glob and preserves context at the match limit', async t => {
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), 'alpha-grep-')))
+  t.after(() => rm(cwd, { recursive: true, force: true }))
+  const grep = workspaceTools(cwd, { readOnly: true }).find(tool => tool.name === 'grep')!
+  await mkdir(join(cwd, '.git'))
+  await mkdir(join(cwd, 'src'))
+  await writeFile(join(cwd, '.gitignore'), 'ignored.ts\n')
+  for (const file of ['.git/index.ts', 'src/ignored.ts', 'src/other.js', 'src/main.ts']) {
+    await writeFile(join(cwd, file), 'before\nCall(\nafter\n')
+  }
+  const input = { pattern: 'call(', literal: true, ignoreCase: true, glob: '**/*.ts' }
+  const search = async (args: object) => (await grep.execute('id', { ...input, ...args })).content[0]
+  assert.deepEqual(await search({}), { type: 'text', text: 'src/main.ts:2: Call(' })
+  await mkdir(join(cwd, '.hidden'))
+  await writeFile(join(cwd, '.hidden/file.ts'), 'Call(\n')
+  assert.deepEqual(await search({ glob: '**/file.ts' }), { type: 'text', text: '.hidden/file.ts:1: Call(' })
+  await writeFile(join(cwd, 'src/main.ts'), 'before\nCall(\nafter\nCall(\n')
+  const result = await search({ path: 'src', context: 1, limit: 1 })
+  assert.equal(result.type, 'text')
+  assert.match(result.text, /^src\/main.ts-1- before\nsrc\/main.ts:2: Call\(\nsrc\/main.ts-3- after\n\[.*上限.*\]$/)
+  await assert.rejects(search({ path: '..' }), /outside the workspace/)
+})
+
 test('specialists make exact concurrent edits without rewriting other changes', async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'alpha-code-')))
   t.after(() => rm(root, { recursive: true, force: true }))

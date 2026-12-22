@@ -716,7 +716,7 @@ async function runInstance(instance: Agent, prompt: string, signal: AbortSignal,
     if (event.type === 'tool_execution_start') {
       const tool = tools.find(item => item.name === event.toolName)
       const label = event.toolName
-      let target = tool && ['read', 'write', 'edit'].includes(tool.name)
+      let target = tool && ['read', 'write', 'edit', 'grep'].includes(tool.name)
         ? displayTarget(event.args?.path, keys) : undefined
       if (tool?.name === 'computer_use' && ['list_apps', 'list_windows', 'wait'].includes(event.args?.action)) target = 'apps'
       if (tool?.name === 'browser_use') target = /^p[1-9]\d*$/.test(event.args?.page) ? event.args.page : 'p1'

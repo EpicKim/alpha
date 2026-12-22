@@ -141,8 +141,11 @@ export function decideFileAccess(chat: string, body: Record<string, unknown>) {
   }
   item.finish(choice)
 }
-export async function authorizeFile(operation: FileOperation, target: string, toolSignal?: AbortSignal) {
-  await authorizeOperation({ operation, target, directory: dirname(target) }, toolSignal)
+export async function authorizeFile(operation: FileOperation | 'grep', target: string, toolSignal?: AbortSignal) {
+  // A recursive search must not grant read access to the search directory's parent.
+  const action = operation === 'grep' ? { operation: 'read_file' as const, target, directory: target }
+    : { operation, target, directory: dirname(target) }
+  await authorizeOperation(action, toolSignal)
 }
 
 export function authorizeTerminal(cwd: string, command: string, signal?: AbortSignal, background = false,
