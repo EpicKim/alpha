@@ -23,7 +23,7 @@ interface Request {
   discovery: Discovery
   runs: Run[]
   signal: AbortSignal
-  onActivity?: (message: string) => void
+  onActivity?: (message: string, summary?: string) => void
   workspacePath?: string
   workflows?: Workflow[]
   selectedWorkflowId?: string

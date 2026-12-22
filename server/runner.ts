@@ -538,9 +538,9 @@ export class Runner {
           }
           this.updates.emit(run.id)
         },
-        onActivity: message => {
+        onActivity: (message, summary) => {
           if (signal.aborted || result.status !== 'running') return
-          if (appendActivity(result, message)) this.save(run)
+          if (summary ? appendActivity(result, summary, { summary }) : appendActivity(result, message)) this.save(run)
         },
       }), () => this.store.permissionMode, () => this.updates.emit(run.id)).finally(() => {
         signal.removeEventListener('abort', close)
