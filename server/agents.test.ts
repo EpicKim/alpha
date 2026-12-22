@@ -146,6 +146,15 @@ test('Pi executes a real SDK tool loop using imported settings after the source 
               content: [{ type: 'output_text', text: '任务完成' }],
             }
       event('response.created', { response: { id: 'resp_1' } })
+      if (requests.length === 1) {
+        for (const block of [
+          { type: 'reasoning', id: 'rs_1', summary: [{ type: 'summary_text', text: 'private reasoning' }] },
+          { type: 'message', id: 'msg_progress', role: 'assistant', phase: 'commentary', content: [{ type: 'output_text', text: '先更新草稿。' }] },
+        ]) {
+          event('response.output_item.added', { item: block })
+          event('response.output_item.done', { item: block })
+        }
+      }
       event('response.output_item.added', { item })
       event('response.output_item.done', { item })
       event('response.completed', { response: { id: 'resp_1', status: 'completed' } })
@@ -208,11 +217,15 @@ experimental_bearer_token="${key}"`
   const existingMode = (await stat(join(cwd, 'draft.txt'))).mode
   const activities: string[] = []
   const calls: ToolCall[] = []
-  assert.equal(await executeAgent({ ...request, onActivity: message => {
+  const prose: string[] = []
+  assert.equal(await executeAgent({ ...request, onText: delta => prose.push(delta), onActivity: message => {
+    assert.ok(message)
     activities.push(message)
     const call = currentTool.getStore()
     if (call) calls.push(call)
   } }), '任务完成')
+  assert.equal(prose.join(''), '先更新草稿。\n\n任务完成')
+  assert.doesNotMatch(activities.join('\n'), /private reasoning|先更新草稿/)
   assert.equal(activities[0], '正在请求模型')
   assert.ok(activities.includes('正在write draft.txt'))
   assert.ok(activities.includes('write draft.txt（已完成）'))

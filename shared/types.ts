@@ -70,7 +70,6 @@ export interface AgentActivity {
   at: string
   message: string
   textOffset?: number
-  summary?: string
   tool?: ToolCall
 }
 export const transientPhases = new Set([

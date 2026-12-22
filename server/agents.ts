@@ -106,7 +106,7 @@ export interface AgentRequest extends AgentExecution {
   signal: AbortSignal
   handoff?: A2AMessage
   inbox?: Inbox
-  onActivity?: (message: string, summary?: string) => void
+  onActivity?: (message: string) => void
   onText?: (delta: string) => void
   onSubagent?: StartSubagent
   loopReport?: boolean
@@ -707,11 +707,6 @@ async function runInstance(instance: Agent, prompt: string, signal: AbortSignal,
       const update = event.assistantMessageEvent
       switch (update.type) {
         case 'thinking_start': return onActivity?.('正在分析任务')
-        case 'thinking_end': {
-          const summary = update.content.trim()
-          if (summary) onActivity?.('', summary)
-          return
-        }
         case 'text_start': receivedChars = 0; return onActivity?.('正在生成回复')
         case 'text_delta': receivedChars += update.delta.length; return text?.write(update.delta)
         case 'text_end': text?.write(update.content.slice(receivedChars)); return text?.end()

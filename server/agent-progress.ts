@@ -1,6 +1,6 @@
 import type { ManagerMessage, ManagerToolCall } from '../shared/manager'
 import type { ToolCall } from '../shared/tool-call'
-import type { AgentActivity, AgentProgress, SubagentOwner } from '../shared/types'
+import type { AgentProgress, SubagentOwner } from '../shared/types'
 import { currentTool } from './tool-activity.js'
 
 // Crash recovery has no live abort controller to settle in-flight helpers.
@@ -22,7 +22,7 @@ export function appendText(progress: AgentProgress, delta: string) {
   progress.liveText = text.slice(-maxLiveText)
 }
 
-export function appendActivity(progress: AgentProgress, message: string, extra?: Pick<AgentActivity, 'summary'>) {
+export function appendActivity(progress: AgentProgress, message: string) {
   const history = progress.activities ??= []
   const tool = currentTool.getStore()
   const entry = tool && history.find(item => item.tool?.id === tool.id)
@@ -35,7 +35,7 @@ export function appendActivity(progress: AgentProgress, message: string, extra?:
     const textOffset = (progress.liveTextOffset ?? 0) + (progress.liveText?.length ?? 0)
     const last = history.at(-1)
     if (!tool && !last?.tool && last?.message === message && last.textOffset === textOffset) return false
-    history.push({ at: new Date().toISOString(), message, textOffset, ...extra, ...(tool && { tool }) })
+    history.push({ at: new Date().toISOString(), message, textOffset, ...(tool && { tool }) })
   }
   // Keep every live call until its terminal event, even during long bursts.
   while (history.length > maxActivities) {
@@ -54,8 +54,7 @@ export function managerCallPreview(at: string, tool: ToolCall): ManagerToolCall 
     resultPreview: result.length <= 500 ? result : result.slice(0, 249) + '…' + result.slice(-250) }
 }
 
-export function appendManagerActivity(reply: ManagerMessage, label: string, summary?: string) {
-  if (summary) return appendActivity(reply, summary, { summary })
+export function appendManagerActivity(reply: ManagerMessage, label: string) {
   const tool = currentTool.getStore()
   if (!tool) return appendActivity(reply, label)
   // A terminal event can evict its own activity when many calls are in flight.

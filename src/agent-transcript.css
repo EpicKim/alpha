@@ -42,7 +42,7 @@
   padding: 1px 0 1px 13px;
   border-left: 1px solid var(--line);
 }
-.agent-process-body > .agent-markdown { padding: 5px 3px; color: var(--muted); }
+.agent-process-body > .agent-markdown { padding: 8px 3px; }
 .agent-tool > summary {
   min-height: 30px;
   padding: 3px 6px;
@@ -103,19 +103,6 @@
 .agent-tool-preview small { color: var(--muted); }
 .agent-note { padding: 4px 6px; overflow-wrap: anywhere; }
 .agent-note svg { color: var(--muted); }
-.agent-summary {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 5px 6px;
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.55;
-}
-.agent-summary > svg { flex: none; margin-top: 3px; color: var(--accent); }
-.agent-summary .agent-markdown { min-width: 0; }
-.agent-summary .agent-markdown > :first-child { margin-top: 0; }
-.agent-summary .agent-markdown > :last-child { margin-bottom: 0; }
 .agent-phase,
 .agent-copy { min-height: 28px; }
 .agent-copy {

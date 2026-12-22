@@ -498,7 +498,7 @@ export class Manager {
     })
   }
 
-  private async prepareTurn(chat: ManagerChat, signal: AbortSignal, selected: Workflow | undefined, onActivity: (label: string, summary?: string) => void, execution: ManagerExecution, acceptSteering: Parameters<typeof planTurn>[0]['acceptSteering']) {
+  private async prepareTurn(chat: ManagerChat, signal: AbortSignal, selected: Workflow | undefined, onActivity: (label: string) => void, execution: ManagerExecution, acceptSteering: Parameters<typeof planTurn>[0]['acceptSteering']) {
     const discovery = await this.discover()
     signal.throwIfAborted()
     const runIds = new Set(chat.messages.flatMap(message => message.runId && this.store.hasRun(message.runId) ? [message.runId] : []))
@@ -611,9 +611,8 @@ export class Manager {
         message = newReply()
         checkpoint = 0
       }
-      const onActivity = (label: string, summary?: string) => {
-        if (signal.aborted || (!label && !summary)) return
-        if (appendManagerActivity(message, label, summary)) saveProgress()
+      const onActivity = (label: string) => {
+        if (!signal.aborted && appendManagerActivity(message, label)) saveProgress()
       }
       const onText = (delta: string) => {
         if (!delta || signal.aborted) return

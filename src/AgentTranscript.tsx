@@ -1,6 +1,6 @@
 import { t } from './locale'
 import { useId, useState, type ReactNode } from 'react'
-import { Activity, ChevronRight, CircleSmall, LoaderCircle, Sparkles } from 'lucide-react'
+import { Activity, ChevronRight, CircleSmall, LoaderCircle } from 'lucide-react'
 import { transientPhases, type RunStatus, type AgentActivity, type WorkflowSubagentRun } from '../shared/types'
 import { AgentMarkdown, CopyText } from './AgentMarkdown'
 import { QuestionExchange } from './RunQuestions'
@@ -62,31 +62,34 @@ export function AgentTranscript({
   let calls = 0
   let failures = 0
   let hasRunningTool = false
+  let hasCommentary = false
+  function addCommentary(content: string) {
+    if (!content.trim()) return
+    hasCommentary = true
+    steps.push(<AgentMarkdown key={'text-' + cursor} text={content} />)
+  }
   for (const [index, entry] of activities.entries()) {
-    if (!entry.tool && !entry.summary && transientPhases.has(entry.message)) continue
+    // Stored reasoning summaries also copied their text into the activity label.
+    if ('summary' in entry || (!entry.tool && transientPhases.has(entry.message))) continue
     const offset = Math.max(cursor, Math.min(text.length, (entry.textOffset ?? start) - start))
-    if (offset > cursor) steps.push(<AgentMarkdown key={'text-' + cursor} text={text.slice(cursor, offset)} />)
+    if (offset > cursor) addCommentary(text.slice(cursor, offset))
     cursor = offset
     if (entry.tool) {
       calls++
       if (entry.tool.state === 'running') hasRunningTool = true
       if (entry.tool.state === 'failed') failures++
       steps.push(<ToolRow key={entry.tool.id} tool={entry.tool} message={entry.message} at={entry.at} active={active} status={status} />)
-    } else if (entry.summary) {
-      steps.push(<div className="agent-summary" key={'summary-' + index}><Sparkles size={13} aria-hidden="true" /><AgentMarkdown text={entry.summary} /></div>)
     } else {
       steps.push(<div className="agent-note" key={'event-' + index}><CircleSmall size={13} aria-hidden="true" />{entry.message}</div>)
     }
   }
   let answer = text.slice(cursor)
   if (output && !text.trimEnd().endsWith(output.trimEnd())) {
-    if (answer.trim() && !output.trimStart().startsWith(answer.trimStart())) {
-      steps.push(<AgentMarkdown key={'text-' + cursor} text={answer} />)
-    }
+    if (!output.trimStart().startsWith(answer.trimStart())) addCommentary(answer)
     answer = output
   }
   const hasAnswer = !!answer.trim()
-  const open = expanded ?? (active || !hasAnswer || failures > 0 || status === 'failed' || status === 'cancelled')
+  const open = expanded ?? (active || hasCommentary || !hasAnswer || failures > 0 || status === 'failed' || status === 'cancelled')
   const last = activities.at(-1)
   const phase = last && !last.tool && transientPhases.has(last.message) &&
     (last.textOffset ?? start) >= start + text.length ? last.message : undefined

@@ -71,16 +71,26 @@ test('the PowerShell permission link follows the recorded error across tool rena
   assert.doesNotMatch(render('shell', '退出码 1\n[打开权限设置](#settings/permissions)'), link)
 })
 
-test('a completed turn folds its interleaved process while keeping the Markdown answer outside it', () => {
+test('public commentary stays visible between tools without showing stored reasoning or duplicating the answer', () => {
   const before = '先检查目录。'
+  const progress = before + '\n\n已找到 `draft.txt`，现在更新。'
   const answer = '## 结果\n\n已更新 **草稿**。'
-  const html = renderToStaticMarkup(createElement(AgentTranscript, {
-    label: 'alpha', liveText: before + '\n\n' + answer, output: answer,
-    activities: [{ at: '2026-01-01T00:00:00Z', textOffset: before.length,
-      message: '读取文件 draft.txt（已完成）', tool: { id: '1', state: 'succeeded', name: 'read' } }],
+  const reasoning = { at: '', message: 'private reasoning', summary: 'private reasoning', textOffset: before.length }
+  const render = (active: boolean) => renderToStaticMarkup(createElement(AgentTranscript, {
+    label: 'alpha', active, liveText: active ? progress : progress + '\n\n' + answer, output: active ? '' : answer,
+    activities: [
+      { at: '', textOffset: before.length, message: '读取文件', tool: { id: '1', state: 'succeeded', name: 'read' } },
+      reasoning,
+      { at: '', textOffset: progress.length, message: '写入文件', tool: { id: '2', state: active ? 'running' : 'succeeded', name: 'write' } },
+    ],
   }))
-  assert.match(html, /aria-expanded="false"/)
-  assert.match(html, /hidden=""[\s\S]*先检查目录。[\s\S]*draft\.txt[\s\S]*<\/details><\/div><\/div><div class="agent-markdown"><h2>结果<\/h2>/)
+  for (const html of [render(true), render(false)]) {
+    assert.match(html, /aria-expanded="true"/)
+    assert.match(html, /先检查目录。[\s\S]*>read<[\s\S]*已找到 <code>draft\.txt<\/code>，现在更新。[\s\S]*>write</)
+    assert.doesNotMatch(html, /private reasoning/)
+  }
+  const html = render(false)
+  assert.match(html, /<\/details><\/div><\/div><div class="agent-markdown"><h2>结果<\/h2>/)
   assert.equal(html.match(/<strong>草稿<\/strong>/g)?.length, 1)
 })
 
