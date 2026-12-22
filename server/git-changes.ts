@@ -26,6 +26,24 @@ export async function resolveGitSubmodule(workspace: string, repository: string,
   return target
 }
 
+async function initializedSubmodules(repository: string, prefix: string, signal?: AbortSignal): Promise<string[]> {
+  const index = await git(repository, ['ls-files', '--stage', '-z'], signal)
+  const paths: string[] = []
+  for (const record of index.split('\0')) {
+    if (!record) continue
+    const tab = record.indexOf('\t')
+    if (tab < 0 || record.slice(0, tab).split(' ')[0] !== '160000') continue
+    const path = record.slice(tab + 1)
+    const child = join(repository, path)
+    const initialized = await lstat(join(child, '.git')).catch(() => undefined)
+    if (!initialized) continue
+    const displayPath = prefix ? `${prefix}/${path}` : path
+    paths.push(displayPath)
+    paths.push(...await initializedSubmodules(child, displayPath, signal))
+  }
+  return paths
+}
+
 function entriesFrom(status: string, prefix: string): GitChange[] {
   const entries: GitChange[] = []
   const fields = status.split('\0')
@@ -136,9 +154,9 @@ export async function gitSnapshot(body: Record<string, unknown>, requestSignal?:
     const entries = entriesFrom(status, prefix)
     const snapshot: GitSnapshot = { entries, ...(body.panel || body.action ? await branchState(cwd!) : {}) }
     if (body.panel && body.checkRemote && !body.action && snapshot.branch) checkRemote(root, snapshot.branch)
-    if ((body.panel || body.action) && !body.submodule && (await lstat(join(root, '.gitmodules')).catch(() => undefined))?.isFile()) {
-      const paths = await git(root, ['submodule', 'foreach', '--quiet', '--recursive', 'printf "%s\\0" "$displaypath"'], signal)
-      snapshot.submodules = paths.split('\0').filter(path => path && path.startsWith(prefix)).map(path => path.slice(prefix.length))
+    if ((body.panel || body.action) && !body.submodule) {
+      const paths = await initializedSubmodules(root, '', signal)
+      snapshot.submodules = paths.filter(path => path.startsWith(prefix)).map(path => path.slice(prefix.length))
     }
     const selected = entries.find(item => item.group === body.group && item.path === body.path)
     if (selected) {
