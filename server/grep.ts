@@ -6,7 +6,7 @@ import { Minimatch } from 'minimatch'
 import { Type } from '@mariozechner/pi-ai'
 import type { PromptTool } from './tool-prompt'
 
-export const grepDescription = 'Fast recursive file content search with ripgrep. Respects .gitignore, skips .git and symlinks. Returns paths and line numbers, up to 50 KiB, 500 characters per line and 15 seconds.'
+export const grepDescription = 'Search file contents with ripgrep. Prefer this tool over shell grep or rg. Respects .gitignore, skips .git and symlinks. Returns matching lines with file paths and line numbers.'
 
 const parameters = Type.Object({
   pattern: Type.String({ minLength: 1, maxLength: 8192, description: 'Ripgrep regex, or plain text with literal=true.' }),
