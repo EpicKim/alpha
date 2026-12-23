@@ -24,6 +24,8 @@ export class Inbox {
   private unreadReports = new Set<AgentMessage>()
   private wake?: () => void
   private reportFailure?: { error: unknown }
+  private promptGeneration = 0
+  private activePromptGeneration?: number
 
   reviewingReport = false
   failureReply?: string
@@ -83,6 +85,7 @@ export class Inbox {
   }
 
   trackReport(report: Promise<string>, signal: AbortSignal, recipient: string) {
+    const generation = this.activePromptGeneration
     const pending = report.then(text => {
       if (signal.aborted || !this.agent) return
       const message = markInternalMessage(userPrompt(text, []))
@@ -90,7 +93,11 @@ export class Inbox {
       this.order.set(message, ++this.arrival)
       this.teamMail.push(message)
       this.unreadReports.add(message)
-    }).catch(error => { this.reportFailure = { error } }).finally(() => {
+    }).catch(error => {
+      // A report may reject after prompt() has already exited. Do not let a
+      // late failure poison a later prompt that reuses this Inbox.
+      if (generation !== undefined && generation === this.activePromptGeneration) this.reportFailure = { error }
+    }).finally(() => {
       this.reports.delete(pending)
       this.wake?.()
     })
@@ -144,6 +151,8 @@ export class Inbox {
   }
 
   async prompt(agent: Agent, prompt: string, signal: AbortSignal, blocks: AttachmentBlock[] = []) {
+    const generation = ++this.promptGeneration
+    this.activePromptGeneration = generation
     // Keep workflow deliveries retractable while a model request or tool batch is in flight.
     const flush = () => { for (const message of this.waiting.splice(0)) agent.steer(message) }
     const unsubscribe = agent.subscribe(event => {
@@ -194,8 +203,13 @@ export class Inbox {
           this.wake = undefined
         }
       }
-      if (this.reportFailure) throw this.reportFailure.error
+      const failure = this.reportFailure
+      this.reportFailure = undefined
+      if (failure) throw failure.error
     } finally {
+      // A failed report must not poison a later prompt that reuses this Inbox.
+      this.reportFailure = undefined
+      if (this.activePromptGeneration === generation) this.activePromptGeneration = undefined
       this.mailTurn = undefined
       if (this.teamMail.length) this.insertMail(agent.state.messages, this.teamMail.splice(0))
       this.unreadReports.clear()

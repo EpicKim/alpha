@@ -268,25 +268,40 @@ function retryModelRequest(model: Model<Api>, signal: AbortSignal | undefined, o
       let start: Extract<AssistantMessageEvent, { type: 'start' }> | undefined
       let hasContent = false
       let retry = false
+      let terminatedByFailure = false
+      let terminalEmitted = false
       try {
         for await (const event of first) {
           if (event.type === 'start') { start = event; continue }
           const failed = event.type === 'error' ? event.error : event.type === 'done' && event.reason === 'length' ? event.message : undefined
           if (!hasContent && failed && !failed.content.length) {
             lastError = failed.errorMessage
+            terminatedByFailure = true
             retry = attempt < maxModelRequestAttempts && !signal?.aborted && !isContextOverflow(failed, model.contextWindow)
             if (retry) break
           }
           if (start) { output.push(start); start = undefined }
           hasContent = true
+          if (event.type === 'done' || event.type === 'error') terminalEmitted = true
           output.push(event)
         }
       } catch (error) {
         lastError = error
-        retry = attempt < maxModelRequestAttempts && !signal?.aborted
+        // Once any part of the response has been published, restarting the
+        // request would append a second answer to the first partial one.
+        // Pi and Codex retry the complete response instead of replaying a
+        // partially emitted stream.
+        retry = !hasContent && attempt < maxModelRequestAttempts && !signal?.aborted
+      }
+      // A stream must terminate with done or error. If the provider closed it
+      // after only the provisional start event, retry the empty attempt rather
+      // than leaving the agent with an uncompleted response.
+      if (!terminalEmitted && !terminatedByFailure) {
+        if (!lastError) lastError = new Error('模型流未正常结束。')
+        retry = !hasContent && attempt < maxModelRequestAttempts && !signal?.aborted
       }
       if (!retry) {
-        if (lastError && !hasContent) output.push(streamError(model, lastError, signal))
+        if (lastError && !terminalEmitted) output.push(streamError(model, lastError, signal))
         return
       }
     }
