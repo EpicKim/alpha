@@ -216,15 +216,18 @@ experimental_bearer_token="${key}"`
   await writeFile(join(cwd, 'draft.txt'), 'original draft ' + key, { mode: 0o700 })
   const existingMode = (await stat(join(cwd, 'draft.txt'))).mode
   const activities: string[] = []
+  const summaries: string[] = []
   const calls: ToolCall[] = []
   const prose: string[] = []
-  assert.equal(await executeAgent({ ...request, onText: delta => prose.push(delta), onActivity: message => {
+  assert.equal(await executeAgent({ ...request, onText: delta => prose.push(delta), onActivity: (message, summary) => {
     assert.ok(message)
     activities.push(message)
+    if (summary) summaries.push(summary)
     const call = currentTool.getStore()
     if (call) calls.push(call)
   } }), '任务完成')
   assert.equal(prose.join(''), '先更新草稿。\n\n任务完成')
+  assert.deepEqual(summaries, ['private reasoning'])
   assert.doesNotMatch(activities.join('\n'), /private reasoning|先更新草稿/)
   assert.equal(activities[0], '正在请求模型')
   assert.ok(activities.includes('正在write draft.txt'))

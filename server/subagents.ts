@@ -6,7 +6,7 @@ import { appendActivity, appendText } from './agent-progress'
 
 // Bind a record to its owner synchronously, before even the first model request.
 export type StartSubagent = (record: SubagentRun) => (change: 'text' | 'snapshot') => void
-export type Execute = (task: string, signal: AbortSignal, activity: (label: string) => void, text: (delta: string) => void, id: string, turns: number) => Promise<string>
+export type Execute = (task: string, signal: AbortSignal, activity: (label: string, summary?: string, streaming?: boolean) => void, text: (delta: string) => void, id: string, turns: number) => Promise<string>
 // Parent and background helpers share the same queue for stateful tools.
 export function shareSequentialTools(tools: AgentTool[]): AgentTool[] {
   let queue = Promise.resolve()
@@ -48,8 +48,8 @@ export function spawnSubagent(scope: string, parent: AbortSignal, start: StartSu
       signal.addEventListener('abort', cancel, { once: true })
       async function run() {
         try {
-          const output = await execute(task, signal, label => {
-            if (!signal.aborted && appendActivity(record, label)) publish('snapshot')
+          const output = await execute(task, signal, (label, summary, streaming) => {
+            if (!signal.aborted && appendActivity(record, label, summary)) publish(streaming ? 'text' : 'snapshot')
           }, delta => {
             if (!signal.aborted && delta) { appendText(record, delta); publish('text') }
           }, record.subagentId, fork_turns)

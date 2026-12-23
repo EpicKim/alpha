@@ -71,7 +71,7 @@ test('the PowerShell permission link follows the recorded error across tool rena
   assert.doesNotMatch(render('shell', '退出码 1\n[打开权限设置](#settings/permissions)'), link)
 })
 
-test('public commentary stays visible between tools without showing stored reasoning or duplicating the answer', () => {
+test('public commentary and thinking summaries stay visible between tools without duplicating the answer', () => {
   const before = '先检查目录。'
   const progress = before + '\n\n已找到 `draft.txt`，现在更新。'
   const answer = '## 结果\n\n已更新 **草稿**。'
@@ -86,8 +86,8 @@ test('public commentary stays visible between tools without showing stored reaso
   }))
   for (const html of [render(true), render(false)]) {
     assert.match(html, /aria-expanded="true"/)
-    assert.match(html, /先检查目录。[\s\S]*>read<[\s\S]*已找到 <code>draft\.txt<\/code>，现在更新。[\s\S]*>write</)
-    assert.doesNotMatch(html, /private reasoning/)
+    assert.match(html, /先检查目录。[\s\S]*>read<[\s\S]*class="agent-summary"[\s\S]*private reasoning[\s\S]*已找到 <code>draft\.txt<\/code>，现在更新。[\s\S]*>write</)
+    assert.equal(html.match(/private reasoning/g)?.length, 1)
   }
   const html = render(false)
   assert.match(html, /<\/details><\/div><\/div><div class="agent-markdown"><h2>结果<\/h2>/)

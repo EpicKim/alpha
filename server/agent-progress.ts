@@ -22,9 +22,10 @@ export function appendText(progress: AgentProgress, delta: string) {
   progress.liveText = text.slice(-maxLiveText)
 }
 
-export function appendActivity(progress: AgentProgress, message: string) {
+export function appendActivity(progress: AgentProgress, message: string, summary?: string) {
   const history = progress.activities ??= []
-  const tool = currentTool.getStore()
+  // Thinking summaries are not tool labels, even if a tool context is still active.
+  const tool = summary ? undefined : currentTool.getStore()
   const entry = tool && history.find(item => item.tool?.id === tool.id)
   if (tool && entry) {
     if (entry.tool?.state !== 'running') return false
@@ -34,8 +35,14 @@ export function appendActivity(progress: AgentProgress, message: string) {
   } else {
     const textOffset = (progress.liveTextOffset ?? 0) + (progress.liveText?.length ?? 0)
     const last = history.at(-1)
-    if (!tool && !last?.tool && last?.message === message && last.textOffset === textOffset) return false
-    history.push({ at: new Date().toISOString(), message, textOffset, ...(tool && { tool }) })
+    // Streamed thinking updates replace the preceding summary entry for the same block.
+    if (!tool && summary && last && !last.tool && last.summary && last.message === message && last.textOffset === textOffset) {
+      if (last.summary === summary) return false
+      last.summary = summary
+      return true
+    }
+    if (!tool && !last?.tool && last?.message === message && last.summary === summary && last.textOffset === textOffset) return false
+    history.push({ at: new Date().toISOString(), message, textOffset, ...(summary && { summary }), ...(tool && { tool }) })
   }
   // Keep every live call until its terminal event, even during long bursts.
   while (history.length > maxActivities) {
@@ -54,7 +61,8 @@ export function managerCallPreview(at: string, tool: ToolCall): ManagerToolCall 
     resultPreview: result.length <= 500 ? result : result.slice(0, 249) + '…' + result.slice(-250) }
 }
 
-export function appendManagerActivity(reply: ManagerMessage, label: string) {
+export function appendManagerActivity(reply: ManagerMessage, label: string, summary?: string) {
+  if (summary) return appendActivity(reply, label || '正在分析任务', summary)
   const tool = currentTool.getStore()
   if (!tool) return appendActivity(reply, label)
   // A terminal event can evict its own activity when many calls are in flight.

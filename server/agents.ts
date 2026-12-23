@@ -106,7 +106,7 @@ export interface AgentRequest extends AgentExecution {
   signal: AbortSignal
   handoff?: A2AMessage
   inbox?: Inbox
-  onActivity?: (message: string) => void
+  onActivity?: (message: string, summary?: string, streaming?: boolean) => void
   onText?: (delta: string) => void
   onSubagent?: StartSubagent
   loopReport?: boolean
@@ -682,6 +682,8 @@ async function runInstance(instance: Agent, prompt: string, signal: AbortSignal,
   const emit = toolReporter(onActivity, scope)
   const text = onText && assistantText(onText, clarify, loopReport, keys)
   let receivedChars = 0
+  let thinking = ''
+  let thinkingSent = ''
   let publicOutput: string | undefined
   const unsubscribe = instance.subscribe(event => {
     if (signal.aborted) return
@@ -706,7 +708,23 @@ async function runInstance(instance: Agent, prompt: string, signal: AbortSignal,
     if (event.type === 'message_update') {
       const update = event.assistantMessageEvent
       switch (update.type) {
-        case 'thinking_start': return onActivity?.('正在分析任务')
+        case 'thinking_start': thinking = ''; thinkingSent = ''; return onActivity?.('正在分析任务')
+        case 'thinking_delta': {
+          thinking += update.delta
+          const summary = thinking.trim()
+          if (summary && summary !== thinkingSent) {
+            thinkingSent = summary
+            onActivity?.('正在分析任务', summary, true)
+          }
+          return
+        }
+        case 'thinking_end': {
+          const summary = (update.content.trim() || thinking.trim())
+          thinking = ''
+          thinkingSent = ''
+          if (summary) onActivity?.('正在分析任务', summary)
+          return
+        }
         case 'text_start': receivedChars = 0; return onActivity?.('正在生成回复')
         case 'text_delta': receivedChars += update.delta.length; return text?.write(update.delta)
         case 'text_end': text?.write(update.content.slice(receivedChars)); return text?.end()

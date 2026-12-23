@@ -1,6 +1,6 @@
 import { t } from './locale'
 import { useId, useState, type ReactNode } from 'react'
-import { Activity, ChevronRight, CircleSmall, LoaderCircle } from 'lucide-react'
+import { Activity, ChevronRight, CircleSmall, LoaderCircle, Sparkles } from 'lucide-react'
 import { transientPhases, type RunStatus, type AgentActivity, type WorkflowSubagentRun } from '../shared/types'
 import { AgentMarkdown, CopyText } from './AgentMarkdown'
 import { QuestionExchange } from './RunQuestions'
@@ -69,8 +69,7 @@ export function AgentTranscript({
     steps.push(<AgentMarkdown key={'text-' + cursor} text={content} />)
   }
   for (const [index, entry] of activities.entries()) {
-    // Stored reasoning summaries also copied their text into the activity label.
-    if ('summary' in entry || (!entry.tool && transientPhases.has(entry.message))) continue
+    if (!entry.tool && !entry.summary && transientPhases.has(entry.message)) continue
     const offset = Math.max(cursor, Math.min(text.length, (entry.textOffset ?? start) - start))
     if (offset > cursor) addCommentary(text.slice(cursor, offset))
     cursor = offset
@@ -79,6 +78,8 @@ export function AgentTranscript({
       if (entry.tool.state === 'running') hasRunningTool = true
       if (entry.tool.state === 'failed') failures++
       steps.push(<ToolRow key={entry.tool.id} tool={entry.tool} message={entry.message} at={entry.at} active={active} status={status} />)
+    } else if (entry.summary) {
+      steps.push(<div className="agent-summary" key={'summary-' + index}><Sparkles size={13} aria-hidden="true" /><AgentMarkdown text={entry.summary} streaming={active} /></div>)
     } else {
       steps.push(<div className="agent-note" key={'event-' + index}><CircleSmall size={13} aria-hidden="true" />{entry.message}</div>)
     }

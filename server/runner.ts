@@ -538,9 +538,14 @@ export class Runner {
           }
           this.updates.emit(run.id)
         },
-        onActivity: message => {
-          if (signal.aborted || result.status !== 'running') return
-          if (appendActivity(result, message)) this.save(run)
+        onActivity: (message, summary, streaming) => {
+          if (signal.aborted || result.status !== 'running' || !appendActivity(result, message, summary)) return
+          if (!streaming) return this.save(run)
+          if (Date.now() - checkpoint >= 1000) {
+            this.store.saveRun(run)
+            checkpoint = Date.now()
+          }
+          this.updates.emit(run.id)
         },
       }), () => this.store.permissionMode, () => this.updates.emit(run.id)).finally(() => {
         signal.removeEventListener('abort', close)
