@@ -1,5 +1,5 @@
 import { t } from './locale'
-import { useId, useState, type ReactNode } from 'react'
+import { memo, useId, useState, type ReactNode } from 'react'
 import { Activity, ChevronRight, CircleSmall, LoaderCircle, Sparkles } from 'lucide-react'
 import { transientPhases, type RunStatus, type AgentActivity, type WorkflowSubagentRun } from '../shared/types'
 import { AgentMarkdown, CopyText } from './AgentMarkdown'
@@ -16,7 +16,7 @@ interface TranscriptProps {
   label: string
 }
 
-export function WorkflowSubagentTranscript({ node, label, onAnswer, submitOnEnter }: {
+export const WorkflowSubagentTranscript = memo(function WorkflowSubagentTranscript({ node, label, onAnswer, submitOnEnter }: {
   node: WorkflowSubagentRun
   label: string
   onAnswer?: (id: string, answer: string) => Promise<void>
@@ -41,9 +41,9 @@ export function WorkflowSubagentTranscript({ node, label, onAnswer, submitOnEnte
       onAnswer={node.status === 'waiting' ? onAnswer : undefined} />)
   }
   return <>{turns}</>
-}
+})
 
-export function AgentTranscript({
+export const AgentTranscript = memo(function AgentTranscript({
   activities = [], liveText = '', liveTextOffset = 0, output = '', active = false, status, label,
 }: TranscriptProps) {
   const id = useId()
@@ -115,7 +115,7 @@ export function AgentTranscript({
     </div>}
     {!active && hasAnswer && <CopyText label={t('复制回复', 'Copy response')} getText={() => output || answer} />}
   </div>
-}
+})
 
 function phaseLabel(phase: string | undefined, hasAnswer: boolean) {
   switch (phase) {
