@@ -92,12 +92,13 @@ try {
         $argsText = ([string]$service.CommandLine).Replace('/', '\')
         $entryPattern = [regex]::Escape($entry)
         $entryRelativePattern = [regex]::Escape((Join-Path 'server' 'index.ts'))
-        # tsx can appear as a direct --import loader or as its CLI preflight/loader wrapper.
-        # In both cases require the project entry point to belong to this checkout.
+        # Accept the bundled production-style backend, while still recognizing
+        # an older tsx instance so it can be replaced safely.
+        $bundle = $argsText -match [regex]::Escape((Join-Path $PSScriptRoot 'output\desktop-server\index.mjs'))
         $direct = $argsText -match "\s--import tsx (?:`"$entryPattern`"|$entryPattern)(?:\s|$)"
         $tsxDir = Join-Path $PSScriptRoot 'node_modules\tsx\dist\'
         $legacy = $argsText.IndexOf($tsxDir, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and $argsText -match "(?:^|\s)(?:`"?$entryPattern`"?|`"?$entryRelativePattern`"?)(?:\s|$)"
-        if ($old.Count -ne 1 -or $service.Name -ne 'node.exe' -or !($direct -or $legacy)) {
+        if ($old.Count -ne 1 -or $service.Name -ne 'node.exe' -or !($bundle -or $direct -or $legacy)) {
             throw 'Port 5566 is occupied by another process.'
         }
     }
@@ -111,18 +112,26 @@ try {
     & $node scripts/prepare-launch.mjs
     if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $electron -PathType Leaf)) { throw 'Alpha dependency setup failed.' }
 
+    # Build the frontend and bundled backend once, then run the bundle directly.
+    # This avoids tsx's development loader and its file-watching overhead.
+    $npm = Get-Command npm.cmd -ErrorAction SilentlyContinue
+    if (!$npm) { throw 'npm.cmd was not found.' }
+    & $npm.Source run desktop:build
+    if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'output\desktop-server\index.mjs') -PathType Leaf)) { throw 'Desktop server build failed.' }
+
     # Give the service its own log handles and detach it from the launching console.
     $spawnService = @'
 const { openSync } = require('node:fs');
 const { spawn } = require('node:child_process');
-const child = spawn(process.execPath, ['--import', 'tsx', process.argv[1]], {
+const child = spawn(process.execPath, [process.argv[1]], {
     detached: true,
     windowsHide: true,
     stdio: ['ignore', openSync('output/launcher/service.log', 'w'), openSync('output/launcher/service-error.log', 'w')],
 });
 child.once('spawn', () => { console.log(child.pid); child.unref(); });
 '@
-    $serviceId = & $node --input-type=commonjs -e $spawnService $entry
+    $env:ALPHA_PROJECT_ROOT = $PSScriptRoot
+    $serviceId = & $node --input-type=commonjs -e $spawnService (Join-Path $PSScriptRoot 'output\desktop-server\index.mjs')
     if ($LASTEXITCODE -ne 0 -or !$serviceId) { throw "Service launch failed. See $logDir" }
     $service = Get-Process -Id $serviceId
     try {

@@ -5,6 +5,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { automaticImageRoute, canOfferImageTool } from './image-route.js'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { ViteDevServer } from 'vite'
 import { isCustomSource, isSource, type Discovery } from '../shared/types'
@@ -56,8 +57,8 @@ const desktopToken = production ? randomBytes(32).toString('hex') : undefined
 const port = production ? Number(process.env.PORT ?? 4317) : 5566
 if (!Number.isInteger(port) || port < 1 || port > 65535)
   throw new Error('PORT 应为 1 至 65535 的整数。')
-const projectRoot = fileURLToPath(new URL('../', import.meta.url))
-const dist = fileURLToPath(new URL('../dist/', import.meta.url))
+const projectRoot = process.env.ALPHA_PROJECT_ROOT ?? fileURLToPath(new URL('../', import.meta.url))
+const dist = join(projectRoot, 'dist')
 let store: Store
 let runner: Runner
 let stopScheduler: () => void

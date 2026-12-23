@@ -89,7 +89,7 @@ owned_server() {
   args=$(ps -ww -p "$pid" -o command= 2>/dev/null) || return 1
   cwd=$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')
   [[ "$cwd" == "$root" ]] || return 1
-  [[ "$args" == *' --import tsx server/index.ts'* || "$args" == *"$root/node_modules/tsx/dist/"*' server/index.ts'* ]]
+  [[ "$args" == *'output/desktop-server/index.mjs'* || "$args" == *' --import tsx server/index.ts'* || "$args" == *"$root/node_modules/tsx/dist/"*' server/index.ts'* ]]
 }
 stop_process() {
   local pid=$1 i
@@ -161,6 +161,7 @@ while read -r pid; do
 done <<< "$old"
 ensure_node
 node_bin=$(command -v node)
+npm_bin=$(command -v npm)
 while read -r pid; do
   [[ -z "$pid" ]] && continue
   stop_process "$pid"
@@ -168,16 +169,21 @@ done <<< "$old"
 wait_for_listener_release || { echo '旧服务未能释放 5566 端口。' >&2; exit 1; }
 stop_electron
 "$node_bin" scripts/prepare-launch.mjs
+# Build the frontend and bundled backend once, then run the bundle directly.
+# This avoids tsx's development loader and its file-watching overhead.
+"$npm_bin" run desktop:build
 [[ -x "$electron" ]] || { echo 'Electron installation failed.' >&2; exit 1; }
+[[ -f "$root/output/desktop-server/index.mjs" ]] || { echo 'Desktop server build failed.' >&2; exit 1; }
 
 if [[ -n "$chat_id" ]]; then
   export ALPHA_CONTINUE_CHAT_ID="$chat_id"
 else
   unset ALPHA_CONTINUE_CHAT_ID || true
 fi
-server=$(launch_detached "$logdir/service.log" "$node_bin" --import tsx server/index.ts)
+export ALPHA_PROJECT_ROOT="$root"
+server=$(launch_detached "$logdir/service.log" "$node_bin" "$root/output/desktop-server/index.mjs")
 for ((i=0; i<30; i++)); do
-  if [[ "$(listener)" == "$server" ]] && curl -fsS --max-time 1 http://127.0.0.1:5566/ >/dev/null 2>&1; then
+  if [[ -n "$(listener)" ]] && curl -fsS --max-time 1 http://127.0.0.1:5566/ >/dev/null 2>&1; then
     launch_detached "$logdir/desktop.log" "$electron" . >/dev/null
     exit 0
   fi

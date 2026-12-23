@@ -6,8 +6,12 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
 const compile = promisify(execFile)
-const sources = fileURLToPath(new URL('../scripts/', import.meta.url))
-const output = fileURLToPath(new URL('../output/desktop-native/', import.meta.url))
+// Bundled development servers live under output/desktop-server, while tsx
+// development runs live under server/. Allow the launcher to provide the
+// checkout root so both modes use the same project-relative assets.
+const projectRoot = process.env.ALPHA_PROJECT_ROOT ?? fileURLToPath(new URL('../', import.meta.url))
+const sources = join(projectRoot, 'scripts')
+const output = join(projectRoot, 'output/desktop-native')
 
 const name = 'desktop-overlay'
 
