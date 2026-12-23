@@ -100,6 +100,35 @@ test('workflow terminal approval reaches the run snapshot and resumes only its n
   assert.equal(runner.snapshot(id).fileAccess, undefined)
 })
 
+test('finished nodes and helpers drop summaries while a sibling is still running', async t => {
+  const store = fixture(t)
+  let finish!: () => void
+  const gate = new Promise<void>(resolve => { finish = resolve })
+  const runner = new Runner(store, async ({ prompt, signal, onActivity, onSubagent }) => {
+    onActivity!('分析', prompt + '摘要')
+    if (prompt === 'second') {
+      let report!: Promise<string>
+      const tool = spawnSubagent('scope', signal, onSubagent!, async (_task, _signal, activity) => {
+        activity('分析', '助手摘要')
+        return 'done'
+      }, value => value, result => { report = result })
+      await tool.execute('call', { task: 'check' })
+      await report
+      await gate
+    }
+    return 'done'
+  })
+  const { id } = runner.start(flow('first', 'second'), '')
+  for (let i = 0; i < 100 && runner.snapshot(id).subagents[0].status !== 'succeeded'; i++) await wait(10)
+  const snapshot = runner.snapshot(id)
+  finish()
+  await completed(store, id)
+  assert.equal(snapshot.subagents[0].status, 'succeeded')
+  assert.equal(snapshot.subagents[1].subagents?.[0].status, 'succeeded')
+  assert.match(JSON.stringify(snapshot), /second摘要/)
+  assert.doesNotMatch(JSON.stringify(snapshot), /first摘要|助手摘要/)
+})
+
 test('activity is visible while different agents run in parallel, bounded per node, and frozen after cancellation', async (t) => {
   const store = fixture(t)
   let started!: () => void

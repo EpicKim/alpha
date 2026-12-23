@@ -22,6 +22,33 @@ export function redactKeys(text: string, keys: ReadonlySet<string>, truncated = 
   return overlap ? text.slice(0, -overlap) + '[已隐藏凭据]' : text
 }
 
+const thinkingLimit = 16384
+
+export function thinkingPreview(keys: ReadonlySet<string>) {
+  let tail = ''
+  const clip = (text: string) => {
+    if (text.length <= thinkingLimit) return text
+    // Copy the suffix so a small preview cannot retain a large provider string.
+    return Buffer.from(text.slice(-thinkingLimit).replace(/^[\uDC00-\uDFFF]/, '')).toString()
+  }
+  // Mask split credentials before discarding any part of the stream.
+  const stream = assistantText(delta => {
+    tail += delta
+    if (tail.length > thinkingLimit * 2) tail = clip(tail)
+  }, false, false, keys)
+  return {
+    write: stream.write,
+    current: () => clip(tail).trim(),
+    end(content: string) {
+      stream.end()
+      // Some providers only supply the authoritative text in the end event.
+      const summary = clip(content.trim() ? redactKeys(content, keys) : tail).trim()
+      tail = ''
+      return summary
+    },
+  }
+}
+
 // The first line can be a clarification request, and loop reports finish with
 // a control line. Hold only ambiguous prefixes while emitting ordinary prose.
 export function assistantText(

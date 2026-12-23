@@ -30,7 +30,7 @@ import { imageTools } from './image-generation.js'
 import { workspacePrompt, workspaceTools } from './agents-tools.js'
 import { withToolInstructions } from './tool-prompt.js'
 import { readImageSupport } from './read-file.js'
-import { assistantText, redactKeys } from './agents-output.js'
+import { assistantText, redactKeys, thinkingPreview } from './agents-output.js'
 import { errorDetail, toolArgumentPreview, toolContentPreview } from './error-detail'
 import { toolReporter } from './tool-activity.js'
 import { clarificationMarkers, readSubagentReply } from './clarification.js'
@@ -682,10 +682,9 @@ async function runInstance(instance: Agent, prompt: string, signal: AbortSignal,
   const emit = toolReporter(onActivity, scope)
   const text = onText && assistantText(onText, clarify, loopReport, keys)
   let receivedChars = 0
-  let thinking = ''
+  let thinking = thinkingPreview(keys)
   let thinkingCheckpoint = 0
-  const publishThinking = (content: string, partial: boolean) => {
-    const summary = redactKeys(content, keys, partial).trim()
+  const publishThinking = (summary: string) => {
     if (summary) onActivity?.('正在分析任务', summary)
   }
   let publicOutput: string | undefined
@@ -713,20 +712,18 @@ async function runInstance(instance: Agent, prompt: string, signal: AbortSignal,
       const update = event.assistantMessageEvent
       switch (update.type) {
         case 'thinking_start':
-          thinking = ''
+          thinking = thinkingPreview(keys)
           thinkingCheckpoint = Date.now()
           return onActivity?.('正在分析任务')
         case 'thinking_delta': {
-          thinking += update.delta
+          thinking.write(update.delta)
           const now = Date.now()
           if (now - thinkingCheckpoint < 350) return
           thinkingCheckpoint = now
-          return publishThinking(thinking, true)
+          return publishThinking(thinking.current())
         }
         case 'thinking_end':
-          publishThinking(update.content.trim() || thinking, false)
-          thinking = ''
-          return
+          return publishThinking(thinking.end(update.content))
         case 'text_start': receivedChars = 0; return onActivity?.('正在生成回复')
         case 'text_delta': receivedChars += update.delta.length; return text?.write(update.delta)
         case 'text_end': text?.write(update.content.slice(receivedChars)); return text?.end()

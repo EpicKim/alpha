@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { AgentTool } from '@mariozechner/pi-agent-core'
 import { Type } from '@mariozechner/pi-ai'
 import type { SubagentRun } from '../shared/types'
-import { appendActivity, appendText } from './agent-progress'
+import { appendActivity, appendText, clearSummaries } from './agent-progress'
 
 // Bind a record to its owner synchronously, before even the first model request.
 export type StartSubagent = (record: SubagentRun) => (change: 'text' | 'snapshot' | 'summary') => void
@@ -38,6 +38,7 @@ export function spawnSubagent(scope: string, parent: AbortSignal, start: StartSu
       const publish = start(record)
       function finish(status: SubagentRun['status'], value: string) {
         if (record.status !== 'running') return
+        clearSummaries(record)
         record.status = status
         record.finishedAt = new Date().toISOString()
         if (status === 'succeeded') record.output = value

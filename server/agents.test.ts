@@ -14,7 +14,7 @@ import { fetchProviderModels, readCatalog, readPiConfig, importLocalProvidersIfN
 import { managerModels } from './manager-models.js'
 import { liveManager, updateLiveChoice, type LiveManager } from './live-agent.js'
 import { workspaceTools } from './agents-tools.js'
-import { assistantText, redactKeys } from './agents-output.js'
+import { assistantText, redactKeys, thinkingPreview } from './agents-output.js'
 import { InputRequired } from './clarification.js'
 import { Store } from './store'
 import { normalModelHistory } from './model-history'
@@ -46,6 +46,19 @@ test('visible stream accepts prose immediately, separates blocks and withholds s
   stream.write('AT_REMAINING=0\n')
   stream.end()
   assert.equal(messages.join(''), '早期结果 [已隐藏凭据]。\n\n已复查\n')
+})
+
+test('thinking preview masks split keys before clipping streamed and final text', () => {
+  const preview = thinkingPreview(new Set(['fixture-secret']))
+  const prefix = 'a'.repeat(100000) + 'fixture-'
+  const suffix = 'secret' + 'b'.repeat(16378)
+  preview.write(prefix)
+  assert.equal(preview.current(), 'a'.repeat(16384))
+  preview.write(suffix)
+  const summary = preview.current()
+  assert.ok(summary.length <= 16384 && summary.endsWith('b'.repeat(16378)))
+  assert.doesNotMatch(summary, /fixture|secret/)
+  assert.equal(preview.end(prefix + suffix), summary)
 })
 
 test('clipped diff previews mask a credential cut at the preview boundary', () => {

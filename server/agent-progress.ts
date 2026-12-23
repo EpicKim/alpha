@@ -25,7 +25,12 @@ export function appendText(progress: AgentProgress, delta: string) {
 // Only browser snapshots materialize summaries. Checkpoints serialize the original activities.
 const liveSummaries = new WeakMap<AgentActivity, string>()
 
+export function clearSummaries(progress: AgentProgress) {
+  for (const entry of progress.activities ?? []) liveSummaries.delete(entry)
+}
+
 export function liveProgress<T extends AgentProgress & SubagentOwner>(progress: T): T {
+  if ('status' in progress && progress.status !== 'running') return progress
   const snapshot = { ...progress }
   if (progress.activities) snapshot.activities = progress.activities.map(entry => {
     const summary = liveSummaries.get(entry)

@@ -11,7 +11,7 @@ import { Inbox } from './live-agent'
 import { normalizedWorkItems, validateDispatch, workflowSupervisor, type Assignment, type Supervisor, type WorkflowRun } from './workflow-supervisor'
 import type { AgentRequest } from './agents'
 import { workflowContext, workflowMaterialTool, type WorkflowMaterial } from './workflow-context'
-import { appendActivity, appendText, liveProgress, maxLiveText } from './agent-progress'
+import { appendActivity, appendText, clearSummaries, liveProgress, maxLiveText } from './agent-progress'
 import { InputRequired } from './clarification'
 import type { ChatAttachment } from '../shared/chat-attachments'
 import { attachmentBlocks } from './chat-attachments'
@@ -399,6 +399,7 @@ export class Runner {
           if (note) (result.instructions ??= []).push(note)
           void this.runSubagent(run, result, parts, cwd, signal).then(finished => {
             if (signal.aborted) return
+            clearSummaries(result)
             Object.assign(result, finished)
             if (supervising) this.save(run)
             else schedule()
