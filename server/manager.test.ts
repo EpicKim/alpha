@@ -407,6 +407,9 @@ test('planning and direct tool events share one live assistant message and survi
   let finish!: () => void
   const paused = new Promise<void>(resolve => { finish = resolve })
   const { manager, store } = fixture(t, async ({ onActivity }) => {
+    onActivity?.('正在分析任务')
+    onActivity?.('正在分析任务', '临时')
+    onActivity?.('正在分析任务', '临时摘要')
     onActivity?.('正在读取工作区目录')
     return { kind: 'direct', agent: 'pi', input: '读取草稿', text: '检查草稿' }
   }, async (_agent, _input, _cwd, _signal, progress) => {
@@ -427,11 +430,14 @@ test('planning and direct tool events share one live assistant message and survi
   assert.equal(pending.activeAssistantId, assistant.id)
   assert.equal(assistant.text, '', 'the planner description is not the direct answer')
   assert.deepEqual(assistant.activities?.map(({ message, textOffset }) => [message, textOffset]),
-    [['正在读取工作区目录', 0], ['正在读取 draft.txt', '检查草稿。'.length]])
+    [['正在分析任务', 0], ['正在读取工作区目录', 0], ['正在读取 draft.txt', '检查草稿。'.length]])
+  assert.equal(manager.snapshot('progress').messages[1].activities?.[0].summary, '临时摘要')
+  assert.doesNotMatch(JSON.stringify(pending), /临时/)
   assert.deepEqual(manager.send('progress', 'first', '读取草稿'), pending)
   finish()
   await until(() => manager.get('progress').status === 'ready')
   const saved = store.chat('progress')!
+  assert.doesNotMatch(JSON.stringify(manager.snapshot('progress')), /临时/)
   assert.equal(saved.messages.length, 2)
   assert.equal(saved.activeAssistantId, undefined)
   assert.equal(saved.messages[1].id, assistant.id)

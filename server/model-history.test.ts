@@ -22,7 +22,7 @@ test('model history reopens complete scoped tool batches and fits the current re
   t.after(async () => { store.close(); await rm(directory, { recursive: true, force: true }) })
   const open = (cwd = '/work') => normalModelHistory(store, 'chat', cwd, messages, () => 'one')
   const assistant: AssistantMessage = { role: 'assistant', provider: model.provider, model: model.id, api: model.api,
-    content: [{ type: 'toolCall', id: 'call', name: 'read_file', arguments: { path: 'file' } }],
+    content: [{ type: 'thinking', thinking: 'live only' }, { type: 'toolCall', id: 'call', name: 'read_file', arguments: { path: 'file' } }],
     usage: { input: 5, output: 3, totalTokens: 8, cacheRead: 0, cacheWrite: 0, cost: { input: 0, output: 0, total: 0, cacheRead: 0, cacheWrite: 0 } },
     timestamp: 1, stopReason: 'toolUse' }
   const result: ToolResultMessage = { role: 'toolResult', toolCallId: 'call', toolName: 'read_file',
@@ -42,7 +42,7 @@ test('model history reopens complete scoped tool batches and fits the current re
   assert.ok(snapshot.items.some(item => item.kind === 'files' && item.name === 'read_file'))
   const raw = JSON.stringify(replay())
   assert.match(raw, /private proof \[redacted\]/)
-  assert.doesNotMatch(raw, /privateLog|SECRET/)
+  assert.doesNotMatch(raw, /privateLog|SECRET|live only/)
   assert.deepEqual(replay('other').map(m => m.role), ['user', 'assistant'])
   assert.deepEqual(replay('recipient', '/other').map(m => m.role), ['user', 'assistant'])
 

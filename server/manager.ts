@@ -12,7 +12,7 @@ import { updateContext } from '../shared/context-window'
 import type { ManagerChoice } from '../shared/manager-models'
 import { transientPhases, type Workflow } from '../shared/types'
 import type { StartSubagent } from './subagents'
-import { appendManagerActivity, appendText, interruptSubagents } from './agent-progress'
+import { appendManagerActivity, appendText, interruptSubagents, liveProgress } from './agent-progress'
 import { discoverAgents, executeManagerTask } from './agents'
 import { attachmentBlocks, recentAttachments, saveAttachments } from './chat-attachments'
 import { EgoBrowserRun } from './ego-browser'
@@ -38,6 +38,7 @@ interface PendingTurn extends LiveManager {
   queued: ManagerMessage[]
   steer?: (message: ManagerMessage) => void
   checkpoint?: () => void
+  liveReply?: (id: string) => ManagerMessage | undefined
 }
 
 function putReply(messages: ManagerMessage[], afterId: string, reply: ManagerMessage) {
@@ -131,6 +132,21 @@ export class Manager {
       this.store.updateChatTranscript(chat)
       return chat
     })
+  }
+
+  snapshot(id: string) {
+    const chat = this.get(id)
+    const turn = this.active.get(id)
+    if (turn?.liveReply && turn.requestId === chat.activeRequestId) {
+      for (const item of chat.messages) {
+        const reply = turn.liveReply(item.id)
+        if (!reply) continue
+        const live = liveProgress(reply)
+        item.activities = live.activities
+        item.subagents = live.subagents
+      }
+    }
+    return chat
   }
 
   tokensPerSecond(id: string) {
@@ -498,7 +514,7 @@ export class Manager {
     })
   }
 
-  private async prepareTurn(chat: ManagerChat, signal: AbortSignal, selected: Workflow | undefined, onActivity: (label: string, summary?: string, streaming?: boolean) => void, execution: ManagerExecution, acceptSteering: Parameters<typeof planTurn>[0]['acceptSteering']) {
+  private async prepareTurn(chat: ManagerChat, signal: AbortSignal, selected: Workflow | undefined, onActivity: (label: string, summary?: string) => void, execution: ManagerExecution, acceptSteering: Parameters<typeof planTurn>[0]['acceptSteering']) {
     const discovery = await this.discover()
     signal.throwIfAborted()
     const runIds = new Set(chat.messages.flatMap(message => message.runId && this.store.hasRun(message.runId) ? [message.runId] : []))
@@ -552,6 +568,12 @@ export class Manager {
       let checkpoint = 0
       let progressTimer: ReturnType<typeof setTimeout> | undefined
       const helperOwners = new Map<string, ManagerMessage>()
+      turn.liveReply = id => id === message.id ? message : helperOwners.get(id)
+      const notifyProgress = () => {
+        turn.revision++
+        turn.changed.abort()
+        turn.changed = new AbortController()
+      }
       const saveProgress = () => {
         clearTimeout(progressTimer)
         progressTimer = undefined
@@ -565,9 +587,7 @@ export class Manager {
         putReply(current.messages, replyAfterId, message)
         this.store.saveChat({ ...current, reviewRequestId, activeAssistantId: message.id })
         checkpoint = Date.now()
-        turn.revision++
-        turn.changed.abort()
-        turn.changed = new AbortController()
+        notifyProgress()
         return true
       }
       const helpers = new Map<string, { replyId: string; run: import('../shared/types').SubagentRun }>()
@@ -578,6 +598,7 @@ export class Manager {
         saveProgress()
         // Progress stays with the reply that launched the helper, even after user steering.
         return change => {
+          if (change === 'summary') return notifyProgress()
           const delay = checkpoint + 350 - Date.now()
           if (change !== 'text' || delay <= 0) saveProgress()
           else progressTimer ??= setTimeout(saveProgress, delay)
@@ -611,12 +632,10 @@ export class Manager {
         message = newReply()
         checkpoint = 0
       }
-      const onActivity = (label: string, summary?: string, streaming?: boolean) => {
+      const onActivity = (label: string, summary?: string) => {
         if (signal.aborted || !(label || summary) || !appendManagerActivity(message, label, summary)) return
-        if (!streaming) return saveProgress()
-        const delay = checkpoint + 350 - Date.now()
-        if (delay <= 0) saveProgress()
-        else progressTimer ??= setTimeout(saveProgress, delay)
+        if (summary) notifyProgress()
+        else saveProgress()
       }
       const onText = (delta: string) => {
         if (!delta || signal.aborted) return

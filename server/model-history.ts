@@ -178,7 +178,8 @@ export function normalModelHistory(store: Store, chat: string, cwd: string, prev
           !calls.every(call => results.some(result => result.toolCallId === call.id && result.toolName === call.name))) return
       // The native desktop approval and view token are for the current turn only.
       if (results.some(result => result.toolName === 'computer_use')) return
-      const cleaned: Message[] = [{ ...message, diagnostics: undefined }, ...results.map(result => ({ ...result, details: undefined }))]
+      const content = message.content.filter(block => block.type !== 'thinking')
+      const cleaned: Message[] = [{ ...message, content, diagnostics: undefined }, ...results.map(result => ({ ...result, details: undefined }))]
       const imageBlocks = new Set<object>(results.flatMap(result => result.content).filter(block => block.type === 'image'))
       let imageChars = 0
       let invalidSignature = false
@@ -189,7 +190,7 @@ export function normalModelHistory(store: Store, chat: string, cwd: string, prev
           return value
         }
         const clean = redact(value)
-        if (clean !== value && (final || key.endsWith('Signature') || this.type === 'thinking')) invalidSignature = true
+        if (clean !== value && (final || key.endsWith('Signature'))) invalidSignature = true
         return clean
       })
       // Pixel input consumes far fewer model tokens than its base64 representation.

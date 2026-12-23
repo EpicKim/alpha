@@ -1,6 +1,6 @@
 import type { ManagerMessage, ManagerToolCall } from '../shared/manager'
 import type { ToolCall } from '../shared/tool-call'
-import type { AgentProgress, SubagentOwner } from '../shared/types'
+import type { AgentActivity, AgentProgress, SubagentOwner } from '../shared/types'
 import { currentTool } from './tool-activity.js'
 
 // Crash recovery has no live abort controller to settle in-flight helpers.
@@ -22,9 +22,21 @@ export function appendText(progress: AgentProgress, delta: string) {
   progress.liveText = text.slice(-maxLiveText)
 }
 
+// Only browser snapshots materialize summaries. Checkpoints serialize the original activities.
+const liveSummaries = new WeakMap<AgentActivity, string>()
+
+export function liveProgress<T extends AgentProgress & SubagentOwner>(progress: T): T {
+  const snapshot = { ...progress }
+  if (progress.activities) snapshot.activities = progress.activities.map(entry => {
+    const summary = liveSummaries.get(entry)
+    return summary ? { ...entry, summary } : entry
+  })
+  if (progress.subagents) snapshot.subagents = progress.subagents.map(liveProgress)
+  return snapshot
+}
+
 export function appendActivity(progress: AgentProgress, message: string, summary?: string) {
   const history = progress.activities ??= []
-  // Thinking summaries are not tool labels, even if a tool context is still active.
   const tool = summary ? undefined : currentTool.getStore()
   const entry = tool && history.find(item => item.tool?.id === tool.id)
   if (tool && entry) {
@@ -35,14 +47,17 @@ export function appendActivity(progress: AgentProgress, message: string, summary
   } else {
     const textOffset = (progress.liveTextOffset ?? 0) + (progress.liveText?.length ?? 0)
     const last = history.at(-1)
-    // Streamed thinking updates replace the preceding summary entry for the same block.
-    if (!tool && summary && last && !last.tool && last.summary && last.message === message && last.textOffset === textOffset) {
-      if (last.summary === summary) return false
-      last.summary = summary
-      return true
+    if (!tool && !last?.tool && last?.message === message && last.textOffset === textOffset) {
+      if (summary) {
+        if (liveSummaries.get(last) === summary) return false
+        liveSummaries.set(last, summary)
+        return true
+      }
+      if (!liveSummaries.has(last)) return false
     }
-    if (!tool && !last?.tool && last?.message === message && last.summary === summary && last.textOffset === textOffset) return false
-    history.push({ at: new Date().toISOString(), message, textOffset, ...(summary && { summary }), ...(tool && { tool }) })
+    const activity = { at: new Date().toISOString(), message, textOffset, ...(tool && { tool }) }
+    if (summary) liveSummaries.set(activity, summary)
+    history.push(activity)
   }
   // Keep every live call until its terminal event, even during long bursts.
   while (history.length > maxActivities) {

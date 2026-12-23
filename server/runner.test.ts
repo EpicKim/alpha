@@ -110,6 +110,7 @@ test('activity is visible while different agents run in parallel, bounded per no
     assert.ok(onActivity)
     for (let step = 1; step <= 61; step++) onActivity(prompt + ' ' + step)
     onActivity(prompt + ' 61')
+    onActivity(prompt + ' 61', '临时摘要')
     if (prompt === 'second') started()
     await release
     onActivity('late')
@@ -119,6 +120,8 @@ test('activity is visible while different agents run in parallel, bounded per no
   const { id } = runner.start(workflow, '')
   await running
   const { subagents } = store.run(id)
+  assert.ok(runner.snapshot(id).subagents.every(node => node.activities?.at(-1)?.summary === '临时摘要'))
+  assert.doesNotMatch(JSON.stringify(subagents), /临时摘要/)
   for (const node of subagents) {
     assert.equal(node.status, 'running')
     assert.equal(node.activities?.length, 60)

@@ -315,7 +315,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
         finally { res.off('close', close) }
         if (res.destroyed) return
       }
-      const chat = { ...manager.get(action), progressCursor: manager.progressCursor(action), tokensPerSecond: manager.tokensPerSecond(action) }
+      const chat = { ...manager.snapshot(action), progressCursor: manager.progressCursor(action), tokensPerSecond: manager.tokensPerSecond(action) }
       // Project only the oldest live prompt into the browser transcript. It never enters model history or storage.
       const question = fileQuestions(action)[0]
       if (question && chat.activeRequestId === question.requestId) return json(res, 200, { ...chat, messages: [...chat.messages, {

@@ -11,7 +11,7 @@ import { Inbox } from './live-agent'
 import { normalizedWorkItems, validateDispatch, workflowSupervisor, type Assignment, type Supervisor, type WorkflowRun } from './workflow-supervisor'
 import type { AgentRequest } from './agents'
 import { workflowContext, workflowMaterialTool, type WorkflowMaterial } from './workflow-context'
-import { appendActivity, appendText, maxLiveText } from './agent-progress'
+import { appendActivity, appendText, liveProgress, maxLiveText } from './agent-progress'
 import { InputRequired } from './clarification'
 import type { ChatAttachment } from '../shared/chat-attachments'
 import { attachmentBlocks } from './chat-attachments'
@@ -112,7 +112,8 @@ export class Runner {
   constructor(private readonly store: Store, private readonly execute: Execute, private readonly supervise: Supervisor = workflowSupervisor) {}
 
   snapshot(id: string): Run {
-    const run = this.active.get(id)?.run ?? this.store.run(id)
+    const active = this.active.get(id)
+    const run = active ? { ...active.run, subagents: active.run.subagents.map(liveProgress) } : this.store.run(id)
     const fileAccess = fileQuestions('run:' + id)[0]
     return fileAccess ? { ...run, fileAccess } : run
   }
@@ -516,6 +517,7 @@ export class Runner {
           this.save(run)
           return change => {
             if (signal.aborted) return
+            if (change === 'summary') { this.updates.emit(run.id); return }
             if (change !== 'text' || Date.now() - checkpoint >= 1000) {
               this.save(run)
               checkpoint = Date.now()
@@ -538,14 +540,10 @@ export class Runner {
           }
           this.updates.emit(run.id)
         },
-        onActivity: (message, summary, streaming) => {
+        onActivity: (message, summary) => {
           if (signal.aborted || result.status !== 'running' || !appendActivity(result, message, summary)) return
-          if (!streaming) return this.save(run)
-          if (Date.now() - checkpoint >= 1000) {
-            this.store.saveRun(run)
-            checkpoint = Date.now()
-          }
-          this.updates.emit(run.id)
+          if (summary) this.updates.emit(run.id)
+          else this.save(run)
         },
       }), () => this.store.permissionMode, () => this.updates.emit(run.id)).finally(() => {
         signal.removeEventListener('abort', close)
