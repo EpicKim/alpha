@@ -1057,11 +1057,11 @@ export class Store {
   }
 
   oldChatIds(before: number): string[] {
-    return this.db.prepare(`SELECT id FROM manager_chats
+    return this.db.prepare(`${sessionQuery} SELECT id FROM manager_chats
       WHERE status <> 'pending' AND updated <> '' AND updated < ?
       AND NOT EXISTS (SELECT 1 FROM json_each(manager_chats.body, '$.messages') m
         JOIN current_sessions r ON r.id = m.value ->> '$.runId'
-        WHERE r.status IN ('queued', 'running', 'waiting'))`).all(new Date(before).toISOString())
+        WHERE r.status IN ('queued', 'running', 'waiting'))`).all(this.sessionStatuses(), new Date(before).toISOString())
       .map(row => String(row.id))
   }
 

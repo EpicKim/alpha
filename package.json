@@ -19,7 +19,7 @@
     "build": "tsc --noEmit && vite build",
     "desktop": "electron .",
     "desktop:native": "tsx scripts/build-desktop.ts",
-    "desktop:bundle": "npm run build && esbuild server/index.ts --bundle --platform=node --format=esm --target=node24 --packages=external --outfile=output/desktop-server/index.mjs",
+    "desktop:bundle": "npm run build && esbuild server/index.ts --bundle --platform=node --format=esm --target=node24 --packages=external --outfile=output/desktop-server/index.mjs && node scripts/copy-server-assets.mjs",
     "desktop:build": "npm run desktop:native && npm run desktop:bundle",
     "desktop:win": "npm run desktop:bundle && electron-builder --win nsis --publish never",
     "desktop:mac": "npm run desktop:bundle && electron-builder --mac dmg --publish never",
