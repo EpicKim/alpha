@@ -59,6 +59,7 @@ export class Manager {
   private readonly active = new Map<string, PendingTurn>()
   private readonly browserRuns = new Set<EgoBrowserRun>()
   private readonly projectRoot?: string
+  private readonly cleanupTimer: ReturnType<typeof setInterval>
   private closed = false
 
   constructor(
@@ -68,7 +69,21 @@ export class Manager {
     private readonly discover: typeof discoverAgents = () => discoverAgents(false),
     private readonly executeDirect: typeof executeManagerTask = executeManagerTask,
     ...legacy: unknown[]
-  ) { this.projectRoot = legacy.findLast(value => typeof value === 'string') as string | undefined }
+  ) {
+    this.projectRoot = legacy.findLast(value => typeof value === 'string') as string | undefined
+    this.cleanupTimer = setInterval(() => this.cleanupChats(), 24 * 60 * 60 * 1000)
+    this.cleanupTimer.unref?.()
+    this.cleanupChats()
+  }
+
+  private cleanupChats() {
+    const before = Date.now() - this.store.chatCleanupRetentionDays * 24 * 60 * 60 * 1000
+    for (const id of this.store.oldChatIds(before)) {
+      try { this.deleteChat(id) } catch { /* Active work is retained until the next pass. */ }
+    }
+  }
+
+  refreshChatCleanup() { this.cleanupChats() }
 
   list(): ManagerSummary[] { return this.store.chatSummaries() }
 
@@ -500,6 +515,7 @@ export class Manager {
   }
 
   shutdown() {
+    clearInterval(this.cleanupTimer)
     this.closed = true
     for (const [id, turn] of this.active) {
       turn.controller.abort()

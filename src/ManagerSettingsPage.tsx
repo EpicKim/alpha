@@ -1,8 +1,9 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { getPreference, setPreference, subscribePreferences } from './client-preferences'
 import { getLanguage, setLanguage, t } from './locale'
-import { Languages, Cable, GitCommitHorizontal, ShieldCheck } from 'lucide-react'
+import { Languages, Cable, GitCommitHorizontal, ShieldCheck, Trash2 } from 'lucide-react'
 import type { ComputerUsePermissions, ComputerUseSettingsTarget, ManagerPermissions } from '../shared/file-access'
+import type { ChatCleanupSettings } from '../shared/manager'
 import { RtkSettings } from './RtkSettings'
 import { McpSettings } from './McpSettings'
 import { api } from './workspace'
@@ -16,6 +17,7 @@ const sections = () => [
   { id: 'permissions', panel: 'permission-settings', label: t('权限', 'Permissions'), icon: ShieldCheck },
   { id: 'commit', panel: 'commit-settings', label: t('开发', 'Development'), icon: GitCommitHorizontal },
   { id: 'language', panel: 'language-settings', label: t('语言', 'Language'), icon: Languages },
+  { id: 'cleanup', panel: 'chat-cleanup-settings', label: t('会话', 'Chats'), icon: Trash2 },
 ] as const
 
 function CommitSwitch({ option }: { option: CommitOption }) {
@@ -150,6 +152,41 @@ function ComputerUseSettings() {
   </section>
 }
 
+function ChatCleanupSettingsPage() {
+  const [settings, setSettings] = useState<ChatCleanupSettings>()
+  const [days, setDays] = useState('7')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    void api<ChatCleanupSettings>('/manager/settings/chat-cleanup').then(value => {
+      setSettings(value)
+      setDays(String(value.retentionDays))
+    }).catch(err => setError(err.message))
+  }, [])
+  async function save() {
+    const retentionDays = Number(days)
+    if (!Number.isInteger(retentionDays) || retentionDays < 1 || retentionDays > 3650) {
+      setError(t('请输入 1 到 3650 之间的整数。', 'Enter a whole number between 1 and 3650.'))
+      return
+    }
+    setSaving(true); setError('')
+    try {
+      const next = await api<ChatCleanupSettings>('/manager/settings/chat-cleanup', 'PUT', { retentionDays })
+      setSettings(next); setDays(String(next.retentionDays))
+    } catch (err) { setError((err as Error).message) }
+    finally { setSaving(false) }
+  }
+  return <section id="chat-cleanup-settings" className="surface" aria-label={t('会话清理', 'Chat cleanup')}>
+    <header className="panel-heading"><h2>{t('会话清理', 'Chat cleanup')}</h2></header>
+    <div className="commit-option"><label htmlFor="chat-retention-days">{t('保留会话', 'Keep chats for')}</label>
+      <span><input id="chat-retention-days" type="number" min="1" max="3650" step="1" value={days} disabled={saving || !settings}
+        onChange={event => setDays(event.target.value)} onBlur={() => void save()} /> {t('天', 'days')}</span>
+    </div>
+    <p>{t('定时删除超过保留期限且未在运行的会话。默认保留一周。', 'Automatically deletes chats older than the retention period when they are not running. The default is one week.')}</p>
+    {error && <p className="form-error" role="alert">{error}</p>}
+  </section>
+}
+
 function LanguageChoice<L extends ReplyLanguage>({ title, options, selected, save }: {
   title: string; options: readonly L[]; selected: L; save: (value: L) => Promise<unknown>
 }) {
@@ -197,6 +234,7 @@ export function ManagerSettingsPage({ initialSection, workspace }: { initialSect
     {section === 'mcp' && <div id="mcp-settings"><McpSettings /></div>}
     {section === 'language' && <LanguageSettings workspace={workspace} />}
     {section === 'permissions' && <div id="permission-settings"><PermissionSettings /></div>}
+    {section === 'cleanup' && <ChatCleanupSettingsPage />}
     <div id="commit-settings" hidden={section !== 'commit'}><CommitSettings />{section === 'commit' && <RtkSettings />}</div>
   </section>
 }

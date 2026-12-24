@@ -424,6 +424,18 @@ export class Store {
     this.writeDefinition(() => this.state.set('manager-preferences', 'model-choice', choice))
   }
 
+  get chatCleanupRetentionDays(): number {
+    const value = this.state.entries<number>('manager-preferences')['chat-cleanup-retention-days']
+    return Number.isInteger(value) && value >= 1 ? value : 7
+  }
+
+  setChatCleanupRetentionDays(value: unknown): number {
+    if (!Number.isInteger(value) || (value as number) < 1 || (value as number) > 3650)
+      throw new HttpError(400, '会话保留天数必须是 1 到 3650 之间的整数。')
+    this.writeDefinition(() => this.state.set('manager-preferences', 'chat-cleanup-retention-days', value))
+    return value as number
+  }
+
   get permissionMode(): PermissionMode { return this.flags.has('manager-yolo') ? 'yolo' : 'ask' }
   get rtkEnabled() { return this.flags.has('rtk-enabled') }
   setRtkEnabled(enabled: boolean) { this.setFlag('rtk-enabled', enabled) }
@@ -1042,6 +1054,15 @@ export class Store {
 
   private resetHistoryCuts(chat: string) {
     for (const key of this.historyCuts.keys()) if (JSON.parse(key)[0] === chat) this.historyCuts.delete(key)
+  }
+
+  oldChatIds(before: number): string[] {
+    return this.db.prepare(`SELECT id FROM manager_chats
+      WHERE status <> 'pending' AND updated <> '' AND updated < ?
+      AND NOT EXISTS (SELECT 1 FROM json_each(manager_chats.body, '$.messages') m
+        JOIN current_sessions r ON r.id = m.value ->> '$.runId'
+        WHERE r.status IN ('queued', 'running', 'waiting'))`).all(new Date(before).toISOString())
+      .map(row => String(row.id))
   }
 
   deleteChat(id: string) {

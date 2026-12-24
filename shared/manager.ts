@@ -49,6 +49,10 @@ export function latestMessagePreview(messages: ManagerMessage[]): string {
   return ''
 }
 
+export interface ChatCleanupSettings {
+  retentionDays: number
+}
+
 export interface ManagerSummary {
   workflowRunning: boolean
   unreadReplyId?: string

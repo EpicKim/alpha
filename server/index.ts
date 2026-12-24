@@ -263,6 +263,16 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
     await openComputerUseSettings(target)
     return json(res, 200, { opened: true })
   }
+  if (pathname === '/api/manager/settings/chat-cleanup') {
+    if (method === 'GET') return json(res, 200, { retentionDays: store.chatCleanupRetentionDays })
+    if (method === 'PUT') {
+      const { retentionDays } = await readObject(req)
+      const saved = store.setChatCleanupRetentionDays(retentionDays)
+      manager.refreshChatCleanup()
+      return json(res, 200, { retentionDays: saved })
+    }
+    throw new HttpError(405, '不支持此请求方法。')
+  }
   if (pathname === '/api/manager/settings/permissions') {
     if (method === 'PUT') {
       const { mode, windowsHostTerminal } = await readObject(req)
