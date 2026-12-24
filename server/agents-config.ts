@@ -4,7 +4,7 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { lock } from 'proper-lockfile'
 import { parse } from 'smol-toml'
-import type { ThinkingLevel } from '@mariozechner/pi-agent-core'
+import type { ThinkingLevel } from '@earendil-works/pi-agent-core'
 import { sourceIds, isCustomSource, isSource, type ImageInputOverrides, type LocalSourceId, type ImageRoute, type CustomSourceId, type CustomProviderProtocol, type SourceId, reasoningEfforts, type ReasoningEffort } from '../shared/types.js'
 import { providerPresets } from '../shared/provider-presets.js'
 import { modelOptions } from './manager-models.js'
@@ -13,7 +13,7 @@ import { HttpError } from './http.js'
 import { modelId, stringField } from './workflow.js'
 import { imageCandidate, cacheImageListing, type ImageCandidate } from './image-auto.js'
 import { dataDirectory } from './paths.js'
-import { getModel, getModels, type Model } from '@mariozechner/pi-ai'
+import { getModel, getModels, type Model } from '@earendil-works/pi-ai/compat'
 import { modelsDevEfforts } from './models-dev.js'
 
 import { desktopCredentials } from './claude-desktop-config.js'
@@ -202,7 +202,7 @@ function codexCredentials(config: Table, auth: Table): Credentials {
     (!auth.auth_mode && auth.tokens && !str(auth.OPENAI_API_KEY))
   if (gateway && !providerKey) throw new Error('本机 Codex 网关缺少专用 API Key。')
   if (name === 'openai' && subscription && !providerKey) {
-    const fallback = getModel('openai-codex', 'gpt-5.4')
+    const fallback = getModel('openai-codex', 'gpt-5.6-luna')
     const endpoint = str(provider.base_url) ?? override
     if (endpoint && endpoint.replace(/\/+$/, '') !== fallback.baseUrl.replace(/\/+$/, ''))
       throw new Error('自定义 Codex 地址需要专用 API Key，不能使用 ChatGPT 登录凭据。')
@@ -755,7 +755,7 @@ function savedSettings(config: Table): SavedConfig {
   if (config.enabledModels !== undefined && (!Array.isArray(config.enabledModels) || !config.enabledModels.length ||
       !config.enabledModels.every(id => typeof id === 'string' && id.trim()))) throw new Error('供应商生效模型配置无效。')
   const hasCredentials = model.api === 'openai-codex-responses'
-    ? config.source === 'codex' && str(config.accountId) && model.baseUrl === getModel('openai-codex', 'gpt-5.4').baseUrl
+    ? config.source === 'codex' && str(config.accountId) && model.baseUrl === getModel('openai-codex', 'gpt-5.6-luna').baseUrl
     : !('accountId' in config) && str(config.key)
   if (isCustomSource(config.source) && !str(config.name)) throw new Error('自定义供应商缺少名称。')
   if (config.version !== 1 || !isSource(config.source) || !hasCredentials || !str(model.id) || !Array.isArray(config.importedModels)) {

@@ -1,6 +1,7 @@
+import { Type } from 'typebox'
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { Type } from '@mariozechner/pi-ai'
+
 import { withToolInstructions, type PromptTool } from './tool-prompt.js'
 
 function tool(name: string, extra: Partial<PromptTool> = {}): PromptTool {

@@ -1,5 +1,5 @@
 import { stripVTControlCharacters } from 'node:util'
-import type { ToolResultMessage } from '@mariozechner/pi-ai'
+import type { ToolResultMessage } from '@earendil-works/pi-ai/compat'
 
 function cleanDetail(text: string, keys: Iterable<string> = []) {
   let clean = stripVTControlCharacters(text).replace(/\r\n?/g, '\n')

@@ -1,4 +1,4 @@
-import { completeSimple, isContextOverflow, type Api, type Context, type Message, type Model } from '@mariozechner/pi-ai'
+import { completeSimple, isContextOverflow, type Api, type Context, type Message, type Model } from '@earendil-works/pi-ai/compat'
 import { summaryInstructions } from './conversation-memory'
 import { isInternalMessage, markInternalMessage } from './message-source'
 

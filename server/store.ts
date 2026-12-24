@@ -12,7 +12,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSyn
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { isDeepStrictEqual } from 'node:util'
-import type { Message } from '@mariozechner/pi-ai'
+import type { Message } from '@earendil-works/pi-ai/compat'
 import { latestMessagePreview, type ManagerChat, type ManagerSummary } from '../shared/manager'
 import { workspaceKey } from '../shared/workspace'
 import type { ManagerChoice } from '../shared/manager-models'

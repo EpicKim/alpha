@@ -1,7 +1,8 @@
+import { Type } from 'typebox'
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createAssistantMessageEventStream, Type } from '@mariozechner/pi-ai'
-import { Agent, type AgentMessage } from '@mariozechner/pi-agent-core'
+import { createAssistantMessageEventStream } from '@earendil-works/pi-ai/compat'
+import { Agent, type AgentMessage } from '@earendil-works/pi-agent-core'
 import { Inbox, notificationTools, registerChild } from './live-agent'
 
 test('steering arriving after the final SDK queue poll continues on the same instance exactly once', async () => {
@@ -50,7 +51,7 @@ test('a pending delivery reports closure and cannot be redirected to another inv
 
 test('ordinary requests and retained history place mail once, after the complete tool batch', async () => {
   const inbox = new Inbox(), requests: string[][] = []
-  const labels = (messages: AgentMessage[]) => messages.map(m => m.role === 'user' ? String(m.content) : m.role)
+  const labels = (messages: AgentMessage[]) => messages.filter(m => m.role !== 'system').map(m => m.role === 'user' ? String(m.content) : m.role)
   const agent = new Agent({
     steeringMode: 'all',
     initialState: { tools: [{ name: 'probe', label: 'probe', description: 'probe', parameters: Type.Object({}),

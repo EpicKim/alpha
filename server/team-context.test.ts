@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import type { AssistantMessage, ToolResultMessage, UserMessage } from '@mariozechner/pi-ai'
+import type { AssistantMessage, ToolResultMessage, UserMessage } from '@earendil-works/pi-ai/compat'
 import { markInternalMessage } from './message-source'
 import { forkContext, reportUpdateText } from './team-context'
 

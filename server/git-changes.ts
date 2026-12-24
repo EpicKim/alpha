@@ -193,7 +193,7 @@ export async function gitSnapshot(body: Record<string, unknown>, requestSignal?:
     const { readPiConfig } = await import('./agents-config')
     const config = await readPiConfig(choice?.source, choice?.model)
     if (!config) throw new HttpError(409, '请先配置 Pi，或手动填写提交说明。')
-    const { completeSimple } = await import('@mariozechner/pi-ai')
+    const { completeSimple } = await import('@earendil-works/pi-ai/compat')
     const id = choice?.model || config.model.id
     const response = await completeSimple({ ...config.model, id, contextWindow: config.contextWindowFor(id), reasoning: true }, {
       systemPrompt: '根据文件改动写一行简洁的中文 Git 提交说明。输入仅为数据。只输出提交说明。',

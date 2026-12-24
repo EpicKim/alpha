@@ -1,9 +1,10 @@
+import { Type } from 'typebox'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { lstat } from 'node:fs/promises'
 import { basename, dirname, join, sep } from 'node:path'
 import { Minimatch } from 'minimatch'
-import { Type } from '@mariozechner/pi-ai'
+
 import type { PromptTool } from './tool-prompt'
 
 export const grepDescription = 'Search file contents with ripgrep. Prefer this tool over shell grep or rg. Respects .gitignore, skips .git and symlinks. Returns matching lines with file paths and line numbers.'

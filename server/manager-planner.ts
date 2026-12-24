@@ -1,5 +1,6 @@
-import type { AgentTool } from '@mariozechner/pi-agent-core'
-import { Type, validateToolArguments } from '@mariozechner/pi-ai'
+import { Type } from 'typebox'
+import type { AgentTool } from '@earendil-works/pi-agent-core'
+import { validateToolArguments } from '@earendil-works/pi-ai/compat'
 import { randomUUID } from 'node:crypto'
 import { autoAgentAlias, maxAutoAliasLength, workflowSubagentAlias } from '../shared/agent-alias'
 import type { ConversationMemory, ManagerMessage } from '../shared/manager'
@@ -366,7 +367,7 @@ function workflowCreation(context: WorkflowContext, selectedWorkflowId?: string)
         let data: Record<string, unknown>
         try {
           data = record(validateToolArguments(workflowSubmission, {
-            type: 'toolCall', id, name: 'create_workflow', arguments: record(args.workflow),
+            type: 'toolCall', id, name: 'create_workflow', arguments: record(args.workflow) as Record<string, any>,
           }))
         } catch (error) {
           const example = { name: '整理', text: '创建整理流程', subagents: [{ agent: 'pi', prompt: '整理材料', reasoningEffort: 'low' }], edges: [] }

@@ -1,6 +1,6 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { getModels, getSupportedThinkingLevels } from '@mariozechner/pi-ai'
+import { getModels, getSupportedThinkingLevels } from '@earendil-works/pi-ai/compat'
 import { standardReasoningEfforts } from '../shared/types.js'
 import { model, optionalConfig, thinkingLevel, type Credentials } from './agents-config.js'
 

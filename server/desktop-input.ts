@@ -1,4 +1,6 @@
-import { StringEnum, Type, type Static } from '@mariozechner/pi-ai'
+import { Type } from 'typebox'
+import type { Static } from 'typebox'
+import { StringEnum } from './string-enum'
 import type { DriverReply, DriverRequest } from './desktop-native'
 import { driverCode, exact, type Snapshot } from './desktop-window'
 

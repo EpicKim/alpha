@@ -1,5 +1,6 @@
-import type { AgentTool } from '@mariozechner/pi-agent-core'
-import type { TSchema } from '@mariozechner/pi-ai'
+import type { TSchema } from 'typebox'
+import type { AgentTool } from '@earendil-works/pi-agent-core'
+
 
 export interface PromptTool<P extends TSchema = TSchema> extends AgentTool<P> {
   skillCatalog?: readonly { id: string; description: string; location: string }[]

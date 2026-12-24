@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer'
 import { createHash, randomUUID } from 'node:crypto'
-import type { Context, Usage } from '@mariozechner/pi-ai'
+import type { Context, Usage } from '@earendil-works/pi-ai/compat'
 import type { ContextItem, ContextKind, ContextSnapshot } from '../shared/context-window'
 
 const estimate = (text: string) => Math.ceil(Buffer.byteLength(text) / 4)

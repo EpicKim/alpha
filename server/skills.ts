@@ -1,7 +1,8 @@
+import { Type } from 'typebox'
 import { lstat, readdir, readFile, realpath, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { PromptTool } from './tool-prompt'
-import { Type } from '@mariozechner/pi-ai'
+
 import type { SkillSetting } from '../shared/skills.js'
 import { skillRoots } from './skill-roots.js'
 import { disabledSkillIds, setSkillEnabled } from './skill-settings.js'

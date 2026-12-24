@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { getModels, getSupportedThinkingLevels } from '@mariozechner/pi-ai'
+import { getModels, getSupportedThinkingLevels } from '@earendil-works/pi-ai/compat'
 import { standardReasoningEfforts, type Discovery, type LocalAgentId } from '../shared/types'
 import type { ManagerChoice, ManagerModels } from '../shared/manager-models'
 

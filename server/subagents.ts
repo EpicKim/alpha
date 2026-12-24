@@ -1,6 +1,7 @@
+import { Type } from 'typebox'
 import { randomUUID } from 'node:crypto'
-import type { AgentTool } from '@mariozechner/pi-agent-core'
-import { Type } from '@mariozechner/pi-ai'
+import type { AgentTool } from '@earendil-works/pi-agent-core'
+
 import type { SubagentRun } from '../shared/types'
 import { appendActivity, appendText, clearSummaries } from './agent-progress'
 

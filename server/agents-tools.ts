@@ -1,3 +1,4 @@
+import { Type } from 'typebox'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import type { ToolCall } from '../shared/tool-call'
@@ -7,7 +8,7 @@ import { lstat, mkdir, open, rename, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import type { Stats } from 'node:fs'
-import { Type } from '@mariozechner/pi-ai'
+
 import type { PromptTool } from './tool-prompt'
 import type { FileOperation } from '../shared/file-access'
 import { authorizeFile, hasFileAccessContext } from './file-access'

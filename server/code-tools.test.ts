@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { validateToolArguments } from '@mariozechner/pi-ai'
+import { validateToolArguments } from '@earendil-works/pi-ai/compat'
 import { workspaceTools } from './agents-tools'
 
 test('grep respects ignored paths with a glob and preserves context at the match limit', async t => {

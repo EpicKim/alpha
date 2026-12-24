@@ -1,3 +1,4 @@
+import { Type } from 'typebox'
 import { strict as assert } from 'node:assert'
 import { once } from 'node:events'
 import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
@@ -6,8 +7,8 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
-import { Type } from '@mariozechner/pi-ai'
-import type { AgentTool } from '@mariozechner/pi-agent-core'
+
+import type { AgentTool } from '@earendil-works/pi-agent-core'
 import type { SubagentRun } from '../shared/types'
 import { askPlanner, configurePi, discoverAgents, executeAgent, executeManagerTask } from './agents.js'
 import { fetchProviderModels, readCatalog, readPiConfig, importLocalProvidersIfNeeded, importPiConfig, removeProvider, setDefaultSource, saveCustomProvider, setEnabledModels, setImageRoute } from './agents-config.js'
@@ -292,7 +293,7 @@ experimental_bearer_token="${key}"`
   assert.equal(requests[3].auth, 'Bearer fixture-claude-token')
   await executeAgent({ ...request, model: 'claude-sonnet-4-6', reasoningEffort: 'low' })
   assert.equal(requests[4].model, 'claude-sonnet-4-6')
-  assert.equal(JSON.parse(requests[4].body).output_config.effort, 'low')
+  assert.equal(JSON.parse(requests[4].body).thinking.budget_tokens, 2048)
   const liveText: string[] = []
   const onText = (delta: string) => { liveText.push(delta) }
   assert.equal(await executeAgent({ ...request, prompt: '分片遮盖测试', onText }), '已处理 [已隐藏凭据] 完成')
@@ -310,7 +311,7 @@ experimental_bearer_token="${key}"`
   assert.equal(result, 'Claude 回复')
   assert.deepEqual(requests.slice(-2).map(({ url, auth, model }) => [url, auth, model]), [
     ['/v1/responses', 'Bearer rotated-key', 'same-name'],
-    ['/v1/messages', 'Bearer fixture-claude-token', 'same-name'],
+    ['/v1/messages?beta=true', 'Bearer fixture-claude-token', 'same-name'],
   ])
   for (const enabled of [false, true]) {
     await rm(join(cwd, 'add.js'), { force: true })
@@ -571,7 +572,7 @@ Body of ${id}`)
   await executeManagerTask('pi', 'case-manager', cwd, signal, { chatId: 'caps', browserTools: [], onSubagent,
     workspacePath: cwd, controlTool: alphaControlTool(controlStore, cwd, cwd, () => { throw new Error('disabled project tool ran') }) })
   for (const { tools } of requests.slice(alphaStart)) {
-    assert.deepEqual(tools.toSorted(), ['edit', 'read', 'shell', 'write'])
+    assert.deepEqual(tools.toSorted(), ['alpha_control', 'edit', 'read', 'shell', 'write'])
   }
   updateCapability({ id: 'computer_use', enabled: true })
   assert.ok(!capabilitySettings().disabled.includes('computer_use'))
@@ -604,9 +605,9 @@ test('Codex subscriptions use the account session and official Codex Responses e
     const headers = new Headers(init.headers)
     assert.equal(headers.get('authorization'), 'Bearer ' + renewed)
     assert.equal(headers.get('chatgpt-account-id'), account)
-    const session = JSON.parse(String(init.body)).prompt_cache_key
+    const session = headers.get('session-id')
     assert.ok(session)
-    assert.equal(headers.get('session_id'), session)
+    assert.equal(headers.get('session-id'), session)
     sessions.push(session)
     const item = { type: 'message', id: 'm1', role: 'assistant', content: [{ type: 'output_text', text: '订阅已连接' }] }
     const events = [{ type: 'response.output_item.added', item }, { type: 'response.output_item.done', item },
@@ -636,16 +637,16 @@ test('Codex subscriptions use the account session and official Codex Responses e
   renewed = await signIn(account, expires + 7200)
   await desktopWith(newer.slug)
   await desktopWith(newer.slug, 'chat-b')
-  await desktopWith('gpt-5.4')
+  await desktopWith('gpt-5.6-luna')
   assert.match(sessions[1], /^[a-f0-9]{64}$/)
   assert.equal(sessions[1], sessions[2])
   assert.notEqual(sessions[1], sessions[3])
   assert.notEqual(sessions[1], sessions[4])
   const pricing = await readPiConfig()
-  assert.ok(pricing && pricing.costFor('gpt-5.4').cacheRead > 0)
+  assert.ok(pricing && pricing.costFor('gpt-5.6-luna').cacheRead > 0)
   assert.equal(pricing.costFor(newer.slug).cacheRead, 0)
   assert.equal(await desktopWith(textOnly.slug), '订阅已连接')
-  // Unknown subscription IDs used to inherit all capabilities of gpt-5.4.
+  // Unknown subscription IDs must not inherit capabilities from a catalog model.
   await writeFile(join(dir, 'config.toml'), 'model="unknown-codex-model"')
   await configurePi('codex')
   assert.deepEqual((await readPiConfig())?.model.input, ['text'])
@@ -703,7 +704,7 @@ experimental_bearer_token="gateway-only"`
   await writeFile(join(dir, 'pi.json'), JSON.stringify(saved))
   const gateway = await readPiConfig('codex')
   assert.deepEqual(gateway?.model.cost, prices)
-  assert.equal(gateway?.costFor('gpt-5.4').cacheRead, 0)
+  assert.equal(gateway?.costFor('gpt-5.6-luna').cacheRead, 0)
   await writeFile(join(dir, 'config.toml'), settings.replace('gateway.json', 'missing.json'))
   await assert.rejects(importPiConfig('codex'), /模型目录/)
   assert.deepEqual((await readPiConfig('codex'))?.importedModels.map(item => item.id), ['relay/test'])
@@ -1252,7 +1253,10 @@ for (const workspaceBound of [false, true]) test(`new project handoff from ${wor
     assert.equal(child.messages.at(-1)?.kind, 'question')
     assert.equal(child.messages.at(-1)?.text, '已写入项目首页。要查看改动吗？')
     assert.equal(parent.messages.length, 2)
-    assert.ok(requests.every(item => item.tools.includes('query_agents')))
+    for (const request of requests) {
+      assert.match(request.instructions, /使用 alpha CLI/)
+      assert.ok(!request.tools.includes('query_agents'))
+    }
     assert.match(requests[0].instructions, /用英语自然回复/)
     assert.ok(requests.some(item => item.instructions.includes('用用户的语言自然回复')))
     assert.equal(parent.workspacePath, parentWorkspace)

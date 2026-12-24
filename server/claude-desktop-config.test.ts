@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { completeSimple } from '@mariozechner/pi-ai'
+import { completeSimple } from '@earendil-works/pi-ai/compat'
 import { desktopCredentials } from './claude-desktop-config.js'
 
 test('Desktop imports the applied configLibrary entry and its model list', async t => {

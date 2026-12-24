@@ -1,4 +1,5 @@
-import { Type } from '@mariozechner/pi-ai'
+import { Type } from 'typebox'
+
 import type { PromptTool } from './tool-prompt'
 import type { Store } from './store'
 import { queryProjectAgents } from './project-agent-query'

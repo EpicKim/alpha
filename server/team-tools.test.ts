@@ -1,7 +1,8 @@
+import { Type } from 'typebox'
 import { strict as assert } from 'node:assert'
 import test from 'node:test'
-import { Type } from '@mariozechner/pi-ai'
-import type { Agent, AgentTool } from '@mariozechner/pi-agent-core'
+
+import type { Agent, AgentTool } from '@earendil-works/pi-agent-core'
 import { Inbox } from './live-agent'
 import { teamTools } from './team-tools'
 import type { SubagentRun } from '../shared/types'

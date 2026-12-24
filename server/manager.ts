@@ -29,6 +29,8 @@ import { resolveWorkspacePath } from './paths'
 import { Runner } from './runner'
 import { Store } from './store'
 import { stringField } from './workflow'
+import { alphaControlTool } from './alpha-control'
+import { createProjectDirectory, projectHandoffContext } from './project-initialization'
 
 interface PendingTurn extends LiveManager {
   requestId: string
@@ -56,6 +58,7 @@ function checkId(id: string) {
 export class Manager {
   private readonly active = new Map<string, PendingTurn>()
   private readonly browserRuns = new Set<EgoBrowserRun>()
+  private readonly projectRoot?: string
   private closed = false
 
   constructor(
@@ -64,8 +67,8 @@ export class Manager {
     private readonly planner: typeof planTurn = planTurn,
     private readonly discover: typeof discoverAgents = () => discoverAgents(false),
     private readonly executeDirect: typeof executeManagerTask = executeManagerTask,
-    ..._legacy: unknown[]
-  ) {}
+    ...legacy: unknown[]
+  ) { this.projectRoot = legacy.findLast(value => typeof value === 'string') as string | undefined }
 
   list(): ManagerSummary[] { return this.store.chatSummaries() }
 
@@ -458,6 +461,7 @@ export class Manager {
       const now = new Date().toISOString()
       const message = { ...original, id: requestId, text, workflowId: selected?.id, minimalMode, editedFrom: originalId, modelChoice: choice, createdAt: now }
       delete message.forwardedChatId
+      delete message.createdWorkspace
       const next: ManagerChat = {
         ...(chat.projectOrigin && { projectOrigin: chat.projectOrigin }),
         id, title: index ? chat.title : [...text.replace(/\s+/g, ' ')].slice(0, 36).join(''),
@@ -548,6 +552,106 @@ export class Manager {
       await browser.close()
       this.browserRuns.delete(browser)
     }
+  }
+
+  private alphaControl(chat: ManagerChat, turn: PendingTurn, cwd: string, userId: () => string,
+    reply: () => { message: ManagerMessage; replyAfterId: string }) {
+    const root = this.projectRoot ?? cwd
+    const currentRequest = () => {
+      turn.controller.signal.throwIfAborted()
+      const parent = this.get(chat.id)
+      const user = parent.messages.findLast(item => item.role === 'user')
+      if (this.active.get(chat.id) !== turn || parent.activeRequestId !== turn.requestId || !user || user.id !== userId())
+        throw new HttpError(409, '请先处理最新需求。')
+      return { parent, user }
+    }
+    const createChat = (toolCallId: string) => {
+      const child = this.store.transaction(() => {
+        const { parent, user } = currentRequest()
+        if (!parent.messages.some(item => item.role === 'user' && item.id !== user.id))
+          throw new HttpError(409, '仅可转交已有对话中的最新需求。')
+        if (user.forwardedChatId) throw new HttpError(409, '这条消息已转交到其他会话。')
+        const id = (parent.id.startsWith(scheduleChatPrefix) ? scheduleChatPrefix : 'chat-') + randomUUID()
+        const now = new Date().toISOString()
+        const choice = turn.choice ?? parent.modelChoice ?? user.modelChoice
+        const target: ManagerChat = {
+          id, title: user.text.slice(0, 36), status: 'pending', activeRequestId: 'initial',
+          workspacePath: parent.workspacePath, modelChoice: choice, updatedAt: now,
+          messages: [{ id: 'initial', role: 'user', text: user.text, modelChoice: choice, createdAt: now,
+            workspacePath: parent.workspacePath, minimalMode: user.minimalMode, attachments: user.attachments, createdWorkspace: user.createdWorkspace }],
+        }
+        user.forwardedChatId = id
+        const { message, replyAfterId } = reply()
+        const receipt = structuredClone(message)
+        receipt.text = displayLanguage(this.store.clientPreferences[displayLanguageKey]) === 'en'
+          ? 'Continued in a new chat.' : '已转到新会话处理。'
+        receipt.deliveredAt = now
+        delete receipt.liveText
+        putReply(parent.messages, replyAfterId, receipt)
+        for (const item of parent.messages) {
+          interruptSubagents(item, receipt.text)
+          for (const helper of item.subagents ?? []) {
+            for (const { tool } of helper.activities ?? []) if (tool?.state === 'running') tool.state = 'cancelled'
+          }
+          const calls = [...(item.toolCalls ?? []), ...(item.activities ?? []).map(entry => entry.tool)]
+          for (const call of calls) {
+            if (call?.state !== 'running') continue
+            call.state = item === receipt && call.name === 'alpha_control' && call.id.endsWith(':' + toolCallId) ? 'succeeded' : 'cancelled'
+          }
+        }
+        this.store.saveChat({ ...parent, status: parent.paused ? 'paused' : 'ready', updatedAt: now, latestReplyId: receipt.id,
+          activeRequestId: undefined, activeAssistantId: undefined, reviewRequestId: undefined })
+        this.store.saveChat(target)
+        return target
+      })
+      this.active.delete(chat.id)
+      turn.controller.abort()
+      if (child.modelChoice) managerTurnChoice.run(child.modelChoice, () => this.startTurn(child))
+      else this.startTurn(child)
+      return { chatId: child.id, taskStarted: true }
+    }
+    return alphaControlTool(this.store, chat.workspacePath, root, (name, task) => {
+      const redact = turn.redactHandoff ?? ((text: string) => text)
+      name = redact(name)
+      if (task) task = redact(task)
+      const requestHash = createHash('sha256').update(JSON.stringify([name, task])).digest('hex')
+      const { result, child } = this.store.transaction(() => {
+        const { parent, user } = currentRequest()
+        if (user.createdWorkspace) {
+          const { requestHash: previous, ...result } = user.createdWorkspace
+          if (previous !== requestHash) throw new HttpError(409, '每条用户消息最多创建一个工作区。')
+          return { result }
+        }
+        const history = this.store.workspaceHistory
+        const previous = history.history ?? { current: '', paths: [] }
+        const path = createProjectDirectory(root, name, [...previous.paths, ...(previous.trashedPaths ?? [])])
+        this.store.saveWorkspaceHistory(history.revision, { ...previous, paths: [...previous.paths, path] })
+        this.store.discoverProject(path)
+        const chatId = randomUUID()
+        const result = { name: path.slice(path.lastIndexOf('/') + 1), chatId, workspacePath: path, taskStarted: !!task }
+        const child: ManagerChat = { id: chatId, title: result.name, status: 'ready', workspacePath: path,
+          projectOrigin: { chatId: chat.id, messageId: user.id }, updatedAt: new Date().toISOString(), messages: [] }
+        if (task) {
+          const handoff = projectHandoffContext(parent)
+          const context = JSON.stringify(handoff, (_, value) => typeof value === 'string' ? redact(value) : value)
+          const text = task + '\n\n项目交接上下文：' + context + '\n\n不要为本次交接重复创建项目。'
+          const choice = this.store.workspaceChoice(path) ?? turn.choice ?? parent.modelChoice ?? user.modelChoice
+          child.status = 'pending'
+          child.activeRequestId = 'initial'
+          child.modelChoice = choice
+          child.messages.push({ id: 'initial', role: 'user', text, createdAt: child.updatedAt, workspacePath: path, minimalMode: true, modelChoice: choice })
+        }
+        user.createdWorkspace = { requestHash, ...result }
+        this.store.saveChat(parent)
+        this.store.saveChat(child)
+        return { result, child }
+      })
+      if (child?.status === 'pending') {
+        if (child.modelChoice) managerTurnChoice.run(child.modelChoice, () => this.startTurn(child))
+        else this.startTurn(child)
+      }
+      return result
+    }, createChat)
   }
 
   private async respond(chat: ManagerChat, turn: PendingTurn, selected?: Workflow) {
@@ -670,7 +774,8 @@ export class Manager {
       const plan = await this.withBrowser(chat.id, signal, async browser => {
         const scope = chatScope(chat)
         const language = replyLanguage(this.store.clientPreferences[replyLanguageKey(scope)])
-        const execution = { replyLanguage: language, chatId: chat.id, cwd, browserTools: browser.tools, onSubagent }
+        const execution = { replyLanguage: language, chatId: chat.id, cwd, browserTools: browser.tools, onSubagent,
+          controlTool: this.alphaControl(chat, turn, cwd, () => userId, () => ({ message, replyAfterId })) }
         const inbox = turn.inbox = new Inbox(() => {
           if (!signal.aborted && message.liveText?.trim()) continueAfter()
         }, () => {

@@ -1,6 +1,7 @@
+import { Type } from 'typebox'
 import { dirname } from 'node:path'
-import type { AgentTool } from '@mariozechner/pi-agent-core'
-import { StringEnum, Type } from '@mariozechner/pi-ai'
+import type { AgentTool } from '@earendil-works/pi-agent-core'
+import { StringEnum } from './string-enum'
 import { memoryLimit } from '../shared/memory-settings.js'
 import { MemoryError, readMemory, updateMemory } from './memory-store.js'
 

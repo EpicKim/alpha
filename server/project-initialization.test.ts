@@ -189,6 +189,8 @@ test('workspace.create without a task registers one empty workspace and never la
     const first = await controlTool.execute('first', args, signal)
     const retry = await controlTool.execute('retry', args, signal)
     assert.deepEqual(retry, first)
+    await assert.rejects(controlTool.execute('rename', { ...args, name: '其他项目' }, signal), /最多创建一个工作区/)
+    await assert.rejects(controlTool.execute('change', { ...args, task: '开始执行' }, signal), /最多创建一个工作区/)
     assert.equal(JSON.parse((first.content[0] as { text: string }).text).taskStarted, false)
     return '已创建空工作区。'
   }

@@ -29,6 +29,7 @@ export interface ManagerMessage extends AgentProgress, SubagentOwner {
   minimalMode?: boolean
   modelChoice?: ManagerChoice
   forwardedChatId?: string
+  createdWorkspace?: { requestHash: string; name: string; chatId: string; workspacePath: string; taskStarted: boolean }
   editedFrom?: string
   workflowSave?: 'pending' | 'saved' | 'dismissed'
   workflowResult?: string

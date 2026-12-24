@@ -1,4 +1,6 @@
-import { Type, type Static } from '@mariozechner/pi-ai'
+import { Type } from 'typebox'
+import type { Static } from 'typebox'
+
 import { commitDefaults, commitEnabled, commitKey, commitLabels, displayLanguage, displayLanguageKey, displayLanguages,
   replyLanguage, replyLanguageKey, replyLanguages, type CommitOption } from '../shared/alpha-settings'
 import type { Store } from './store'

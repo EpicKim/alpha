@@ -26,7 +26,7 @@ test('Codex and Pi fallbacks resolve exact IDs within the chosen API family, nev
     const config = { model: configured, importedModels: [] }
     assert.equal(resolveImageInput(config, id, [cached]), api === 'anthropic-messages')
     assert.equal(resolveImageInput(config, 'placeholder-text', [cached]), true)
-    assert.equal(resolveImageInput(config, 'o3-mini', []), api === 'anthropic-messages' || api === 'openai-codex-responses')
+    assert.equal(resolveImageInput(config, 'o3-mini', []), true)
   }
   const openai = { model: model('default', 'openai-responses', 'https://fixture.test', {}), importedModels: [] }
   assert.equal(resolveImageInput(openai, 'gpt-4o', []), true)

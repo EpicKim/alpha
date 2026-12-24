@@ -1,5 +1,6 @@
-import type { AgentMessage, AgentTool } from '@mariozechner/pi-agent-core'
-import { Type } from '@mariozechner/pi-ai'
+import { Type } from 'typebox'
+import type { AgentMessage, AgentTool } from '@earendil-works/pi-agent-core'
+
 import { Inbox } from './live-agent'
 import { forkContext } from './team-context'
 import { spawnSpec, spawnSubagent, type Execute, type StartSubagent } from './subagents'

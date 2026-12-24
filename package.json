@@ -28,8 +28,8 @@
     "test:all": "node tests/quick.mjs --all"
   },
   "dependencies": {
-    "@mariozechner/pi-agent-core": "0.73.1",
-    "@mariozechner/pi-ai": "0.73.1",
+    "@earendil-works/pi-agent-core": "1.11.0",
+    "@earendil-works/pi-ai": "1.11.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@silvia-odwyer/photon-node": "0.3.4",
     "@trycua/cua-driver": "0.52.0",
@@ -48,7 +48,8 @@
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
     "smol-toml": "1.9.1",
-    "tsx": "^4.20.6"
+    "tsx": "^4.20.6",
+    "typebox": "1.4.7"
   },
   "overrides": {
     "get-uri@6.0.5": {

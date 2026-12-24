@@ -9,8 +9,8 @@ import type { NormalModelHistory } from './model-history'
 import { shareSequentialTools, type StartSubagent } from './subagents.js'
 import type { AttachmentBlock } from './chat-attachments'
 import { win32 } from 'node:path'
-import { Agent, type AgentMessage, type AgentTool, type StreamFn } from '@mariozechner/pi-agent-core'
-import { createAssistantMessageEventStream, isContextOverflow, streamSimple, type Api, type Context, type AssistantMessageEvent, type AssistantMessageEventStream, type Model } from '@mariozechner/pi-ai'
+import { Agent, type AgentMessage, type AgentTool, type StreamFn } from '@earendil-works/pi-agent-core'
+import { createAssistantMessageEventStream, getCurrentSystemPrompt, getCurrentTools, isContextOverflow, streamSimple, type Api, type Context, type AssistantMessageEvent, type AssistantMessageEventStream, type Model } from '@earendil-works/pi-ai/compat'
 import type { A2AMessage } from '../shared/a2a.js'
 import { sourceIds, isCustomSource, isLocalSource, type LocalSourceId, type AgentId, type Discovery, type AgentExecution } from '../shared/types.js'
 import { credentials, importPiConfig, readPiConfig, providerModels, readCatalog, codexModels } from './agents-config.js'
@@ -186,7 +186,7 @@ export async function managerSkills(workspace: string | undefined, imageToolAvai
 }
 
 export async function executeManagerTask(agent: AgentId, input: string, cwd: string, signal: AbortSignal,
-  { chatId, browserTools, desktopOnly, workspacePath, creationTool, instructions: roleInstructions, replyLanguage, replyCorrection, autoReview, onReviewStart, history, desktopFactory = createDesktopTools, onActivity, onText, onSubagent, attachmentContent }: DirectOptions) {
+  { chatId, browserTools, desktopOnly, workspacePath, creationTool, controlTool, instructions: roleInstructions, replyLanguage, replyCorrection, autoReview, onReviewStart, history, desktopFactory = createDesktopTools, onActivity, onText, onSubagent, attachmentContent }: DirectOptions) {
   const projectReply = !!workspacePath && !roleInstructions
   const language = replyLanguage === 'en' ? '英语' : replyLanguage === 'zh-CN' ? '简体中文' : '用户的语言'
   const languageInstruction = `用${language}自然回复`
@@ -209,7 +209,7 @@ export async function executeManagerTask(agent: AgentId, input: string, cwd: str
   const notifications = live?.coordination
     ? workflowNotificationTools(live.notificationRunIds ?? [], live.coordination.runner, live.coordination.messageId, onActivity)
     : notificationTools(live?.notificationRunIds, onActivity)
-  const tools = [...images, ...executionTools(cwd, browserTools, notifications, chatId), ...readers]
+  const tools = [...images, ...executionTools(cwd, browserTools, notifications, chatId), ...readers, ...(controlTool && !disabled.has('alpha_control') ? [controlTool] : [])]
   if (creationTool) tools.push(creationTool)
   return withMcpTools('manager', signal, (mcp, unavailable) => promptPi(input, signal,
     instructions + mcpStatus(unavailable), [...tools, ...mcp], managerExecution(agent),
@@ -338,11 +338,21 @@ function retryOverflow(model: Model<Api>, first: AssistantMessageEventStream, si
   return output
 }
 
+function contextFromTranscript(context: Context): Context {
+  if (!context.messages.some(message => message.role === 'system')) return context
+  return {
+    systemPrompt: getCurrentSystemPrompt(context.messages),
+    tools: getCurrentTools(context.messages) as AgentTool[],
+    messages: context.messages.filter(message => message.role !== 'system'),
+  }
+}
+
 function compactingStream() {
   const prepare = contextCompactor()
   return async (model: Model<Api>, context: Context, apiKey: string, signal: AbortSignal | undefined,
     onActivity: PromptOptions['onActivity'], open: (input: Context) => AssistantMessageEventStream,
     recipient = model.id, unchanged = () => true, dropHistory?: () => boolean) => {
+    context = contextFromTranscript(context)
     const { current, nearLimit, compact } = prepare(model, context, recipient, unchanged)
     const active = nearLimit() ? await compact(apiKey, signal, onActivity, 'threshold') : current
     signal?.throwIfAborted()
@@ -420,6 +430,7 @@ async function promptPi(prompt: string | (() => string), signal: AbortSignal, sy
   if (!initial) throw new Error('请先在「供应商」中添加或导入配置。')
   let activeConfig = initial
   const keys = new Set([initial.key])
+  if (live) live.redactHandoff = text => redactKeys(text, keys)
   // Handoff tools pass arguments straight to another execution, bypassing
   // final-text redaction. Scrub their strings before validation and storage.
   tools = tools.map(tool => tool.name !== options.terminalTool ? tool : {
@@ -581,8 +592,12 @@ async function promptPi(prompt: string | (() => string), signal: AbortSignal, sy
       keys.add(next.key)
       const selected = select(next, id, choice ? choice.reasoningEffort : settings.reasoningEffort, imageInChat)
       activeSelection = selected
-      const wireContext = binding.signal.aborted ? { ...context, tools: context.tools?.filter(tool => !desktopNames.has(tool.name)),
-        systemPrompt: withoutDesktop + '\n本轮已切换模型，桌面工具不可用；如需操作桌面，请用户用当前模型重新发起任务。' } : context
+      const baseContext = contextFromTranscript(context)
+      const wireContext: Context = binding.signal.aborted ? {
+        ...baseContext,
+        tools: baseContext.tools?.filter(tool => !desktopNames.has(tool.name)),
+        systemPrompt: withoutDesktop + '\n本轮已切换模型，桌面工具不可用；如需操作桌面，请用户用当前模型重新发起任务。',
+      } : baseContext
       recipient = recipientId(next, selected.model)
       const current = { ...wireContext, ...(inbox?.reviewingReport ? { systemPrompt: wireContext.systemPrompt + '\n' + reportReviewPrompt } : {}), messages: inbox?.forRecipient(wireContext.messages, recipient) ?? wireContext.messages }
       const open = (context: typeof current) => {
@@ -675,7 +690,7 @@ async function promptPi(prompt: string | (() => string), signal: AbortSignal, sy
       // Keep the receipts in this transcript. Only the buffered workflow decision may be revised.
       instance.state.tools = tools.filter(tool => tool.name === options.terminalTool)
       withoutDesktop = withToolInstructions(systemPrompt, instance.state.tools)
-      instance.state.systemPrompt = withoutDesktop
+      instance.state.messages = [{ role: 'system', content: withoutDesktop, timestamp: 0 }, ...instance.state.messages.filter(message => message.role !== 'system')]
       return runInstance(instance, correction, signal, keys, { onActivity: options.onActivity, terminalTool: options.terminalTool }, scope)
     }))
   } finally {

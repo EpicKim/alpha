@@ -1,7 +1,8 @@
+import { Type } from 'typebox'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
-import type { Agent, AgentTool, AgentMessage } from '@mariozechner/pi-agent-core'
-import { Type, type Message } from '@mariozechner/pi-ai'
+import type { Agent, AgentTool, AgentMessage } from '@earendil-works/pi-agent-core'
+import { type Message } from '@earendil-works/pi-ai/compat'
 import type { ManagerChoice } from '../shared/manager-models'
 
 import { markInternalMessage } from './message-source'
@@ -283,6 +284,7 @@ export class OutputRate {
 }
 
 export interface LiveManager {
+  redactHandoff?: (text: string) => string
   outputRate?: OutputRate
   chatId?: string
   desktopRequest?: { readonly text: string }

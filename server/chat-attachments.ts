@@ -1,6 +1,6 @@
 import { isUtf8 } from 'node:buffer'
 import { createHash } from 'node:crypto'
-import type { TextContent, ImageContent } from '@mariozechner/pi-ai'
+import type { TextContent, ImageContent } from '@earendil-works/pi-ai/compat'
 import { maxAttachments, type ChatAttachment, type AttachmentType } from '../shared/chat-attachments'
 import type { ManagerMessage } from '../shared/manager'
 import { HttpError } from './http'

@@ -1,3 +1,4 @@
+import { Type } from 'typebox'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -7,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
-import { Type } from '@mariozechner/pi-ai'
+
 import { discoverAgents, executeAgent, executeWorkflowSupervisor } from './agents'
 import { planTurn } from './manager-planner'
 import { TestRunner as Runner } from './runner-fixture'

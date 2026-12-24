@@ -1,5 +1,6 @@
-import type { AgentTool } from '@mariozechner/pi-agent-core'
-import { Type } from '@mariozechner/pi-ai'
+import { Type } from 'typebox'
+import type { AgentTool } from '@earendil-works/pi-agent-core'
+
 import type { Run, SubagentInstruction, Workflow } from '../shared/types'
 import { executeWorkflowSupervisor } from './agents'
 import { stringField } from './workflow'

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { validateToolArguments } from '@mariozechner/pi-ai'
+import { validateToolArguments, type JsonObject } from '@earendil-works/pi-ai/compat'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -12,16 +12,16 @@ test('chat settings share the UI store, isolate Agent language and reject unsupp
   const store = new Store(dir, [])
   t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }) })
   const workspace = join(dir, 'project')
-  const call = async (args: Record<string, unknown>, path?: string) => {
+  const call = async (args: JsonObject, path?: string) => {
     const tool = alphaControlTool(store, path, dir, () => assert.fail('unexpected workspace creation'))
-    const raw = (tool.prepareArguments ? tool.prepareArguments(args) : args) as Record<string, unknown>
+    const raw = (tool.prepareArguments ? tool.prepareArguments(args) : args) as JsonObject
     const validated = validateToolArguments(tool, { type: 'toolCall', id: 'control', name: tool.name, arguments: raw })
     const { content } = await tool.execute('control', validated)
     assert.equal(content[0].type, 'text')
     return JSON.parse(content[0].text)
   }
   const list = async (path?: string) => Object.fromEntries((await call({ action: 'settings.list' }, path)).map((s: { key: string; value: unknown }) => [s.key, s.value]))
-  const set = (key: string, value: unknown) => call({ action: 'settings.set', key, value }, workspace)
+  const set = (key: string, value: unknown) => call({ action: 'settings.set', key, value } as JsonObject, workspace)
   store.saveClientPreferences({ 'alpha.user.avatar': 'private fixture' })
   assert.deepEqual(await list(), { displayLanguage: 'zh-CN', replyLanguage: 'auto', autoReview: false, autoCommitAfterGenerate: false, autoGenerateCommitMessage: true, autoPushAfterCommit: false })
   await set('displayLanguage', 'en')

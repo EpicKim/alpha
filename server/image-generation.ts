@@ -1,7 +1,8 @@
+import { Type } from 'typebox'
 import { randomUUID } from 'node:crypto'
 import { mkdir, open, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
-import { Type } from '@mariozechner/pi-ai'
+
 import { imageSize } from 'image-size'
 import { codexImageGateway, readCatalog } from './agents-config.js'
 import { currentImageRoute, canOfferImageTool } from './image-route.js'

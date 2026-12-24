@@ -1,4 +1,4 @@
-import type { Api, AssistantMessage, Context, Message, Model, ToolResultMessage } from '@mariozechner/pi-ai'
+import type { Api, AssistantMessage, Context, Message, Model, ToolResultMessage } from '@earendil-works/pi-ai/compat'
 import { createHash } from 'node:crypto'
 import { workspaceAgentName } from '../shared/workspace'
 import { rootAgentAddress } from './team-context'

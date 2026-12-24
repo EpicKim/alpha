@@ -1,6 +1,7 @@
+import { Type } from 'typebox'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { PromptTool } from './tool-prompt'
-import { Type } from '@mariozechner/pi-ai'
+
 import { authorizeTerminal, terminalChat } from './file-access'
 import { rtkCommand, rtkEnabled } from './rtk'
 import { startCommand } from './terminal-jobs'
