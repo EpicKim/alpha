@@ -53,13 +53,11 @@
 .agent-tool > summary::-webkit-details-marker { display: none; }
 .agent-tool-label { flex: none; white-space: nowrap; font-weight: 550; }
 .agent-error-detail {
-  max-height: 16rem;
-  overflow: auto;
   white-space: pre-wrap;
   font: 12px/1.6 ui-monospace, monospace;
 }
 .mgr-error > span, .mgr-node-error, .form-error { white-space: pre-wrap; overflow-wrap: anywhere; }
-.agent-tool-payload { margin: 0; max-height: 16rem; overflow: auto; white-space: pre-wrap; font: 11px/1.6 ui-monospace, monospace; }
+.agent-tool-payload { margin: 0; max-height: none; overflow: visible; white-space: pre-wrap; font: 11px/1.6 ui-monospace, monospace; }
 .agent-command { white-space: pre-wrap; }
 .agent-added, .agent-deleted { flex: none; padding: 1px 5px; border-radius: 4px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .agent-added { color: var(--diff-add-ink); background: var(--diff-add-bg); }
@@ -99,7 +97,7 @@
 .agent-tool-detail dd { margin: 0; overflow-wrap: anywhere; }
 .agent-tool-detail code { font-size: 11px; }
 .agent-tool-preview { margin: 4px 6px 7px 28px; }
-.agent-tool-preview .git-patch { max-height: 22rem; border: 1px solid var(--line); border-radius: 6px; }
+.agent-tool-preview .git-patch { max-height: none; overflow: visible; border: 1px solid var(--line); border-radius: 6px; }
 .agent-tool-preview small { color: var(--muted); }
 .agent-note { padding: 4px 6px; overflow-wrap: anywhere; }
 .agent-note svg { color: var(--muted); }

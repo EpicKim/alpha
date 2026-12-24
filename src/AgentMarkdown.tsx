@@ -3,7 +3,7 @@ import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import Markdown, { defaultUrlTransform, type Components, type ExtraProps } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { Check, Copy } from 'lucide-react'
+import { Check, ChevronRight, Copy } from 'lucide-react'
 import { MediaBlock, safeMediaSource } from './Media'
 import { mediaKind } from '../shared/media'
 import { PreviewLink } from './FilePreview'
@@ -29,6 +29,7 @@ export function CopyText({ label, getText }: { label: string; getText: () => str
 }
 
 function CodeBlock({ node, children }: ExtraProps & { children?: ReactNode }) {
+  const [expanded, setExpanded] = useState(true)
   const pre = useRef<HTMLPreElement>(null)
   const code = node?.children[0]
   const classes = code?.type === 'element' ? code.properties.className : undefined
@@ -36,9 +37,13 @@ function CodeBlock({ node, children }: ExtraProps & { children?: ReactNode }) {
   return <div className="agent-code-block">
     <div className="agent-code-toolbar">
       <span>{language ? String(language).slice('language-'.length) : t('代码', 'Code')}</span>
+      <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+        <ChevronRight size={13} aria-hidden="true" />
+        {expanded ? t('收起', 'Collapse') : t('展开', 'Expand')}
+      </button>
       <CopyText label={t('复制代码', 'Copy code')} getText={() => (pre.current?.textContent ?? '').replace(/\n$/, '')} />
     </div>
-    <pre ref={pre}>{children}</pre>
+    <pre ref={pre} hidden={!expanded}>{children}</pre>
   </div>
 }
 

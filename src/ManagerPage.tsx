@@ -264,7 +264,7 @@ function useFollowOutput(enabled: string | boolean = true, messages?: ManagerMes
       // A queued scroll can arrive after new output grows but before ResizeObserver runs.
       // Reaching the previous bottom still counts as following the latest output.
       const end = bottom()
-      const pinned = viewport.scrollTop >= Math.min(previousBottom, end) - 2
+      const pinned = viewport.scrollTop >= (following.current ? Math.min(previousBottom, end) : end) - 2
       following.current = pinned
       setShowJump(!pinned)
       if (pinned && end !== previousBottom) viewport.scrollTop = end
@@ -280,12 +280,20 @@ function useFollowOutput(enabled: string | boolean = true, messages?: ManagerMes
     else if (lastFeed.current !== enabled) jumpToLatest()
     else sync()
     lastFeed.current = enabled
+    // Manual expansion should keep the disclosure in view, even at the old bottom.
+    const onDisclosure = (event: MouseEvent) => {
+      if (event.target instanceof Element && event.target.closest(
+        '.agent-tool:not([open]) > summary, .agent-process-toggle[aria-expanded="false"], .agent-code-toolbar [aria-expanded="false"]',
+      )) following.current = false
+    }
+    viewport.addEventListener('click', onDisclosure, true)
     viewport.addEventListener('scroll', sync)
     const observer = new ResizeObserver(sync)
     observer.observe(content.current)
     observer.observe(viewport)
     return () => {
       observer.disconnect()
+      viewport.removeEventListener('click', onDisclosure, true)
       viewport.removeEventListener('scroll', sync)
     }
   }, [enabled, jumpToLatest, positionKey])

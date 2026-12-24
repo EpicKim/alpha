@@ -61,7 +61,7 @@ export function ToolRow({ tool, message, at, active, status }: {
     </summary>
     {open && state === 'succeeded' && (tool.imagePath || tool.diff?.patch) && <div className="agent-tool-preview">
       {tool.imagePath && <MediaBlock src={'/api/media?' + new URLSearchParams({ path: tool.imagePath })} alt={t('生成图片', 'Generate image')} as="image" />}
-      {tool.diff?.patch && <DiffPatch patch={tool.diff.patch} path={target} />}
+      {tool.diff?.patch && <DiffPatch patch={tool.diff.patch} wrap />}
       {tool.diff?.truncated && <small>{t('仅显示部分差异', 'Showing a partial diff')}</small>}
     </div>}
     <dl className="agent-tool-detail">
