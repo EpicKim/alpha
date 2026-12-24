@@ -38,11 +38,10 @@
 .agent-process-toggle[aria-expanded="true"] .agent-chevron,
 .agent-tool[open] > summary .agent-chevron { transform: rotate(90deg); }
 .agent-process-body {
-  margin: 3px 0 4px 7px;
-  padding: 1px 0 1px 13px;
-  border-left: 1px solid var(--line);
+  margin: 3px 0 4px;
+  padding: 1px 0;
 }
-.agent-process-body > .agent-markdown { padding: 8px 3px; }
+.agent-process-body > .agent-markdown { padding: 8px 0; }
 .agent-tool > summary {
   min-height: 30px;
   padding: 3px 6px;
@@ -162,7 +161,6 @@
 .agent-tool-label, .agent-note { min-width: 0; }
 .agent-tool-state { flex-shrink: 0; }
 @media (max-width: 570px) {
-  .agent-process-body { margin-left: 3px; padding-left: 7px; }
   .agent-tool-detail { margin-inline: 0; }
   .agent-tool > summary { gap: 5px; }
 }

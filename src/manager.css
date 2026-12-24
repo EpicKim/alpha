@@ -138,8 +138,10 @@ body:has(.manager-main) :is(.mgr-page, .sidebar-content, dialog) svg.lucide { fi
   display: grid;
   justify-items: end;
   grid-template-columns: minmax(0, 1fr);
-  padding: 22px var(--avatar-space) 4px 0;
+  padding: 22px 0 4px;
 }
+.mgr-message:not(.mgr-agent) > .mgr-author { display: none; }
+.mgr-message:not(.mgr-agent) { padding-left: 0; }
 .mgr-user-row {
   display: flex;
   align-items: center;
