@@ -1,7 +1,7 @@
 import { t } from './locale'
 import { useEffect, useRef, useState } from 'react'
 import { ShieldCheck } from 'lucide-react'
-import { desktopAccessLevel, fileLabels, type FileDecision, type FileQuestion } from '../shared/file-access'
+import { fileLabels, type FileDecision, type FileQuestion } from '../shared/file-access'
 import { api } from './workspace'
 import { dismissDialog } from './dialog-motion'
 import { permissionText } from './permission-text'
@@ -28,14 +28,13 @@ export function FileAccessDialog({ chat, question, specialist }: { chat: string;
   }
   const desktop = question.operation === 'desktop_access'
   const screen = question.desktopScope === 'screen'
-  const singleUse = desktop && (question.desktopScope || desktopAccessLevel(question.target) === 'once')
   const escalated = question.sandboxPermissions === 'danger-full-access'
   const choices: [FileDecision, string][] = desktop
     ? [['deny', t('拒绝', 'Deny')], ['once', t('仅此一次', 'Just once')], ['session', t('本会话', 'This session')], ['always', t('始终允许', 'Always allow')]]
     : escalated
       ? [['deny', t('拒绝', 'Deny')], ['once', t('允许一次', 'Allow once')], ['always', t('总是允许此命令', 'Always allow this command')]]
       : [['deny', t('拒绝', 'Deny')], ['once', t('允许一次', 'Allow once')], ['always', t('总是允许', 'Always allow')]]
-  if (singleUse) choices.splice(2)
+  if (screen) choices.splice(2)
   const actor = specialist || 'alpha'
   const action = screen ? t('截取整个屏幕', 'capture the entire screen') : question.background ? t('启动后台终端', 'start a background terminal') : t(fileLabels[question.operation], {
     read_file: 'read a file', write_file: 'write a file', edit_file: 'edit a file', run_terminal: 'run a terminal command', desktop_access: 'control a desktop app',
@@ -51,7 +50,7 @@ export function FileAccessDialog({ chat, question, specialist }: { chat: string;
       {!screen && <><p>{t('目标应用', 'Target application')}</p><code dir="ltr">{target}</code></>}
       <p>{t('当前模型提供商：', 'Current model provider: ')}<bdi>{permissionText(question.provider)}</bdi></p>
       <p>{screen ? t('当前屏幕上所有可见内容将发送给上述提供商。仅截图一次，不授权输入。', 'Everything visible on this screen will be sent to this provider. One screenshot only, no input.') : t(`允许后，${actor} 可启动该应用、查看并操作其窗口，必要时切到前台。窗口截图会发送给上述提供商。请先移开敏感内容。`, `If allowed, ${actor} can launch this app, view and control its windows, and bring them to the front when needed. Screenshots will be sent to the provider listed above. Move sensitive content out of view first.`)}</p>
-      {!screen && <p>{singleUse ? t('此应用仅支持单次授权。', 'This app requires one-time approval.') : t('「本会话」在 Alpha 重启前有效，对所有对话生效；「始终允许」保存在本机，可在设置中撤销。', '“This session” applies to all chats until Alpha restarts. “Always allow” is saved locally and can be revoked in Settings.')}</p>}
+      {!screen && <p>{t('「本会话」在 Alpha 重启前有效，对所有对话生效；「始终允许」保存在本机，可在设置中撤销。', '“This session” applies to all chats until Alpha restarts. “Always allow” is saved locally and can be revoked in Settings.')}</p>}
     </> : question.operation === 'run_terminal' ? <>
       <p>{t('工作目录 ', 'Working directory ')}<bdi>{target}</bdi></p>
       <code dir="ltr">{permissionText(question.command ?? '')}</code>

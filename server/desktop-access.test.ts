@@ -58,6 +58,24 @@ test('desktop consent shows the app, screenshot recipient and Codex-style choice
   assert.ok(!accessGrants().some(grant => grant.chat === chat))
 })
 
+test('desktop consent uses the same choices for previously single-use apps', async t => {
+  const chat = 'desktop-sensitive'
+  attachAccessGrantStore()
+  t.after(() => attachAccessGrantStore())
+  await withFileAccess(chat, 'turn', async () => {
+    const request = () => requestDesktopAccess('com.apple.systempreferences', provider, AbortSignal.timeout(5000))
+    const pending = request()
+    const [q] = fileQuestions(chat)
+    const dialog = renderToStaticMarkup(createElement(FileAccessDialog, { chat, question: q }))
+    for (const text of ['仅此一次', '本会话', '始终允许', '拒绝']) assert.ok(dialog.includes(text), text)
+    assert.doesNotMatch(dialog, /仅支持单次授权/)
+    decideFileAccess(chat, { ...q, choice: 'always' })
+    await pending
+    await request()
+    assert.deepEqual(fileQuestions(chat), [])
+  })
+})
+
 test('always desktop approval is persisted, reusable after restart and revocable', async t => {
   const chat = 'desktop-always'
   const store = memoryStore()
