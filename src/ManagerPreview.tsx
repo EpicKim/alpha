@@ -29,7 +29,9 @@ function PreviewPanel({ src, desktop, collapsed, onToggle }: { src: string; desk
   useEffect(() => {
     if (collapsed) return
     const setStatus = (status: StreamStatus) => setStreamState({ src, status })
-    const clear = () => { if (!desktop) setPicture(undefined); setLarge(false) }
+    // Stream refreshes must not dismiss an open enlarged preview. The stream
+    // cleanup below still closes it when the panel or preview source changes.
+    const clear = () => { if (!desktop) setPicture(undefined) }
     const stream = new EventSource(src)
     stream.onopen = () => setStatus('connecting')
     stream.onmessage = event => {
@@ -49,7 +51,7 @@ function PreviewPanel({ src, desktop, collapsed, onToggle }: { src: string; desk
       if (!desktop) clear()
       setStatus(desktop ? 'reconnecting' : 'ended')
     })
-    return () => { stream.close(); if (!desktop) clear() }
+    return () => { stream.close(); if (!desktop) clear(); setLarge(false) }
   }, [src, collapsed, desktop])
   const Icon = desktop ? Monitor : Globe
   const source = desktop ? 'Computer Use' : t('浏览器', 'Browser')

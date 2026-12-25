@@ -104,6 +104,10 @@ try {
   await until(() => $('.mgr-preview img')?.naturalWidth)
   $('.preview-screen').click()
   await until(() => $('dialog:modal .preview-large-screen img')?.naturalWidth)
+  // A stream refresh ends the current SSE connection before the next frame is ready.
+  streams[0].dispatchEvent(new Event('cleared'))
+  await sleep(50)
+  check(!!$('dialog:modal .preview-large-screen'), '预览刷新时保持放大窗口')
   $('dialog button[aria-label="关闭"]').click()
   await until(() => !$('dialog'))
   first.tool.state = 'succeeded'
