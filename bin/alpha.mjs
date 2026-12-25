@@ -23,9 +23,12 @@ const usage = `用法
   alpha cancel <run-id> [--json]
   alpha schedules [--json]
   alpha schedule <id> [--json]
+  alpha schedule create <name> <prompt> --time HH:mm [--days 0,1,...,6] [--workspace <path>] [--json]
+  alpha schedule create <name> <prompt> --every-hours <1-8760> [--workspace <path>] [--json]
   alpha settings [--json]
   alpha setting <key> [value] [--json]
 
+定时任务使用服务端本地时间，默认每天执行，0 表示周日；间隔任务首次在指定小时数后执行。
 项目名称对应主目录下的文件夹，例如 alpha create tanfu 创建 ~/tanfu，
 alpha query tanfu 只查询已有的 ~/tanfu，不会创建项目。
 
@@ -47,7 +50,7 @@ const existingProjectPath = value => {
 const formatAgent = agent => [agent.id, agent.name, states[agent.status] ?? agent.status, agent.currentTask || agent.title, agent.unreadCount ? `${agent.unreadCount} 个会话未读` : '', agent.waitingCount ? `${agent.waitingCount} 项待处理` : ''].filter(Boolean).map(clean).join('  ')
 const formatChat = chat => [chat.id, chat.title, states[chat.status] ?? chat.status, chat.preview, chat.updatedAt].filter(Boolean).map(clean).join('  ')
 const formatRun = run => [run.id, run.workflowName, states[run.status] ?? run.status, run.finishedAt ?? run.startedAt].filter(Boolean).map(clean).join('  ')
-const formatSchedule = schedule => [schedule.id, schedule.name, schedule.paused ? '已暂停' : '运行中', schedule.nextRunAt ?? schedule.cron].filter(Boolean).map(clean).join('  ')
+const formatSchedule = schedule => [schedule.id, schedule.name, schedule.enabled ? '已启用' : '已暂停', schedule.nextRun == null ? '' : new Date(schedule.nextRun).toLocaleString('zh-CN')].filter(Boolean).map(clean).join('  ')
 function formatAgentDetail(agent) {
   const lines = [formatAgent(agent), `工作区  ${clean(agent.workspacePath)}`, `更新于  ${clean(agent.updatedAt)}`]
   for (const wait of agent.waiting ?? []) lines.push(`待处理  [${clean(wait.chatId)}] ${clean(wait.text)}`)
@@ -73,11 +76,31 @@ function client() {
     return data
   }
 }
+function scheduleTiming(values) {
+  if (values['every-hours'] !== undefined) {
+    const hours = Number(values['every-hours'])
+    if (values.time !== undefined || values.days !== undefined || !Number.isInteger(hours) || hours < 1 || hours > 8760) throw Error(usage)
+    return { kind: 'interval', hours, anchor: Date.now() + hours * 3600000 }
+  }
+  const days = values.days ?? '0,1,2,3,4,5,6'
+  if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(values.time ?? '') || !/^[0-6](,[0-6])*$/.test(days)) throw Error(usage)
+  return { kind: 'weekly', time: values.time, days: days.split(',').map(Number) }
+}
 async function main() {
-  const { values, positionals } = parseArgs({ allowPositionals: true, options: { json: { type: 'boolean' }, git: { type: 'boolean' }, help: { type: 'boolean', short: 'h' }, workspace: { type: 'string' }, workflow: { type: 'string' }, run: { type: 'string' }, request: { type: 'string' }, minimal: { type: 'boolean' } } })
+  const { values, positionals } = parseArgs({ allowPositionals: true, options: { time: { type: 'string' }, days: { type: 'string' }, 'every-hours': { type: 'string' }, json: { type: 'boolean' }, git: { type: 'boolean' }, help: { type: 'boolean', short: 'h' }, workspace: { type: 'string' }, workflow: { type: 'string' }, run: { type: 'string' }, request: { type: 'string' }, minimal: { type: 'boolean' } } })
   const [command, first, ...rest] = positionals
   if (values.help || !command) return console.log(usage)
   const request = client(), json = !!values.json
+  if (command === 'schedule' && first === 'create') {
+    const [name, prompt] = rest
+    if (rest.length !== 2 || !name.trim() || !prompt.trim() || Object.keys(values).some(key => !['time', 'days', 'every-hours', 'workspace', 'json'].includes(key))) throw Error(usage)
+    const timing = scheduleTiming(values)
+    const catalog = await request('/manager/models?workspacePath=builtin%3Aschedules')
+    const modelChoice = catalog.preferredChoice ?? { agent: catalog.agent, source: catalog.defaultSource, model: catalog.defaultModel }
+    const task = await request('/schedules', 'POST', { name, prompt, timing, enabled: true, workspacePath: values.workspace, modelChoice })
+    return print(task, formatSchedule, json)
+  }
+  if (values.time !== undefined || values.days !== undefined || values['every-hours'] !== undefined) throw Error(usage)
   if (command === 'status') { if (first || rest.length) throw Error(usage); const [a, c, r] = await Promise.all([request('/manager/agents'), request('/manager/chats'), request('/runs')]); return print({ agents: a.agents.length, chats: c.length, runs: r.length }, d => `Agent  ${d.agents}\n会话  ${d.chats}\n运行  ${d.runs}`, json) }
   if (command === 'agents') {
     if ((first && first !== 'list') || rest.length || values.git) throw Error(usage)
