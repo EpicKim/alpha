@@ -9,6 +9,8 @@ const usage = `用法
   alpha status [--json]
   alpha agents [list] [--json]
   alpha agent <id> [--git] [--json]
+  alpha providers [list] [--key] [--json]
+  alpha provider <source> [--key] [--json]
   alpha create <name> [--json]
   alpha query <name> [--git] [--json]
   alpha chats [list] [--json]
@@ -59,6 +61,20 @@ function formatAgentDetail(agent) {
   else if (agent.git) lines.push(agent.git.state === 'not_repository' ? 'Git  非 Git 仓库' : 'Git  无法读取仓库')
   return lines.join('\n')
 }
+function providerModels(provider) {
+  return provider.enabledModels ?? provider.availableModels ?? provider.importedModels?.map(model => model.id) ?? []
+}
+function formatProvider(provider, selectedSource) {
+  return [provider.source, provider.name, provider.source === selectedSource ? '默认' : '', provider.host,
+    `${providerModels(provider).length} 个模型`, provider.defaultModel ? `默认模型 ${provider.defaultModel}` : '', provider.key ? `Key ${provider.key}` : ''].filter(Boolean).map(clean).join('  ')
+}
+function formatProviderDetail(provider, selectedSource) {
+  const models = providerModels(provider)
+  return [formatProvider(provider, selectedSource), `协议  ${clean(provider.protocol ?? provider.provider)}`,
+    provider.baseUrl ? `地址  ${clean(provider.baseUrl)}` : provider.host ? `地址  ${clean(provider.host)}` : '',
+    provider.key ? `Key  ${clean(provider.key)}` : '',
+    models.length ? `模型\n${models.map(model => '  ' + clean(model)).join('\n')}` : '模型  暂无'].filter(Boolean).join('\n')
+}
 function print(data, formatter, json) {
   if (json) console.log(JSON.stringify(data))
   else if (Array.isArray(data)) console.log(data.map(formatter).join('\n') || '暂无')
@@ -87,7 +103,7 @@ function scheduleTiming(values) {
   return { kind: 'weekly', time: values.time, days: days.split(',').map(Number) }
 }
 async function main() {
-  const { values, positionals } = parseArgs({ allowPositionals: true, options: { time: { type: 'string' }, days: { type: 'string' }, 'every-hours': { type: 'string' }, json: { type: 'boolean' }, git: { type: 'boolean' }, help: { type: 'boolean', short: 'h' }, workspace: { type: 'string' }, workflow: { type: 'string' }, run: { type: 'string' }, request: { type: 'string' }, minimal: { type: 'boolean' } } })
+  const { values, positionals } = parseArgs({ allowPositionals: true, options: { time: { type: 'string' }, days: { type: 'string' }, 'every-hours': { type: 'string' }, json: { type: 'boolean' }, key: { type: 'boolean' }, git: { type: 'boolean' }, help: { type: 'boolean', short: 'h' }, workspace: { type: 'string' }, workflow: { type: 'string' }, run: { type: 'string' }, request: { type: 'string' }, minimal: { type: 'boolean' } } })
   const [command, first, ...rest] = positionals
   if (values.help || !command) return console.log(usage)
   const request = client(), json = !!values.json
@@ -122,6 +138,25 @@ async function main() {
     }
     const data = await request(`/manager/agents/${id}${values.git ? '?include=git' : ''}`)
     return print(data, formatAgentDetail, json)
+  }
+  if (command === 'providers') {
+    if ((first && first !== 'list') || rest.length || values.git) throw Error(usage)
+    const discovery = await request('/agents')
+    const providers = discovery.configs ?? []
+    const withKeys = values.key ? await Promise.all(providers.map(async provider => ({ ...provider,
+      key: (await request(`/providers/${encodeURIComponent(provider.source)}/key`)).key,
+    }))) : providers
+    return print({ selectedSource: discovery.selectedSource, providers: withKeys }, data =>
+      data.providers.map(provider => formatProvider(provider, data.selectedSource)).join('\n') || '暂无供应商', json)
+  }
+  if (command === 'provider') {
+    const source = assertId(first, '供应商来源')
+    if (rest.length || values.git) throw Error(usage)
+    const discovery = await request('/agents')
+    let provider = (discovery.configs ?? []).find(item => item.source === source)
+    if (!provider) throw Error(`找不到供应商：${source}`)
+    if (values.key) provider = { ...provider, key: (await request(`/providers/${encodeURIComponent(source)}/key`)).key }
+    return print(provider, data => formatProviderDetail(data, discovery.selectedSource), json)
   }
   if (command === 'create') { if (!first || rest.length || values.git) throw Error(usage); return print(await request('/workspaces/create', 'POST', { name: first }), data => clean(data.workspacePath), json) }
   if (command === 'query') {

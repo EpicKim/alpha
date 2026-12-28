@@ -38,6 +38,16 @@ npm run alpha -- agents
 npm run alpha -- agent <id> --git --json
 ```
 
+View the configured model providers and their enabled models:
+
+```sh
+npm run alpha -- providers
+npm run alpha -- provider <source> --json
+npm run alpha -- provider <source> --key --json
+```
+
+Add `--key` only when the API key needs to be printed.
+
 ## Project layout
 
 | Directory | Contents |
