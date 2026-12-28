@@ -16,7 +16,9 @@ function PreviewPanel({ src, desktop, collapsed, onToggle }: { src: string; desk
   // Keep the last desktop frame visible while the next computer-use action is
   // being captured. The stream is intentionally re-established between calls,
   // but the preview should not flash an empty "disconnected" state.
-  const image = picture && (desktop || picture.src === src) ? picture.url : undefined
+  // A call refresh on the same page should keep the previous frame visible
+  // until its replacement arrives. Page changes remount this panel via key.
+  const image = picture?.url
   const [streamState, setStreamState] = useState<{ src: string; status: StreamStatus }>()
   const [large, setLarge] = useState(false)
   const status = streamState?.src === src ? streamState?.status : undefined
@@ -29,8 +31,8 @@ function PreviewPanel({ src, desktop, collapsed, onToggle }: { src: string; desk
   useEffect(() => {
     if (collapsed) return
     const setStatus = (status: StreamStatus) => setStreamState({ src, status })
-    // Stream refreshes must not dismiss an open enlarged preview. The stream
-    // cleanup below still closes it when the panel or preview source changes.
+    // Stream refreshes must not dismiss an open enlarged preview. The modal
+    // follows the latest frame until the panel is explicitly collapsed.
     const clear = () => { if (!desktop) setPicture(undefined) }
     const stream = new EventSource(src)
     stream.onopen = () => setStatus('connecting')
@@ -46,13 +48,15 @@ function PreviewPanel({ src, desktop, collapsed, onToggle }: { src: string; desk
     stream.addEventListener('ended', () => { stream.close(); setStatus('ended') })
     stream.addEventListener('cleared', () => {
       stream.close()
-      // A desktop preview is cleared while computer-use moves from one action
-      // to the next. Keep the last frame until the replacement arrives.
-      if (!desktop) clear()
+      // Keep the last frame while the next browser action is taking over the
+      // stream. A different page remounts this panel and starts empty.
       setStatus(desktop ? 'reconnecting' : 'ended')
     })
-    return () => { stream.close(); if (!desktop) clear(); setLarge(false) }
+    return () => { stream.close() }
   }, [src, collapsed, desktop])
+  useEffect(() => {
+    if (collapsed) setLarge(false)
+  }, [collapsed])
   const Icon = desktop ? Monitor : Globe
   const source = desktop ? 'Computer Use' : t('浏览器', 'Browser')
   const frame = image ? <img src={image} alt={source} /> : <Icon size={20} aria-hidden="true" />

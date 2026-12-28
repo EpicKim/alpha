@@ -2,7 +2,7 @@ import { once } from 'node:events'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { setTimeout as delay } from 'node:timers/promises'
 import { browserCallPage, activePreviewCall, type ManagerChat } from '../shared/manager'
-import { activeEgoBrowserRun, savedBrowserPreview } from './ego-browser'
+import { activeEgoBrowserRun, currentBrowserPreview, savedBrowserPreview } from './ego-browser'
 import { desktopPreview } from './desktop-preview'
 import { validateRequest, HttpError } from './http'
 
@@ -61,22 +61,32 @@ export async function managerPreview(req: IncomingMessage, res: ServerResponse, 
     else end()
     return
   }
+  const releasePreview = run.subscribePreview()
   const abort = new AbortController()
   const signal = AbortSignal.any([abort.signal, run.signal])
   const stop = () => abort.abort()
   res.once('close', stop)
+  let sentId: string | undefined
+  const sendLatest = async () => {
+    const frame = currentBrowserPreview(chatId, page)
+    if (!frame || frame.id === sentId || res.destroyed || res.writableEnded) return
+    sentId = frame.id
+    if (!res.write('data: ' + frame.data + '\n\n')) await once(res, 'drain', { signal })
+  }
   try {
     while (!signal.aborted) {
-      const frame = await run.capturePreview(page, signal)
-      if (signal.aborted) break
       if (!stillActive()) return void res.end('event: cleared\ndata: {}\n\n')
-      if (!res.write('data: ' + frame + '\n\n')) await once(res, 'drain', { signal })
-      await delay(350, undefined, { signal })
+      // Frames are produced by completed browser actions. Reading this
+      // in-memory value keeps preview passive and never inserts a screenshot
+      // command between browser-use operations.
+      await sendLatest()
+      await delay(100, undefined, { signal })
     }
   } catch {
     if (!signal.aborted) res.end('event: unavailable\ndata: {}\n\n')
   } finally {
     res.off('close', stop)
+    releasePreview()
     if (run.signal.aborted && !res.destroyed && !res.writableEnded) end()
   }
 }
