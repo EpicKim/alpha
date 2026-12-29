@@ -172,6 +172,7 @@ type DirectOptions = Pick<AgentRequest, 'onActivity' | 'onText' | 'onSubagent' |
   replyLanguage?: import('../shared/alpha-settings').ReplyLanguage
   onReviewStart?: (reply: string) => void
   autoReview?: boolean
+  skillRequest?: string
   replyCorrection?: (reply: string) => string | undefined
   creationTool?: AgentTool
   controlTool?: AgentTool
@@ -179,14 +180,14 @@ type DirectOptions = Pick<AgentRequest, 'onActivity' | 'onText' | 'onSubagent' |
   desktopFactory?: DesktopToolFactory
 }
 
-export async function managerSkills(workspace: string | undefined, imageToolAvailable: boolean) {
+export async function managerSkills(workspace: string | undefined, imageToolAvailable: boolean, userText: string | null = null) {
   if (disabledCapabilities().has('read_skill')) return []
-  const skills = await discoverSkills(workspaceSkillRoots(workspace))
+  const skills = await discoverSkills(workspaceSkillRoots(workspace), userText)
   return skills.filter(skill => !imageToolAvailable || skill.id !== 'gpt-image')
 }
 
 export async function executeManagerTask(agent: AgentId, input: string, cwd: string, signal: AbortSignal,
-  { chatId, browserTools, desktopOnly, workspacePath, creationTool, controlTool, instructions: roleInstructions, replyLanguage, replyCorrection, autoReview, onReviewStart, history, desktopFactory = createDesktopTools, onActivity, onText, onSubagent, attachmentContent }: DirectOptions) {
+  { chatId, skillRequest = '', browserTools, desktopOnly, workspacePath, creationTool, controlTool, instructions: roleInstructions, replyLanguage, replyCorrection, autoReview, onReviewStart, history, desktopFactory = createDesktopTools, onActivity, onText, onSubagent, attachmentContent }: DirectOptions) {
   const projectReply = !!workspacePath && !roleInstructions
   const language = replyLanguage === 'en' ? '英语' : replyLanguage === 'zh-CN' ? '简体中文' : '用户的语言'
   const languageInstruction = `用${language}自然回复`
@@ -205,7 +206,7 @@ export async function executeManagerTask(agent: AgentId, input: string, cwd: str
       { chatId, cwd, disabled, onActivity, onText, inbox: live?.inbox, live, attachmentContent, desktopFactory, desktopOnly })
   }
   const images = disabled.has('generate_image') ? [] : await imageTools(cwd)
-  const readers = skillTools(await managerSkills(workspacePath, images.length > 0))
+  const readers = skillTools(await managerSkills(workspacePath, images.length > 0, skillRequest))
   const notifications = live?.coordination
     ? workflowNotificationTools(live.notificationRunIds ?? [], live.coordination.runner, live.coordination.messageId, onActivity)
     : notificationTools(live?.notificationRunIds, onActivity)

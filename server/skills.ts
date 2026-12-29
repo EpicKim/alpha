@@ -49,11 +49,11 @@ function metadata(text: string) {
     return value.replace(/^(['"])(.*)\1$/, '$2')
   }
   const id = field('name'), description = field('description')
-  if (/^[a-z0-9][a-z0-9-]{0,63}$/.test(id) && description) return { id, description }
+  if (/^[a-z0-9][a-z0-9-]{0,63}$/.test(id) && description) return { id, description, manual: field('disable-model-invocation') === 'true' }
 }
 
 async function installedSkills(roots: string[]) {
-  const skills = new Map<string, Omit<SkillSetting, 'enabled'>>()
+  const skills = new Map<string, Omit<SkillSetting, 'enabled'> & { manual: boolean }>()
   for (const root of roots) {
     for (const { file, deletePath } of await skillFiles(root)) {
       const text = await readSkill(file).catch(() => undefined)
@@ -64,10 +64,12 @@ async function installedSkills(roots: string[]) {
   return [...skills.values()]
 }
 
-export async function discoverSkills(roots = skillRoots()) {
+// null lists the full picker; execution only exposes manual skills named in this turn.
+export async function discoverSkills(roots = skillRoots(), userText: string | null = '') {
   const installed = await installedSkills(roots)
   const disabled = disabledSkillIds()
-  return installed.filter(skill => !disabled.has(skill.id))
+  const command = userText?.trimStart().split(/\s+/, 1)[0]
+  return installed.filter(skill => !disabled.has(skill.id) && (!skill.manual || userText === null || command === '/' + skill.id))
 }
 
 export async function skillSettings(roots = skillRoots()): Promise<SkillSetting[]> {

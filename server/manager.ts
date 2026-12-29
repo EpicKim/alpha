@@ -831,7 +831,7 @@ export class Manager {
           const preferences = this.store.clientPreferences
           const languageForReply = replyLanguage(preferences[replyLanguageKey(scope)])
           const output = await withFileAccess(chat.id, turn.requestId, () => this.executeDirect('pi', direct.input, cwd, signal, {
-            ...execution, workspacePath: requestUser.gitRepository ? cwd : chat.workspacePath, history, replyLanguage: languageForReply,
+            ...execution, skillRequest: requestUser.text, workspacePath: requestUser.gitRepository ? cwd : chat.workspacePath, history, replyLanguage: languageForReply,
             autoReview: !reviewRequestId && commitEnabled('autoReview', preferences[commitKey('autoReview')]), ...(direct.kind === 'normal' ? { creationTool: direct.creationTool } : { desktopOnly: direct.desktopOnly }),
             onReviewStart: reply => this.store.transaction(() => {
               const question = chat.workspacePath ? replyQuestion(reply) : undefined
