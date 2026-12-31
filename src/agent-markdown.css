@@ -88,7 +88,7 @@
 .agent-table-scroll table {
   width: 100%;
   min-width: 0;
-  table-layout: auto;
+  table-layout: fixed;
   border-collapse: collapse;
   font-size: .93em;
 }

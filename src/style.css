@@ -463,31 +463,31 @@ h2 {
   width: 100%;
   overflow-x: auto;
 }
-table {
+.table-scroll table {
   width: 100%;
   border-collapse: collapse;
   text-align: left;
   table-layout: fixed;
 }
-th {
+.table-scroll th {
   background: #fafbf8;
   color: #758175;
   font-size: 11px;
   font-weight: 500;
   padding: 9px 15px;
 }
-th:first-child,
-td:first-child {
+.table-scroll th:first-child,
+.table-scroll td:first-child {
   padding-left: 20px;
   width: 24%;
 }
-th:nth-child(2) {
+.table-scroll th:nth-child(2) {
   width: 18%;
 }
-th:last-child {
+.table-scroll th:last-child {
   width: 46px;
 }
-td {
+.table-scroll td {
   border-top: 1px solid #eaf0e7;
   padding: 9px 15px;
   vertical-align: middle;
